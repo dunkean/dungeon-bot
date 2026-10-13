@@ -1,0 +1,94 @@
+import asyncio
+import contextlib
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from .config import Settings, settings
+from .db import Database
+from .gpu import GPUClient
+from .realtime import router as websocket_router
+from .retention import retention_loop
+from .routes import internal, router
+from .security import RateLimiter
+
+
+def create_app(config: Settings | None = None, gpu=None):
+    config = config or settings()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(retention_loop(app))
+        yield
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await app.state.gpu.close()
+        await app.state.db.engine.dispose()
+
+    app = FastAPI(title="DungeonBot", version="0.1.0", lifespan=lifespan)
+    app.state.config = config
+    app.state.db = Database(config)
+    app.state.gpu = gpu or GPUClient(config)
+    app.state.limiter = RateLimiter()
+    app.state.audio_devices = set()
+
+    @app.middleware("http")
+    async def perimeter(request: Request, call_next):
+        # Both public auth mutations and authenticated requests require the configured origin.
+        if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if request.headers.get("origin") != config.public_origin:
+                return JSONResponse({"detail": "Origine interdite"}, status_code=403)
+        if request.url.path.startswith("/api/") or request.url.path.startswith("/internal/"):
+            size_header = request.headers.get("content-length", "0")
+            if not size_header.isdigit() or int(size_header) > 2_000_000:
+                return JSONResponse({"detail": "Requête trop volumineuse"}, status_code=413)
+            # Also enforce the limit on chunked bodies with no Content-Length.
+            chunks, total = [], 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > 2_000_000:
+                    return JSONResponse({"detail": "Requête trop volumineuse"}, status_code=413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.include_router(router)
+    app.include_router(internal)
+    app.include_router(websocket_router)
+
+    @app.get("/health/live")
+    @app.get("/api/v1/health/live")
+    async def live():
+        return {"live": True, "mode": config.app_mode}
+
+    @app.get("/health/ready")
+    @app.get("/api/v1/health/ready")
+    async def ready():
+        try:
+            async with app.state.db.sessions() as db:
+                await db.execute(text("SELECT 1"))
+            db_ready = True
+        except Exception:
+            db_ready = False
+        health = await app.state.gpu.health()
+        gpu_ready = health.get("ready", False) and not (
+            config.app_mode == "production" and health.get("mode") in {"demo", "mock"}
+        )
+        okay = db_ready and gpu_ready
+        return JSONResponse(
+            {"ready": okay, "database": db_ready, "gpu": gpu_ready, "mode": config.app_mode},
+            status_code=200 if okay else 503,
+        )
+
+    return app
+
+
+def app_factory():
+    return create_app()

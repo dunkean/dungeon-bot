@@ -1,0 +1,464 @@
+import asyncio
+import contextlib
+import json
+from time import monotonic, time
+from uuid import UUID
+
+import websockets
+from dungeonbot_contracts.audio import AudioPacket, ClockSync, PacketTracker
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy import select, update
+
+from . import models as m
+from .domain import append_event, event_json, session_access
+from .routes import check_device_consents, cipher
+from .security import Principal, aware, digest, now, secret
+
+router = APIRouter()
+
+
+async def ws_auth(ws, session_id, purpose):
+    if ws.headers.get("origin") != ws.app.state.config.public_origin:
+        await ws.close(4403)
+        return None
+    async with ws.app.state.db.sessions() as db:
+        token_hash = digest(ws.query_params.get("ticket", ""))
+        # Atomic consumption; two racing sockets cannot use the same ticket.
+        result = await db.execute(
+            update(m.WSTicket)
+            .where(
+                m.WSTicket.token_hash == token_hash,
+                m.WSTicket.session_id == session_id,
+                m.WSTicket.purpose == purpose,
+                m.WSTicket.used_at.is_(None),
+                m.WSTicket.expires_at > now(),
+            )
+            .values(used_at=now())
+            .returning(m.WSTicket.id)
+        )
+        ticket_id = result.scalar_one_or_none()
+        if not ticket_id:
+            await ws.close(4401)
+            return None
+        ticket = await db.get(m.WSTicket, ticket_id)
+        auth = await db.get(m.AuthSession, ticket.auth_session_id)
+        if not auth or aware(auth.expires_at) <= now():
+            await ws.close(4401)
+            return None
+        user = await db.get(m.User, auth.user_id) if auth.user_id else None
+        person = await db.get(m.Person, auth.person_id)
+        actor = Principal(auth, person, user)
+        if (user and not user.is_active) or not person:
+            await ws.close(4401)
+            return None
+        try:
+            await session_access(db, session_id, actor)
+            if purpose == "audio":
+                device = await db.get(m.CaptureDevice, ticket.device_id)
+                participant = (
+                    await db.get(m.SessionParticipant, device.owner_participant_id) if device else None
+                )
+                if not participant or participant.person_id != person.id or participant.left_at:
+                    raise HTTPException(403, "Appareil interdit")
+                await check_device_consents(db, device)
+        except HTTPException:
+            await ws.close(4403)
+            return None
+        await db.commit()
+        return actor, ticket.device_id
+
+
+async def revalidate(ws, db, session_id, auth_id):
+    auth = await db.get(m.AuthSession, auth_id)
+    if not auth or aware(auth.expires_at) <= now():
+        raise HTTPException(401, "Session de connexion expirée")
+    person = await db.get(m.Person, auth.person_id)
+    user = await db.get(m.User, auth.user_id) if auth.user_id else None
+    if not person or (user and not user.is_active):
+        raise HTTPException(401, "Compte indisponible")
+    return await session_access(db, session_id, Principal(auth, person, user))
+
+
+@router.websocket("/ws/v1/sessions/{session_id}/events")
+async def event_socket(ws: WebSocket, session_id: str):
+    try:
+        session_id = str(UUID(session_id))
+    except ValueError:
+        await ws.close(4400)
+        return
+    authenticated = await ws_auth(ws, session_id, "events")
+    if not authenticated:
+        return
+    actor, _ = authenticated
+    try:
+        cursor = int(ws.query_params.get("after_seq", "0"))
+        if cursor < 0:
+            raise ValueError
+    except ValueError:
+        await ws.close(4400)
+        return
+    await ws.accept()
+    try:
+        while True:
+            async with ws.app.state.db.sessions() as db:
+                session, _, _ = await revalidate(ws, db, session_id, actor.auth.id)
+                if cursor > session.event_seq:
+                    await ws.send_json({"type": "resync_required", "last_seq": session.event_seq})
+                    cursor = 0
+                rows = (
+                    await db.scalars(
+                        select(m.SessionEvent)
+                        .where(m.SessionEvent.session_id == session_id, m.SessionEvent.seq > cursor)
+                        .order_by(m.SessionEvent.seq)
+                        .limit(250)
+                    )
+                ).all()
+                for row in rows:
+                    await ws.send_json(event_json(row))
+                    cursor = row.seq
+            if not rows:
+                await ws.send_json({"type": "heartbeat", "last_seq": cursor})
+                try:
+                    message = await asyncio.wait_for(ws.receive_text(), timeout=0.5)
+                    if message == "close":
+                        break
+                except TimeoutError:
+                    pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except HTTPException:
+        await ws.close(4403)
+
+
+async def audio_gap(ws, session_id, device_id, reason, start_ms=None, end_ms=None):
+    payload = {
+        "device_id": device_id,
+        "reason": reason,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "needs_review": True,
+    }
+    async with ws.app.state.db.sessions() as db:
+        await append_event(db, session_id, "audio.gap", payload, f"gap:{secret()}")
+        await db.commit()
+    await ws.send_json({"type": "gap", **payload})
+
+
+async def worker_hello(ws, session_id, device_id, actor):
+    async with ws.app.state.db.sessions() as db:
+        session = await db.get(m.Session, session_id)
+        campaign = await db.get(m.Campaign, session.campaign_id)
+        profiles = (
+            await db.scalars(
+                select(m.VoiceProfile)
+                .join(m.SessionParticipant, m.SessionParticipant.person_id == m.VoiceProfile.person_id)
+                .where(
+                    m.SessionParticipant.session_id == session_id,
+                    m.SessionParticipant.left_at.is_(None),
+                    m.VoiceProfile.revoked_at.is_(None),
+                    (m.VoiceProfile.expires_at.is_(None) | (m.VoiceProfile.expires_at > now())),
+                )
+            )
+        ).all()
+        candidates = []
+        for profile in profiles:
+            consent = await db.get(m.Consent, profile.consent_id)
+            if consent and not consent.withdrawn_at:
+                candidates.append(
+                    {
+                        "person_id": profile.person_id,
+                        "model_id": profile.model_id,
+                        "embeddings": json.loads(cipher(ws).decrypt(profile.embedding_ciphertext)),
+                    }
+                )
+        # Physical identity may be matched to any consented session candidate, never to phone ownership.
+        return {
+            "type": "hello",
+            "schema_version": 1,
+            "session_id": session_id,
+            "stream_id": device_id,
+            "generation": secret(),
+            "candidates": candidates,
+            "remote_llm_opt_in": session.settings_json.get("remote_llm_opt_in", False),
+            "dictionary": campaign.settings_json.get("dictionary", []),
+            "mode": ws.app.state.config.app_mode,
+        }
+
+
+@router.websocket("/ws/v1/sessions/{session_id}/audio")
+async def audio_socket(ws: WebSocket, session_id: str):
+    try:
+        session_id = str(UUID(session_id))
+    except ValueError:
+        await ws.close(4400)
+        return
+    authenticated = await ws_auth(ws, session_id, "audio")
+    if not authenticated:
+        return
+    actor, device_id = authenticated
+    if device_id in ws.app.state.audio_devices:
+        await ws.close(4409)
+        return
+    ws.app.state.audio_devices.add(device_id)
+    await ws.accept()
+    config = ws.app.state.config
+    tracker, clock = PacketTracker(), ClockSync()
+    pending_sync: dict[str, tuple[float, float, float]] = {}
+    anchor_ms, anchor_sample = None, None
+    started_epoch_ms = None
+    connected = False
+    gpu_ws: websockets.ClientConnection | None = None
+    sender_task = None
+    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=50)  # ≤ 2 seconds of PCM, no disk spool.
+    last_check = 0.0
+    first_received, first_sample = None, None
+    muted = False
+    capture_state = "READY"
+    frames_window, window_started = 0, monotonic()
+
+    async def sender():
+        while True:
+            item = await queue.get()
+            try:
+                assert gpu_ws is not None
+                await asyncio.wait_for(gpu_ws.send(item), 2)
+            finally:
+                queue.task_done()
+
+    async def disconnect_gpu():
+        nonlocal gpu_ws, sender_task, connected
+        if sender_task:
+            sender_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sender_task
+        if gpu_ws:
+            with contextlib.suppress(Exception):
+                await gpu_ws.close()
+        gpu_ws, sender_task, connected = None, None, False
+        while not queue.empty():
+            queue.get_nowait()
+            queue.task_done()
+
+    try:
+        await ws.send_json(
+            {
+                "type": "hello",
+                "protocol_version": 1,
+                "sample_rate": 16000,
+                "device_id": device_id,
+                "sync_required": 3,
+            }
+        )
+        while True:
+            message = await ws.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            if "text" in message:
+                if len(message["text"]) > 4096:
+                    raise ValueError("control message too large")
+                control = json.loads(message["text"])
+                kind = control.get("type")
+                if kind == "sync":
+                    ident = str(control.get("id", ""))[:80]
+                    stamp = time() * 1000
+                    if len(pending_sync) >= 12:
+                        pending_sync.clear()
+                    pending_sync[ident] = (control["client_send"], stamp, time() * 1000)
+                    await ws.send_json(
+                        {
+                            "type": "sync",
+                            "id": ident,
+                            "client_send": control["client_send"],
+                            "server_recv": pending_sync[ident][1],
+                            "server_send": pending_sync[ident][2],
+                        }
+                    )
+                elif kind == "sync_result":
+                    sent, received, replied = pending_sync.pop(str(control["id"]))
+                    clock.observe(sent, received, replied, control["client_recv"])
+                    await ws.send_json(
+                        {
+                            "type": "sync_ack",
+                            "reliable": clock.reliable,
+                            "uncertainty_ms": clock.uncertainty_ms,
+                        }
+                    )
+                elif kind == "start":
+                    if not clock.reliable:
+                        raise ValueError("clock not synchronized")
+                    async with ws.app.state.db.sessions() as db:
+                        session, _, _ = await revalidate(ws, db, session_id, actor.auth.id)
+                        if not session.started_at:
+                            raise ValueError("session not started")
+                        started_epoch_ms = aware(session.started_at).timestamp() * 1000
+                    mapped = clock.server_time(float(control["client_time"]))
+                    if abs(mapped - time() * 1000) > 2000:
+                        raise ValueError("capture anchor too old")
+                    anchor_ms = max(0, mapped - started_epoch_ms)
+                    anchor_sample = int(control["sample_index"])
+                    if anchor_sample < 0:
+                        raise ValueError("negative sample index")
+                    await ws.send_json({"type": "start_ack", "anchor_ms": anchor_ms})
+                elif kind in {"mute", "unmute", "pause", "resume", "device_change"}:
+                    muted = kind in {"mute", "pause", "device_change"}
+                    async with ws.app.state.db.sessions() as db:
+                        device = await db.get(m.CaptureDevice, device_id)
+                        await check_device_consents(db, device)
+                        device.status = "MUTED" if muted else "CONNECTED"
+                        await append_event(
+                            db,
+                            session_id,
+                            "device.muted" if muted else "device.unmuted",
+                            {"device_id": device_id},
+                            f"mute:{secret()}",
+                        )
+                        await db.commit()
+                    if gpu_ws:
+                        await gpu_ws.send(json.dumps({"type": kind}))
+                    last_check = 0
+                    await ws.send_json({"type": "ack", "control": kind})
+                elif kind == "close":
+                    break
+                else:
+                    raise ValueError("unsupported control")
+                continue
+            raw = message.get("bytes")
+            if raw is None:
+                continue
+            packet = AudioPacket.decode(raw)
+            missing = tracker.observe(packet)
+            if anchor_ms is None or anchor_sample is None or packet.sample_index < anchor_sample:
+                raise ValueError("audio before clock anchor")
+            if monotonic() - window_started >= 1:
+                frames_window, window_started = 0, monotonic()
+            frames_window += 1
+            if frames_window > 70:
+                raise ValueError("audio frame rate exceeded")
+            if first_received is None:
+                first_received, first_sample = monotonic(), packet.sample_index
+            elapsed_audio = (packet.sample_index - first_sample) / 16000
+            if elapsed_audio > monotonic() - first_received + 2:
+                raise ValueError("audio faster than capture clock")
+            frame_ms = anchor_ms + (packet.sample_index - anchor_sample) / 16
+            if missing:
+                await audio_gap(
+                    ws, session_id, device_id, "dropped_packets", frame_ms - missing / 16, frame_ms
+                )
+            if monotonic() - last_check >= 0.5:
+                async with ws.app.state.db.sessions() as db:
+                    session, _, _ = await revalidate(ws, db, session_id, actor.auth.id)
+                    device = await db.get(m.CaptureDevice, device_id)
+                    await check_device_consents(db, device)
+                    capture_state = session.status
+                    if device.status == "SUSPENDED":
+                        raise HTTPException(409, "Appareil suspendu")
+                    if session.status in {"ENDED", "STOPPING"}:
+                        break
+                last_check = monotonic()
+            if capture_state != "LIVE" or muted:
+                continue
+            if sender_task and sender_task.done():
+                await disconnect_gpu()
+                await audio_gap(
+                    ws,
+                    session_id,
+                    device_id,
+                    "gpu_transport_lost",
+                    frame_ms,
+                    frame_ms + packet.sample_count / 16,
+                )
+            if not connected:
+                try:
+                    url = (
+                        config.gpu_url.replace("https://", "wss://").replace("http://", "ws://")
+                        + "/internal/audio"
+                    )
+                    gpu_ws = await websockets.connect(
+                        url,
+                        additional_headers={"Authorization": "Bearer " + config.service_secret},
+                        ssl=ws.app.state.gpu.ssl_context if url.startswith("wss://") else None,
+                        open_timeout=2,
+                        max_size=1024 * 1024,
+                        max_queue=8,
+                    )
+                    hello = await worker_hello(ws, session_id, device_id, actor)
+                    hello.update(
+                        {
+                            "anchor_ms": frame_ms,
+                            "anchor_sample": packet.sample_index,
+                            "alignment_uncertainty_ms": clock.uncertainty_ms,
+                        }
+                    )
+                    await gpu_ws.send(json.dumps(hello))
+                    ack = json.loads(await asyncio.wait_for(gpu_ws.recv(), 5))
+                    if ack.get("type") != "hello_ack":
+                        raise ValueError("worker rejected stream")
+                    if ack.get("mode") in {"demo", "mock"} and config.app_mode == "production":
+                        raise ValueError("mock forbidden in production")
+                    connected = True
+                    sender_task = asyncio.create_task(sender())
+                    async with ws.app.state.db.sessions() as db:
+                        device = await db.get(m.CaptureDevice, device_id)
+                        device.status = "CONNECTED"
+                        await append_event(
+                            db,
+                            session_id,
+                            "device.connected",
+                            {"device_id": device_id},
+                            f"connected:{secret()}",
+                        )
+                        await db.commit()
+                    await ws.send_json(
+                        {"type": "connected", "mode": ack.get("mode"), "worker": ack.get("models")}
+                    )
+                except (OSError, TimeoutError, websockets.WebSocketException, ValueError):
+                    await disconnect_gpu()
+                    await audio_gap(
+                        ws,
+                        session_id,
+                        device_id,
+                        "gpu_unavailable",
+                        frame_ms,
+                        frame_ms + packet.sample_count / 16,
+                    )
+                    # Close promptly; browser retries with backoff. Do not silently discard future audio.
+                    await ws.close(1013)
+                    break
+            if queue.full():
+                await audio_gap(
+                    ws, session_id, device_id, "backpressure", frame_ms, frame_ms + packet.sample_count / 16
+                )
+                await ws.send_json({"type": "flow_control", "action": "drop", "buffer_ms": 2000})
+            else:
+                queue.put_nowait(raw)
+            if packet.sequence % 25 == 0:
+                await ws.send_json({"type": "ack", "sequence": packet.sequence, "queue_depth": queue.qsize()})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except (ValueError, KeyError, TypeError, HTTPException):
+        with contextlib.suppress(Exception):
+            await ws.send_json(
+                {"type": "error", "detail": "Flux invalide, consentement retiré ou accès révoqué"}
+            )
+            await ws.close(4400)
+    finally:
+        if connected and gpu_ws:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(queue.join(), 3)
+                await gpu_ws.send(json.dumps({"type": "close"}))
+                await asyncio.wait_for(gpu_ws.recv(), 5)
+        await disconnect_gpu()
+        ws.app.state.audio_devices.discard(device_id)
+        async with ws.app.state.db.sessions() as db:
+            device = await db.get(m.CaptureDevice, device_id)
+            if device:
+                if device.status != "SUSPENDED":
+                    device.status = "DISCONNECTED"
+                await append_event(
+                    db,
+                    session_id,
+                    "device.disconnected",
+                    {"device_id": device_id},
+                    f"disconnected:{secret()}",
+                )
+                await db.commit()

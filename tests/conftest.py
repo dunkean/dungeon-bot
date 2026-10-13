@@ -1,0 +1,104 @@
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from dungeonbot.config import Settings
+from dungeonbot.main import create_app
+from dungeonbot.models import Base
+
+
+class FakeGPU:
+    """Explicit test fixture. Never used by a production application factory."""
+
+    ssl_context = None
+    available = True
+
+    async def health(self):
+        return {"ready": self.available, "mode": "demo", "models": {"asr": "test-fixture"}}
+
+    async def control(self, data):
+        return {"flushed": True}
+
+    async def enroll(self, pcm, person_id):
+        return {
+            "accepted": True,
+            "speech_seconds": len(pcm) / 32000,
+            "embeddings": [[1.0, 0.0], [0.99, 0.01]],
+            "model_id": "test-fixture",
+            "quality": {"mode": "demo", "snr_estimate": 30},
+            "mode": "demo",
+        }
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture
+async def app(tmp_path):
+    config = Settings(
+        app_mode="test",
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db",
+        public_origin="http://test",
+        cookie_secure=False,
+        service_secret="s" * 40,
+        voice_encryption_key=Fernet.generate_key().decode(),
+        gpu_url="http://127.0.0.1:8091",
+        gpu_private_transport="loopback",
+    )
+    app = create_app(config, FakeGPU())
+    async with app.state.db.engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    yield app
+    await app.state.db.engine.dispose()
+
+
+class Browser(httpx.AsyncClient):
+    async def request(self, method, url, **kwargs):
+        headers = {"Origin": "http://test", **(kwargs.pop("headers", None) or {})}
+        if self.cookies.get("db_csrf") and "X-CSRF-Token" not in headers:
+            headers["X-CSRF-Token"] = self.cookies["db_csrf"]
+        return await super().request(method, url, headers=headers, **kwargs)
+
+
+@pytest.fixture
+async def client(app) -> AsyncIterator[Browser]:
+    async with Browser(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
+async def register(client, email="mj@example.org", name="MJ"):
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "Secret-passphrase-123", "display_name": name},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def lobby(client):
+    await register(client)
+    campaign = await client.post("/api/v1/campaigns", json={"name": "Les brumes d'Astral"})
+    assert campaign.status_code == 201, campaign.text
+    session = await client.post(
+        f"/api/v1/campaigns/{campaign.json()['id']}/sessions", json={"title": "La porte oubliée"}
+    )
+    assert session.status_code == 201, session.text
+    return campaign.json()["id"], session.json()["id"]
+
+
+async def prepare(client, session_id):
+    assert (
+        await client.post("/api/v1/consents", json={"scope": "capture", "granted": True})
+    ).status_code == 200
+    state = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+    device = await client.post(
+        f"/api/v1/sessions/{session_id}/devices",
+        json={"name": "Téléphone MJ", "participant_ids": [state["own_participant_id"]]},
+    )
+    assert device.status_code == 201, device.text
+    device_id = device.json()["id"]
+    ready = await client.patch(f"/api/v1/sessions/{session_id}/devices/{device_id}", json={"status": "READY"})
+    assert ready.status_code == 200, ready.text
+    assert (await client.post(f"/api/v1/sessions/{session_id}/ready")).status_code == 200
+    return device_id

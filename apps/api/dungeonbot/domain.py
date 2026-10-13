@@ -1,0 +1,318 @@
+from typing import Any
+
+from dungeonbot_contracts import WorkerEvent
+from fastapi import HTTPException
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .models import (
+    Campaign,
+    CampaignMembership,
+    CaptureDevice,
+    Character,
+    OutboxEvent,
+    Session,
+    SessionEvent,
+    SessionParticipant,
+    Utterance,
+    UtteranceClassification,
+    UtteranceRevision,
+    UtteranceSource,
+)
+from .security import Principal
+
+MANAGERS = {"owner", "co_gm", "moderator"}
+
+
+async def campaign_access(db: AsyncSession, campaign_id: str, actor: Principal, manage=False):
+    campaign = await db.get(Campaign, campaign_id)
+    membership = (
+        await db.scalar(
+            select(CampaignMembership).where(
+                CampaignMembership.campaign_id == campaign_id, CampaignMembership.user_id == actor.user_id
+            )
+        )
+        if actor.user_id
+        else None
+    )
+    if campaign is None or membership is None:
+        raise HTTPException(404, "Campagne introuvable")
+    if manage and membership.role not in MANAGERS:
+        raise HTTPException(403, "Droit MJ requis")
+    return campaign, membership
+
+
+async def session_access(db: AsyncSession, session_id: str, actor: Principal, manage=False):
+    session = await db.get(Session, session_id)
+    if session is None:
+        raise HTTPException(404, "Session introuvable")
+    member = (
+        await db.scalar(
+            select(CampaignMembership).where(
+                CampaignMembership.campaign_id == session.campaign_id,
+                CampaignMembership.user_id == actor.user_id,
+            )
+        )
+        if actor.user_id
+        else None
+    )
+    participant = await db.scalar(
+        select(SessionParticipant).where(
+            SessionParticipant.session_id == session_id,
+            SessionParticipant.person_id == actor.person.id,
+            SessionParticipant.left_at.is_(None),
+        )
+    )
+    if not member and not participant:
+        raise HTTPException(404, "Session introuvable")
+    manager = (member and member.role in MANAGERS) or (participant and participant.role in MANAGERS)
+    if manage and not manager:
+        raise HTTPException(403, "Droit MJ requis")
+    return session, participant, bool(manager)
+
+
+async def device_access(db, session_id, device_id, actor):
+    _, participant, _ = await session_access(db, session_id, actor)
+    device = await db.get(CaptureDevice, device_id)
+    if (
+        not device
+        or device.session_id != session_id
+        or not participant
+        or device.owner_participant_id != participant.id
+    ):
+        raise HTTPException(403, "Cet appareil ne vous appartient pas")
+    return device
+
+
+async def lock_session(db, session_id):
+    # An UPDATE acquires a write lock on PostgreSQL AND SQLite. Held to transaction end.
+    result = await db.execute(
+        update(Session)
+        .where(Session.id == session_id)
+        .values(event_seq=Session.event_seq)
+        .returning(Session.id)
+    )
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(404, "Session introuvable")
+    session = await db.get(Session, session_id, populate_existing=True)
+    return session
+
+
+async def append_event(
+    db: AsyncSession, session_id: str, kind: str, payload: dict[str, Any], key: str, producer="api"
+):
+    await lock_session(db, session_id)
+    existing = await db.scalar(
+        select(SessionEvent).where(SessionEvent.session_id == session_id, SessionEvent.idempotency_key == key)
+    )
+    if existing:
+        return existing
+    seq = (
+        await db.execute(
+            update(Session)
+            .where(Session.id == session_id)
+            .values(event_seq=Session.event_seq + 1)
+            .returning(Session.event_seq)
+        )
+    ).scalar_one()
+    event = SessionEvent(
+        session_id=session_id,
+        seq=seq,
+        type=kind,
+        payload_json=payload,
+        idempotency_key=key,
+        producer_id=producer,
+    )
+    db.add(event)
+    await db.flush()
+    db.add(
+        OutboxEvent(
+            aggregate_id=session_id,
+            source_event_id=event.id,
+            kind=kind,
+            payload_json={"schema_version": 1, "source_event_id": event.id, **payload},
+        )
+    )
+    await db.flush()
+    return event
+
+
+def event_json(event):
+    return {
+        "schema_version": 1,
+        "event_id": event.id,
+        "session_id": event.session_id,
+        "session_seq": event.seq,
+        "event_type": event.type,
+        "occurred_at": event.occurred_at.isoformat(),
+        "received_at": event.received_at.isoformat(),
+        "payload": event.payload_json,
+    }
+
+
+async def utterance_json(db, utterance):
+    sources = (
+        await db.scalars(select(UtteranceSource).where(UtteranceSource.utterance_id == utterance.id))
+    ).all()
+    return {
+        "utterance_id": utterance.id,
+        "session_id": utterance.session_id,
+        "start_ms": utterance.start_ms,
+        "end_ms": utterance.end_ms,
+        "person_id": utterance.person_id,
+        "character_id": utterance.character_id,
+        "status": utterance.status,
+        "revision": utterance.revision,
+        "text": utterance.text,
+        "raw_text": utterance.raw_text,
+        "category": utterance.category,
+        "overlap": utterance.overlap,
+        "speaker_confidence": utterance.confidence,
+        "needs_review": utterance.needs_review,
+        "model_id": utterance.model_id,
+        "timing_precision": utterance.timing_precision,
+        "primary_stream_id": utterance.primary_stream_id,
+        "superseded_by": utterance.superseded_by,
+        "sources": [
+            {
+                k: getattr(s, k)
+                for k in (
+                    "stream_id",
+                    "local_speaker_id",
+                    "source_start_sample",
+                    "source_end_sample",
+                    "snr_estimate",
+                    "duplicate_score",
+                    "speaker_confidence",
+                    "clipping",
+                    "is_primary",
+                )
+            }
+            for s in sources
+        ],
+    }
+
+
+async def validate_attribution(db, session, person_id, character_id):
+    if person_id and not await db.scalar(
+        select(SessionParticipant.id).where(
+            SessionParticipant.session_id == session.id, SessionParticipant.person_id == person_id
+        )
+    ):
+        raise HTTPException(422, "Personne absente de la session")
+    if character_id:
+        character = await db.get(Character, character_id)
+        if not character or character.campaign_id != session.campaign_id:
+            raise HTTPException(422, "Personnage hors campagne")
+
+
+async def ingest_worker(db: AsyncSession, message: WorkerEvent):
+    session_id = str(message.session_id)
+    session = await lock_session(db, session_id)
+    existing = await db.scalar(
+        select(SessionEvent).where(
+            SessionEvent.session_id == session_id, SessionEvent.idempotency_key == message.idempotency_key
+        )
+    )
+    if existing:
+        return existing
+    if session.status not in {"LIVE", "PAUSED", "STOPPING", "ENDED"}:
+        raise HTTPException(409, "Session non démarrée")
+    person_id = str(message.person_id) if message.person_id else None
+    character_id = str(message.character_id) if message.character_id else None
+    await validate_attribution(db, session, person_id, character_id)
+    for source in message.sources:
+        device = await db.get(CaptureDevice, str(source.stream_id))
+        if not device or device.session_id != session_id:
+            raise HTTPException(422, "Source audio hors session")
+    payload = message.model_dump(mode="json")
+    if message.event_type.startswith("utterance."):
+        utterance = await db.get(Utterance, str(message.utterance_id))
+        if utterance and utterance.session_id != session_id:
+            raise HTTPException(422, "Réplique hors session")
+        if not utterance:
+            utterance = Utterance(
+                id=str(message.utterance_id),
+                session_id=session_id,
+                start_ms=message.start_ms,
+                end_ms=message.end_ms,
+                revision=0,
+                worker_revision=0,
+                status="PARTIAL",
+            )
+            db.add(utterance)
+            await db.flush()
+        utterance.revision += 1
+        # Preserve ALL raw hypotheses, including obsolete and post-human ML arrivals.
+        revision = UtteranceRevision(
+            utterance_id=utterance.id,
+            source_type=message.event_type,
+            text=message.text,
+            model_id=message.model_id,
+            revision_index=utterance.revision,
+            metadata_json=payload,
+        )
+        db.add(revision)
+        await db.flush()
+        if message.interpretation:
+            interpretation = message.interpretation
+            db.add(
+                UtteranceClassification(
+                    utterance_id=utterance.id,
+                    source_revision_id=revision.id,
+                    category=interpretation.category,
+                    confidence=interpretation.category_confidence,
+                    cleaned_text=interpretation.clean_text,
+                    model_id=message.model_id,
+                    needs_review=interpretation.needs_review,
+                    edits=interpretation.edits,
+                )
+            )
+        obsolete = message.revision <= utterance.worker_revision
+        if not obsolete:
+            utterance.worker_revision = message.revision
+        if not utterance.human_locked_at and not obsolete:
+            utterance.start_ms, utterance.end_ms = message.start_ms, message.end_ms
+            utterance.person_id, utterance.character_id = person_id, character_id
+            utterance.overlap, utterance.confidence = message.overlap, message.speaker_confidence
+            utterance.needs_review = message.needs_review
+            utterance.model_id, utterance.timing_precision = message.model_id, message.timing_precision
+            utterance.primary_stream_id = (
+                str(message.primary_stream_id) if message.primary_stream_id else None
+            )
+            if message.event_type in {"utterance.partial", "utterance.final"}:
+                # A delayed PARTIAL cannot regress a FINAL projection.
+                if message.event_type == "utterance.final" or utterance.status == "PARTIAL":
+                    utterance.raw_text, utterance.text = message.text, message.text
+                    utterance.status = "FINAL_ASR" if message.event_type == "utterance.final" else "PARTIAL"
+            elif message.interpretation:
+                utterance.text = message.interpretation.clean_text
+                utterance.category = message.interpretation.category
+                utterance.needs_review = message.interpretation.needs_review
+                utterance.status = "INTERPRETED"
+            elif message.event_type == "utterance.superseded":
+                target = str(message.metadata.get("superseded_by", ""))
+                other = await db.get(Utterance, target)
+                if not other or other.session_id != session_id:
+                    raise HTTPException(422, "Cible de fusion invalide")
+                utterance.superseded_by = target
+        for source in message.sources:
+            old_source = await db.scalar(
+                select(UtteranceSource).where(
+                    UtteranceSource.utterance_id == utterance.id,
+                    UtteranceSource.stream_id == str(source.stream_id),
+                    UtteranceSource.source_start_sample == source.source_start_sample,
+                )
+            )
+            values = source.model_dump(mode="json")
+            if old_source:
+                for key, value in values.items():
+                    setattr(old_source, key, value)
+            else:
+                db.add(UtteranceSource(utterance_id=utterance.id, **values))
+        await db.flush()
+        payload["utterance"] = await utterance_json(db, utterance)
+        payload["automatic_update_applied"] = not utterance.human_locked_at and not obsolete
+    return await append_event(
+        db, session_id, message.event_type, payload, message.idempotency_key, "gpu-worker"
+    )
