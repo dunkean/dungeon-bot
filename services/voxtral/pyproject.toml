@@ -1,0 +1,5 @@
+[project]
+name = "dungeonbot-voxtral-runtime"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["vllm==0.31.0", "mistral-common[audio]>=1.9.0", "soxr>=1,<2", "soundfile>=0.13,<1"]

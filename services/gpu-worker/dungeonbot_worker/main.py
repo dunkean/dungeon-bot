@@ -1,0 +1,310 @@
+import asyncio
+import contextlib
+import secrets
+from contextlib import asynccontextmanager
+from typing import Literal
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from .adapters.asr import MockBackend, QwenBackend, VoxtralBackend, WhisperBackend
+from .adapters.diarization import MockDiarBackend, NemotronBackend
+from .adapters.voice import MockEmbedding, MockVAD, SileroBackend, TitaNetEmbedding, WeSpeakerONNX
+from .classification import Classifier
+from .config import WorkerSettings
+from .events import EventDelivery
+from .pipeline import SessionPipeline, enroll
+
+
+class Candidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    person_id: UUID
+    model_id: str = Field(max_length=200)
+    embeddings: list[list[float]] = Field(max_length=20)
+
+
+class Hello(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["hello"]
+    schema_version: Literal[1]
+    session_id: UUID
+    stream_id: UUID
+    generation: str = Field(min_length=10, max_length=100)
+    candidates: list[Candidate] = Field(max_length=100)
+    anchor_ms: float = Field(ge=0)
+    anchor_sample: int = Field(ge=0)
+    alignment_uncertainty_ms: float = Field(ge=0, le=250)
+    remote_llm_opt_in: bool = False
+    dictionary: list[str] = Field(default_factory=list, max_length=100)
+    mode: Literal["production", "demo", "test"]
+
+
+class Control(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["stop", "revoke_person"]
+    session_id: UUID | None = None
+    person_id: UUID | None = None
+
+
+async def authenticate(request: Request):
+    expected = "Bearer " + request.app.state.config.service_secret
+    if not request.app.state.config.service_secret or not secrets.compare_digest(
+        request.headers.get("authorization", ""), expected
+    ):
+        raise HTTPException(401, "Authentification de service requise")
+
+
+def load_adapters(config):
+    if config.app_mode in {"demo", "test"} and config.asr_backend == "mock":
+        asr = MockBackend()
+    else:
+        asr = {
+            "voxtral_realtime": VoxtralBackend,
+            "qwen3_asr": QwenBackend,
+            "faster_whisper": WhisperBackend,
+        }[config.asr_backend](config)
+    diar = MockDiarBackend() if config.diar_backend == "mock" else NemotronBackend(config)
+    embedding = {
+        "wespeaker_onnx": WeSpeakerONNX,
+        "titanet": TitaNetEmbedding,
+        "mock": lambda _: MockEmbedding(),
+    }[config.embedding_backend](config)
+    vad_factory = (
+        (lambda: MockVAD())
+        if config.app_mode in {"demo", "test"} and config.diar_backend == "mock"
+        else SileroBackend().open
+    )
+    # Real VAD warmup is required before declaring readiness.
+    import numpy as np
+
+    vad_factory().probability(np.zeros(1024, dtype=np.float32))
+    return asr, diar, embedding, vad_factory
+
+
+def create_app(config=None):
+    config = config or WorkerSettings()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        delivery = EventDelivery(config)
+        app.state.delivery = delivery
+        await delivery.start()
+        try:
+            asr, diar, embedding, vad_factory = await asyncio.to_thread(load_adapters, config)
+            await asr.warmup()
+            classifier = Classifier(config)
+            app.state.engine = SessionPipeline(
+                config, asr, diar, embedding, vad_factory, classifier, delivery
+            )
+            app.state.models = {
+                "asr": asr.model_id,
+                "diarization": diar.model_id,
+                "embedding": embedding.model_id,
+                "vad": "DEMO-energy" if config.diar_backend == "mock" else "Silero-VAD",
+                "llm": config.llm_model if config.llm_provider != "disabled" else "disabled",
+            }
+            app.state.ready = True
+        except Exception as error:
+            # Keep diagnostics reachable. Do not silently replace missing real models with mocks.
+            app.state.ready = False
+            app.state.failure = type(error).__name__
+            app.state.failure_detail = str(error)[:500]
+
+        async def cleanup_audio():
+            while True:
+                await asyncio.sleep(1)
+                if app.state.engine:
+                    for fusion in app.state.engine.fusions.values():
+                        fusion.prune()
+
+        cleanup_task = asyncio.create_task(cleanup_audio())
+        yield
+        cleanup_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cleanup_task
+        app.state.ready = False
+        if app.state.engine:
+            for stream in list(app.state.engine.streams.values()):
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(stream.finish(), 10)
+            for task in list(app.state.engine.tasks):
+                task.cancel()
+            await app.state.engine.classifier.close()
+        with contextlib.suppress(TimeoutError):
+            await delivery.drain(3)
+        await delivery.close()
+
+    app = FastAPI(title="DungeonBot GPU worker — private", lifespan=lifespan)
+    app.state.config = config
+    app.state.engine = None
+    app.state.ready = False
+    app.state.failure = None
+    app.state.failure_detail = None
+    app.state.models = {}
+    app.state.delivery = None
+    app.state.enrollment_lock = asyncio.Lock()
+
+    def health():
+        delivery = app.state.delivery
+        engine = app.state.engine
+        return {
+            "ready": app.state.ready and bool(delivery and delivery.healthy),
+            "mode": config.app_mode,
+            "models": app.state.models,
+            "failure": app.state.failure,
+            "detail": app.state.failure_detail,
+            "remote_llm": {
+                "enabled": config.remote_llm_enabled and config.llm_provider == "remote",
+                "provider": config.remote_llm_provider_label if config.llm_provider == "remote" else None,
+            },
+            "metrics": {
+                "active_streams": len(engine.streams) if engine else 0,
+                "frames_processed": engine.frames if engine else 0,
+                "gaps": engine.gaps if engine else 0,
+                "pending_events": delivery.inflight if delivery else 0,
+                "event_acks": delivery.acknowledged if delivery else 0,
+                "event_retries": delivery.retries if delivery else 0,
+            },
+            "inference_type": "pseudo-streaming fallback"
+            if config.asr_backend == "faster_whisper"
+            else "native-streaming",
+        }
+
+    @app.get("/health/live")
+    async def live():
+        return {"live": True}
+
+    @app.get("/health/ready", dependencies=[Depends(authenticate)])
+    async def ready():
+        data = health()
+        return JSONResponse(data, status_code=200 if data["ready"] else 503)
+
+    @app.get("/internal/health", dependencies=[Depends(authenticate)])
+    async def internal_health():
+        return health()
+
+    @app.post("/internal/control", dependencies=[Depends(authenticate)])
+    async def control(data: Control):
+        if not app.state.engine:
+            raise HTTPException(503, "Moteurs indisponibles")
+        if data.action == "stop" and data.session_id:
+            try:
+                return await app.state.engine.stop(str(data.session_id))
+            except TimeoutError:
+                raise HTTPException(503, "Événements non encore acquittés par la VM") from None
+        if data.action == "revoke_person" and data.person_id:
+            app.state.engine.revoke(str(data.person_id))
+            return {"revoked": True}
+        raise HTTPException(422, "Identifiant requis")
+
+    @app.post("/internal/enroll", dependencies=[Depends(authenticate)])
+    async def enrollment(request: Request):
+        if not app.state.ready:
+            raise HTTPException(503, "Moteurs indisponibles")
+        pcm = bytearray()
+        async for chunk in request.stream():
+            pcm.extend(chunk)
+            if len(pcm) > 60 * 32000:
+                raise HTTPException(413, "Maximum 60 secondes")
+        if not pcm or len(pcm) % 2:
+            raise HTTPException(422, "PCM16 mono requis")
+        async with app.state.enrollment_lock:
+            result = await enroll(app.state.engine, bytes(pcm))
+        pcm.clear()
+        if not result["accepted"]:
+            return JSONResponse(result, status_code=422)
+        return result
+
+    @app.websocket("/internal/audio")
+    async def audio(ws: WebSocket):
+        expected = "Bearer " + config.service_secret
+        if not config.service_secret or not secrets.compare_digest(
+            ws.headers.get("authorization", ""), expected
+        ):
+            await ws.close(4401)
+            return
+        if not app.state.ready:
+            await ws.close(1013)
+            return
+        await ws.accept()
+        stream = None
+        reader_task, consumer_task = None, None
+        queue: asyncio.Queue[bytes | str | None] = asyncio.Queue(maxsize=config.queue_frames)
+        try:
+            hello = Hello.model_validate_json(await asyncio.wait_for(ws.receive_text(), 5))
+            if hello.mode == "production" and config.app_mode != "production":
+                raise ValueError("Production VM cannot use demo worker")
+            stream = await app.state.engine.open(hello.model_dump(mode="json"))
+            await ws.send_json({"type": "hello_ack", "mode": config.app_mode, "models": app.state.models})
+
+            async def reader():
+                while True:
+                    message = await ws.receive()
+                    if message["type"] == "websocket.disconnect":
+                        await queue.put(None)
+                        return
+                    content = message.get("bytes") or message.get("text")
+                    if isinstance(content, bytes) and len(content) > 1298:
+                        raise ValueError("frame too large")
+                    if isinstance(content, str) and len(content) > 4096:
+                        raise ValueError("control too large")
+                    await asyncio.wait_for(queue.put(content), 2)
+
+            async def consumer():
+                while True:
+                    item = await queue.get()
+                    try:
+                        if item is None:
+                            return
+                        if isinstance(item, str):
+                            import json
+
+                            kind = json.loads(item).get("type")
+                            if kind == "close":
+                                await stream.finish()
+                                await app.state.delivery.drain(8)
+                                await ws.send_json({"type": "close_ack"})
+                                return
+                            await stream.control(kind)
+                        else:
+                            await stream.feed(item)
+                    finally:
+                        queue.task_done()
+
+            reader_task = asyncio.create_task(reader())
+            consumer_task = asyncio.create_task(consumer())
+            done, _ = await asyncio.wait({reader_task, consumer_task}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+            if reader_task in done and consumer_task not in done:
+                await asyncio.wait_for(consumer_task, 10)
+        except (WebSocketDisconnect, TimeoutError, ValueError, RuntimeError):
+            if stream:
+                app.state.engine.gaps += 1
+                with contextlib.suppress(Exception):
+                    await app.state.delivery.publish(
+                        app.state.engine.event(
+                            stream.session_id,
+                            "audio.gap",
+                            metadata={"stream_id": stream.stream_id, "reason": "worker_stream_interrupted"},
+                        )
+                    )
+        finally:
+            for task in (reader_task, consumer_task):
+                if task:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+            if stream:
+                with contextlib.suppress(Exception):
+                    await stream.finish()
+            with contextlib.suppress(Exception):
+                await ws.close()
+
+    return app
+
+
+def app_factory():
+    return create_app()

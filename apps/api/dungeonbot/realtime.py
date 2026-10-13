@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+from datetime import timedelta
 from time import monotonic, time
 from uuid import UUID
 
@@ -214,7 +215,44 @@ async def audio_socket(ws: WebSocket, session_id: str):
     first_received, first_sample = None, None
     muted = False
     capture_state = "READY"
+    retained = bytearray()
+    retained_start_sample = None
+    retained_start_ms = None
+    retain_audio = False
     frames_window, window_started = 0, monotonic()
+
+    async def save_retained_audio():
+        nonlocal retained_start_sample, retained_start_ms
+        if not retained:
+            return
+        assert retained_start_sample is not None and retained_start_ms is not None
+        async with ws.app.state.db.sessions() as db:
+            session = await db.get(m.Session, session_id)
+            device = await db.get(m.CaptureDevice, device_id)
+            if not session or not device or not session.settings_json.get("retain_audio"):
+                retained.clear()
+                return
+            try:
+                await check_device_consents(db, device)
+            except HTTPException:
+                retained.clear()
+                return
+            db.add(
+                m.RetainedAudio(
+                    session_id=session_id,
+                    device_id=device_id,
+                    start_sample=retained_start_sample,
+                    end_sample=retained_start_sample + len(retained) // 2,
+                    start_ms=retained_start_ms,
+                    end_ms=retained_start_ms + len(retained) / 32,
+                    audio_ciphertext=cipher(ws).encrypt(bytes(retained)),
+                    retention_until=now()
+                    + timedelta(days=session.settings_json.get("audio_retention_days", 1)),
+                )
+            )
+            await db.commit()
+        retained.clear()
+        retained_start_sample, retained_start_ms = None, None
 
     async def sender():
         while True:
@@ -350,6 +388,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     device = await db.get(m.CaptureDevice, device_id)
                     await check_device_consents(db, device)
                     capture_state = session.status
+                    retain_audio = session.settings_json.get("retain_audio", False)
                     if device.status == "SUSPENDED":
                         raise HTTPException(409, "Appareil suspendu")
                     if session.status in {"ENDED", "STOPPING"}:
@@ -431,6 +470,18 @@ async def audio_socket(ws: WebSocket, session_id: str):
                 await ws.send_json({"type": "flow_control", "action": "drop", "buffer_ms": 2000})
             else:
                 queue.put_nowait(raw)
+                if retain_audio:
+                    if (
+                        retained
+                        and retained_start_sample is not None
+                        and packet.sample_index != retained_start_sample + len(retained) // 2
+                    ):
+                        await save_retained_audio()
+                    if not retained:
+                        retained_start_sample, retained_start_ms = packet.sample_index, frame_ms
+                    retained.extend(packet.pcm)
+                    if len(retained) >= 32000:
+                        await save_retained_audio()
             if packet.sequence % 25 == 0:
                 await ws.send_json({"type": "ack", "sequence": packet.sequence, "queue_depth": queue.qsize()})
     except (WebSocketDisconnect, RuntimeError):
@@ -442,6 +493,8 @@ async def audio_socket(ws: WebSocket, session_id: str):
             )
             await ws.close(4400)
     finally:
+        with contextlib.suppress(Exception):
+            await save_retained_audio()
         if connected and gpu_ws:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(queue.join(), 3)

@@ -1,0 +1,13 @@
+[project]
+name = "dungeonbot-worker"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+ "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "httpx==0.28.1", "websockets==15.0.1",
+ "pydantic-settings==2.9.1", "numpy==2.2.5", "cryptography==44.0.3",
+]
+[project.optional-dependencies]
+ml = ["torch>=2.8,<3", "torchaudio>=2.8,<3", "transformers>=5.2,<6", "accelerate>=1.5,<2",
+ "silero-vad>=6,<7", "onnxruntime>=1.22,<2", "faster-whisper>=1.2,<2", "soundfile>=0.13,<1", "librosa==0.11.0"]
+[dependency-groups]
+dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0", "ruff==0.11.8"]

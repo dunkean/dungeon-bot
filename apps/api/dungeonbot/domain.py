@@ -10,6 +10,7 @@ from .models import (
     CampaignMembership,
     CaptureDevice,
     Character,
+    Consent,
     OutboxEvent,
     Session,
     SessionEvent,
@@ -18,6 +19,8 @@ from .models import (
     UtteranceClassification,
     UtteranceRevision,
     UtteranceSource,
+    VoiceProfile,
+    now,
 )
 from .security import Principal
 
@@ -221,6 +224,24 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent):
     person_id = str(message.person_id) if message.person_id else None
     character_id = str(message.character_id) if message.character_id else None
     await validate_attribution(db, session, person_id, character_id)
+    if person_id:
+        current_profile = await db.scalar(
+            select(VoiceProfile.id)
+            .join(Consent, Consent.id == VoiceProfile.consent_id)
+            .where(
+                VoiceProfile.person_id == person_id,
+                VoiceProfile.revoked_at.is_(None),
+                Consent.withdrawn_at.is_(None),
+                (VoiceProfile.expires_at.is_(None) | (VoiceProfile.expires_at > now())),
+            )
+        )
+        if not current_profile:
+            # Reject stale cached biometric attribution after revocation. Human corrections
+            # use a separate path and remain possible without voiceprint consent.
+            person_id = None
+            message.person_id = None
+            message.speaker_confidence = 0
+            message.needs_review = True
     for source in message.sources:
         device = await db.get(CaptureDevice, str(source.stream_id))
         if not device or device.session_id != session_id:

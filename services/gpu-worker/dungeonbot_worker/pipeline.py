@@ -1,0 +1,421 @@
+import asyncio
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+import numpy as np
+from dungeonbot_contracts.audio import AudioPacket, PacketTracker
+
+from .adapters.voice import match_speaker, normalize, quality
+from .fusion import Fusion, TurnEvidence
+
+
+@dataclass
+class Turn:
+    utterance_id: str
+    local_speaker: int
+    start_sample: int
+    end_sample: int
+    stream: object = None
+    audio: bytearray = field(default_factory=bytearray)
+    speech_samples: int = 0
+    last_voice_sample: int = 0
+    overlap: bool = False
+    person_id: str | None = None
+    confidence: float = 0
+    embedding: np.ndarray | None = None
+    text: str = ""
+
+
+class SessionPipeline:
+    def __init__(self, config, asr, diar, embedding, vad_factory, classifier, delivery):
+        self.config, self.asr, self.diar, self.embedding = config, asr, diar, embedding
+        self.vad_factory, self.classifier, self.delivery = vad_factory, classifier, delivery
+        self.streams = {}
+        self.fusions = {}
+        self.revisions = {}
+        self.lock = asyncio.Lock()
+        self.frames = 0
+        self.gaps = 0
+        self.tasks = set()
+
+    def next_revision(self, utterance_id):
+        revision = self.revisions.get(utterance_id, 0) + 1
+        self.revisions[utterance_id] = revision
+        return revision
+
+    def event(self, session_id, kind, utterance_id=None, **values):
+        revision = self.next_revision(utterance_id) if utterance_id else 1
+        return {
+            "schema_version": 1,
+            "session_id": session_id,
+            "event_type": kind,
+            "utterance_id": utterance_id,
+            "revision": revision,
+            "idempotency_key": f"worker:{session_id}:{utterance_id or uuid4()}:{revision}:{kind}",
+            **values,
+        }
+
+    async def open(self, hello):
+        if len(self.streams) >= self.config.max_streams:
+            raise RuntimeError("Maximum active microphone streams reached")
+        stream_id = hello["stream_id"]
+        if stream_id in self.streams:
+            raise RuntimeError("Stream already connected")
+        stream = DevicePipeline(self, hello)
+        self.streams[stream_id] = stream
+        return stream
+
+    async def stop(self, session_id):
+        streams = [stream for stream in self.streams.values() if stream.session_id == session_id]
+        await asyncio.gather(*(stream.finish() for stream in streams))
+        await self.delivery.drain(8)
+        return {"flushed": True}
+
+    def revoke(self, person_id):
+        for stream in self.streams.values():
+            stream.candidates = [c for c in stream.candidates if c["person_id"] != person_id]
+            for turn in stream.turns.values():
+                if turn.person_id == person_id:
+                    turn.person_id, turn.embedding, turn.confidence = None, None, 0
+        for fusion in self.fusions.values():
+            fusion.revoke(person_id)
+
+    async def finalize(self, device, turn, update):
+        audio = np.frombuffer(turn.audio, dtype="<i2").astype(np.float32) / 32768
+        if turn.speech_samples >= self.config.minimum_embedding_seconds * 16000 and not turn.overlap:
+            turn.embedding = await asyncio.to_thread(self.embedding.extract, audio)
+            usable = [c for c in device.candidates if c["model_id"] == self.embedding.model_id]
+            turn.person_id, turn.confidence, _ = match_speaker(
+                turn.embedding, usable, self.config.speaker_min_cosine, self.config.speaker_min_margin
+            )
+        evidence = TurnEvidence(
+            turn.utterance_id,
+            device.stream_id,
+            device.to_ms(turn.start_sample),
+            device.to_ms(turn.end_sample),
+            update.text,
+            update.model_id,
+            audio,
+            turn.embedding,
+            turn.person_id,
+            turn.confidence,
+            quality(audio),
+            [device.source(turn)],
+            turn.overlap,
+        )
+        async with self.lock:
+            fusion = self.fusions.setdefault(device.session_id, Fusion(self.config))
+            canonical, superseded = fusion.fuse(evidence)
+            values = self.values(canonical)
+            await self.delivery.publish(
+                self.event(device.session_id, "utterance.final", canonical.utterance_id, **values)
+            )
+            if superseded:
+                await self.delivery.publish(
+                    self.event(
+                        device.session_id,
+                        "utterance.superseded",
+                        superseded,
+                        start_ms=evidence.start_ms,
+                        end_ms=evidence.end_ms,
+                        metadata={"superseded_by": canonical.utterance_id},
+                    )
+                )
+            if turn.person_id:
+                await self.delivery.publish(
+                    self.event(
+                        device.session_id,
+                        "speaker.identified",
+                        person_id=turn.person_id,
+                        start_ms=evidence.start_ms,
+                        end_ms=evidence.end_ms,
+                        speaker_confidence=turn.confidence,
+                        metadata={"stream_id": device.stream_id},
+                    )
+                )
+            else:
+                await self.delivery.publish(
+                    self.event(
+                        device.session_id,
+                        "speaker.uncertain",
+                        start_ms=evidence.start_ms,
+                        end_ms=evidence.end_ms,
+                        metadata={"stream_id": device.stream_id},
+                    )
+                )
+            # Async interpretation does not hold up capture/ASR. Revision reservation guards stale cleanup.
+            expected_text = canonical.text
+            task = asyncio.create_task(self.interpret(device, canonical, expected_text))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+    def values(self, evidence):
+        return {
+            "start_ms": evidence.start_ms,
+            "end_ms": evidence.end_ms,
+            "text": evidence.text,
+            "person_id": evidence.person_id,
+            "sources": evidence.sources,
+            "primary_stream_id": evidence.stream_id,
+            "speaker_confidence": evidence.speaker_confidence,
+            "overlap": evidence.overlap,
+            "needs_review": evidence.person_id is None or evidence.overlap,
+            "model_id": evidence.model_id,
+            "timing_precision": "segment",
+        }
+
+    async def interpret(self, device, evidence, expected_text):
+        interpretation = await self.classifier.classify(
+            expected_text, device.dictionary, device.remote_opt_in
+        )
+        async with self.lock:
+            if evidence.text != expected_text:
+                return
+            interpretation.needs_review = (
+                interpretation.needs_review or evidence.person_id is None or evidence.overlap
+            )
+            values = self.values(evidence)
+            values["model_id"] = (
+                self.config.llm_model if self.config.llm_provider != "disabled" else "classification-disabled"
+            )
+            await self.delivery.publish(
+                self.event(
+                    device.session_id,
+                    "utterance.classification",
+                    evidence.utterance_id,
+                    interpretation=interpretation.model_dump(mode="json"),
+                    **values,
+                )
+            )
+
+
+class DevicePipeline:
+    def __init__(self, engine, hello):
+        self.engine = engine
+        self.session_id, self.stream_id = hello["session_id"], hello["stream_id"]
+        self.anchor_sample, self.anchor_ms = hello["anchor_sample"], hello["anchor_ms"]
+        self.uncertainty = hello["alignment_uncertainty_ms"]
+        self.candidates = hello["candidates"]
+        self.dictionary = hello.get("dictionary", [])
+        self.remote_opt_in = hello.get("remote_llm_opt_in", False)
+        self.tracker = PacketTracker()
+        self.diar = engine.diar.open()
+        self.vad = engine.vad_factory()
+        self.turns: dict[int, Turn] = {}
+        self.offset = hello["anchor_sample"]
+        self.lock = asyncio.Lock()
+        self.closed = False
+        self.muted = False
+        self.preroll = bytearray()
+        self.anchor_reset = False
+
+    def to_ms(self, sample):
+        return max(0, self.anchor_ms + (sample - self.anchor_sample) / 16)
+
+    def source(self, turn):
+        return {
+            "stream_id": self.stream_id,
+            "local_speaker_id": str(turn.local_speaker),
+            "source_start_sample": turn.start_sample,
+            "source_end_sample": turn.end_sample,
+            "snr_estimate": quality(np.frombuffer(turn.audio, dtype="<i2").astype(np.float32) / 32768)[
+                "snr_estimate"
+            ]
+            if turn.audio
+            else None,
+            "speaker_confidence": turn.confidence,
+            "is_primary": True,
+        }
+
+    async def callback(self, turn, update):
+        turn.text = update.text
+        if update.final:
+            await self.engine.finalize(self, turn, update)
+        else:
+            values = {
+                "start_ms": self.to_ms(turn.start_sample),
+                "end_ms": self.to_ms(turn.end_sample),
+                "text": update.text,
+                "sources": [self.source(turn)],
+                "primary_stream_id": self.stream_id,
+                "model_id": update.model_id,
+                "overlap": turn.overlap,
+                "needs_review": True,
+            }
+            await self.engine.delivery.publish(
+                self.engine.event(self.session_id, "utterance.partial", turn.utterance_id, **values)
+            )
+
+    async def feed(self, raw):
+        async with self.lock:
+            if self.closed or self.muted:
+                return
+            packet = AudioPacket.decode(raw)
+            if self.anchor_reset:
+                self.offset = packet.sample_index
+                self.anchor_reset = False
+            gap = self.tracker.observe(packet)
+            if gap:
+                await self.flush_turns()
+                self.engine.gaps += 1
+                await self.engine.delivery.publish(
+                    self.engine.event(
+                        self.session_id,
+                        "audio.gap",
+                        start_ms=self.to_ms(packet.sample_index - gap),
+                        end_ms=self.to_ms(packet.sample_index),
+                        metadata={"stream_id": self.stream_id, "reason": "packet_loss"},
+                    )
+                )
+                self.diar = self.engine.diar.open()
+                self.vad = self.engine.vad_factory()
+                self.offset = packet.sample_index
+            self.engine.frames += 1
+            chunks = await asyncio.to_thread(self.diar.feed, packet.pcm)
+            for chunk in chunks:
+                await self.process_chunk(chunk)
+
+    async def process_chunk(self, chunk):
+        config = self.engine.config
+        # Traverse scored 10ms diarization frames. VAD is independent and stateful per stream.
+        for index, probabilities in enumerate(chunk.probabilities):
+            audio = chunk.audio[index * 160 : (index + 1) * 160]
+            if not len(audio):
+                continue
+            start = self.offset + chunk.start_sample + index * 160
+            end = start + len(audio)
+            pcm = np.clip(audio * 32768, -32768, 32767).astype("<i2").tobytes()
+            speech = self.vad.probability(audio) >= config.vad_threshold
+            active = list(np.flatnonzero(probabilities >= config.diar_activity_threshold)) if speech else []
+            primary = int(np.argmax(probabilities)) if active else None
+            overlap = len(active) > 1
+            # A clear speaker switch ends the previous ASR turn before feeding the new voice.
+            if primary is not None:
+                for prior in list(self.turns):
+                    if prior not in active:
+                        await self.finish_turn(prior)
+            for local in active:
+                local = int(local)
+                if local not in self.turns:
+                    # Multiple simultaneous speakers: preserve all fragments. The mixed waveform
+                    # has only one ASR hypothesis; secondary channels are marked unresolved.
+                    turn = Turn(
+                        str(uuid4()),
+                        local,
+                        max(self.offset, start - len(self.preroll) // 2),
+                        end,
+                        last_voice_sample=end,
+                        overlap=overlap,
+                    )
+                    self.turns[local] = turn
+                    turn.audio.extend(self.preroll)
+                    if local == primary:
+                        turn.stream = await self.engine.asr.open(
+                            lambda update, t=turn: self.callback(t, update)
+                        )
+                        if self.preroll:
+                            await turn.stream.feed(bytes(self.preroll))
+                turn = self.turns[local]
+                turn.last_voice_sample = end
+                turn.speech_samples += len(audio)
+                turn.overlap |= overlap
+            for local, turn in list(self.turns.items()):
+                turn.end_sample = end
+                turn.audio.extend(pcm)
+                if turn.stream:
+                    await turn.stream.feed(pcm)
+                if (
+                    end - turn.last_voice_sample >= config.silence_ms * 16
+                    or len(turn.audio) >= config.max_turn_seconds * 32000
+                ):
+                    await self.finish_turn(local)
+            self.preroll.extend(pcm)
+            maximum = config.speech_padding_ms * 32
+            if len(self.preroll) > maximum:
+                del self.preroll[: len(self.preroll) - maximum]
+
+    async def finish_turn(self, local):
+        turn = self.turns.pop(local)
+        try:
+            if turn.stream:
+                await turn.stream.finish()
+            else:
+                # Explicit unresolved overlap fragment; no invented duplicate speech text.
+                from .adapters.base import ASRUpdate
+
+                await self.callback(turn, ASRUpdate("", True, "overlap-unresolved"))
+        finally:
+            if turn.stream:
+                await turn.stream.close()
+            turn.audio.clear()
+
+    async def flush_turns(self):
+        for local in list(self.turns):
+            await self.finish_turn(local)
+        self.preroll.clear()
+
+    async def control(self, kind):
+        async with self.lock:
+            if kind in {"mute", "pause", "device_change"}:
+                await self.flush_turns()
+                self.muted = True
+            elif kind in {"unmute", "resume"}:
+                self.muted = False
+                self.tracker = PacketTracker()
+                self.diar = self.engine.diar.open()
+                self.offset = self.anchor_sample  # next packet reanchors below
+                self.anchor_reset = True
+
+    async def finish(self):
+        async with self.lock:
+            if self.closed:
+                return
+            chunks = await asyncio.to_thread(self.diar.feed, b"", True)
+            for chunk in chunks:
+                await self.process_chunk(chunk)
+            await self.flush_turns()
+            self.closed = True
+            self.engine.streams.pop(self.stream_id, None)
+
+
+async def enroll(engine, pcm):
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    vad = engine.vad_factory()
+    speech = []
+    for offset in range(0, len(audio), 512):
+        block = audio[offset : offset + 512]
+        if len(block) == 512 and vad.probability(block) >= engine.config.vad_threshold:
+            speech.append(block)
+    speech_audio = np.concatenate(speech) if speech else np.empty(0, dtype=np.float32)
+    speech_seconds = len(speech_audio) / 16000
+    q = quality(audio)
+    if (
+        speech_seconds < 20
+        or q["clipping"] > engine.config.max_clipping
+        or q["rms"] < 0.005
+        or q["snr_estimate"] < engine.config.min_snr_db
+    ):
+        return {"accepted": False, "speech_seconds": speech_seconds, "quality": q}
+    diar = engine.diar.open()
+    chunks = await asyncio.to_thread(diar.feed, pcm, True)
+    mixed_frames = sum(
+        int(np.sum(np.sum(chunk.probabilities >= engine.config.diar_activity_threshold, axis=1) > 1))
+        for chunk in chunks
+    )
+    total_frames = sum(len(chunk.probabilities) for chunk in chunks)
+    if total_frames and mixed_frames / total_frames > 0.05:
+        return {"accepted": False, "speech_seconds": speech_seconds, "quality": {**q, "mixed_speech": True}}
+    vectors = []
+    for offset in range(0, len(speech_audio) - 5 * 16000 + 1, 5 * 16000):
+        vector = await asyncio.to_thread(engine.embedding.extract, speech_audio[offset : offset + 5 * 16000])
+        vectors.append(normalize(vector).tolist())
+    center = normalize(np.mean(vectors, axis=0))
+    dispersion = float(np.mean([1 - float(np.array(v) @ center) for v in vectors]))
+    return {
+        "accepted": True,
+        "speech_seconds": speech_seconds,
+        "embeddings": vectors,
+        "model_id": engine.embedding.model_id,
+        "quality": {**q, "embedding_dispersion": dispersion},
+        "mode": engine.config.app_mode,
+    }

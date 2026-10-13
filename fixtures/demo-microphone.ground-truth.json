@@ -1,0 +1,9 @@
+{
+  "type": "synthetic_tone_not_speech",
+  "sample_rate": 16000,
+  "frequency_hz": 220,
+  "cycles": 20,
+  "sound_seconds": 3,
+  "silence_seconds": 1,
+  "asr_ground_truth": null
+}

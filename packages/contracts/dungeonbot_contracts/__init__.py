@@ -98,3 +98,44 @@ class WorkerEvent(BaseModel):
         if self.primary_stream_id and self.primary_stream_id not in [s.stream_id for s in self.sources]:
             raise ValueError("primary stream must belong to sources")
         return self
+
+
+class UtteranceProjection(BaseModel):
+    """Authoritative VM projection sent in timeline responses and ledger replay."""
+
+    utterance_id: UUID
+    session_id: UUID
+    start_ms: float
+    end_ms: float
+    person_id: UUID | None
+    character_id: UUID | None
+    status: Literal["PARTIAL", "FINAL_ASR", "INTERPRETED", "HUMAN_CORRECTED"]
+    revision: int
+    text: str
+    raw_text: str
+    category: Category
+    overlap: bool
+    speaker_confidence: float
+    needs_review: bool
+    model_id: str
+    timing_precision: str
+    primary_stream_id: UUID | None
+    superseded_by: UUID | None
+    sources: list[Source]
+
+
+class LedgerPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    utterance: UtteranceProjection | None = None
+    reason: str | None = None
+
+
+class LedgerEvent(BaseModel):
+    schema_version: Literal[1] = 1
+    event_id: UUID
+    session_id: UUID
+    session_seq: int
+    event_type: str
+    occurred_at: str
+    received_at: str
+    payload: LedgerPayload

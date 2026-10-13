@@ -1,0 +1,5 @@
+[project]
+name = "dungeonbot-qwen-runtime"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["qwen-asr[vllm]==0.0.6", "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "numpy==2.2.5"]

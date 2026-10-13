@@ -1,0 +1,1581 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import * as Dialog from "@radix-ui/react-dialog";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  api,
+  type Campaign,
+  type Health,
+  type Me,
+  type Session,
+  type Utterance,
+  type Event,
+} from "./api";
+import { Microphone, type CaptureState } from "./audio";
+import { applyEvent } from "./timeline";
+import "./style.css";
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+});
+const labels: Record<string, string> = {
+  IN_CHARACTER: "En jeu",
+  OUT_OF_CHARACTER: "Hors jeu",
+  GM_NARRATION: "Narration MJ",
+  RULES_MECHANICS: "Règles",
+  UNKNOWN: "Indéterminé",
+};
+const statusLabels: Record<string, string> = {
+  DRAFT: "Brouillon",
+  READY: "Prête",
+  LIVE: "En cours",
+  PAUSED: "En pause",
+  STOPPING: "Finalisation",
+  ENDED: "Terminée",
+};
+function useRoute() {
+  const [path, setPath] = useState(location.pathname);
+  useEffect(() => {
+    const fn = () => setPath(location.pathname);
+    addEventListener("popstate", fn);
+    return () => removeEventListener("popstate", fn);
+  }, []);
+  return path;
+}
+function navigate(path: string) {
+  history.pushState({}, "", path);
+  dispatchEvent(new PopStateEvent("popstate"));
+}
+function Link({ to, children }: { to: string; children: React.ReactNode }) {
+  return (
+    <a
+      href={to}
+      onClick={(e) => {
+        e.preventDefault();
+        navigate(to);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+function App() {
+  const path = useRoute();
+  const client = useQueryClient();
+  const [error, setError] = useState("");
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/me") });
+  async function action(fn: () => Promise<unknown>) {
+    setError("");
+    try {
+      await fn();
+      await client.invalidateQueries();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  const sessionId = path.startsWith("/sessions/") ? path.split("/")[2] : null;
+  return (
+    <>
+      <header>
+        <Link to="/">
+          <span className="sigil" aria-hidden="true">
+            ⬡
+          </span>{" "}
+          DungeonBot
+        </Link>
+        <nav>
+          {me.data ? (
+            <>
+              <Link to="/">Campagnes</Link>
+              <Link to="/profile">Ma voix</Link>
+              {me.data.is_admin && <Link to="/admin">État</Link>}
+              <button
+                className="subtle"
+                onClick={() =>
+                  action(async () => {
+                    await api("/auth/logout", "POST");
+                    navigate("/");
+                  })
+                }
+              >
+                Déconnexion
+              </button>
+            </>
+          ) : (
+            <span>La mémoire de votre table</span>
+          )}
+        </nav>
+      </header>
+      <main>
+        {error && (
+          <div className="alert" role="alert">
+            {error}
+            <button aria-label="Fermer le message" onClick={() => setError("")}>
+              ×
+            </button>
+          </div>
+        )}
+        {path === "/join" ? (
+          <GuestJoin action={action} />
+        ) : me.isPending ? (
+          <p>Ouverture du grimoire…</p>
+        ) : !me.data ? (
+          <Auth action={action} />
+        ) : path === "/profile" ? (
+          <Profile me={me.data} action={action} />
+        ) : path === "/admin" ? (
+          <Admin />
+        ) : sessionId ? (
+          <SessionPage id={sessionId} me={me.data} action={action} />
+        ) : path.startsWith("/campaigns/") ? (
+          <CampaignPage id={path.split("/")[2]} action={action} />
+        ) : (
+          <Dashboard me={me.data} action={action} />
+        )}
+      </main>
+      <footer>
+        DungeonBot · Votre voix, vos choix, l’histoire de votre table.
+      </footer>
+    </>
+  );
+}
+type Action = (fn: () => Promise<unknown>) => Promise<void>;
+function Auth({ action }: { action: Action }) {
+  const [register, setRegister] = useState(false);
+  return (
+    <div className="auth-layout">
+      <section>
+        <p className="eyebrow">LES DÉS TOMBENT. L’HISTOIRE RESTE.</p>
+        <h1>
+          Vivez la partie.
+          <br />
+          <em>Gardez chaque réplique.</em>
+        </h1>
+        <p className="intro">
+          Des voix autour d’une table, une mémoire commune. DungeonBot relie les
+          microphones de votre groupe et conserve un récit que votre MJ peut
+          corriger.
+        </p>
+        <div className="feature-line">
+          ● Transcription live <span>✦</span> Personnes & personnages{" "}
+          <span>✦</span> Historique révisé
+        </div>
+      </section>
+      <section className="panel">
+        <h2>{register ? "Entrez dans l’aventure" : "Retrouvez votre table"}</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            action(async () => {
+              await api("/auth/" + (register ? "register" : "login"), "POST", {
+                email: f.get("email"),
+                password: f.get("password"),
+                ...(register ? { display_name: f.get("name") } : {}),
+              });
+            });
+          }}
+        >
+          {register && (
+            <label>
+              Votre pseudo
+              <input name="name" required maxLength={100} />
+            </label>
+          )}
+          <label>
+            E-mail
+            <input name="email" type="email" autoComplete="email" required />
+          </label>
+          <label>
+            Mot de passe
+            <input
+              name="password"
+              type="password"
+              minLength={register ? 12 : 1}
+              maxLength={128}
+              autoComplete={register ? "new-password" : "current-password"}
+              required
+            />
+          </label>
+          {register && (
+            <p className="muted">
+              12 caractères minimum. Vous choisirez séparément les usages de
+              votre voix.
+            </p>
+          )}
+          <button type="submit">
+            {register ? "Créer mon compte" : "Se connecter"}
+          </button>
+        </form>
+        <button className="subtle" onClick={() => setRegister(!register)}>
+          {register ? "J’ai déjà un compte" : "Créer un compte"}
+        </button>
+        <p className="muted">
+          Vous avez un lien d’invitation ? Ouvrez-le pour rejoindre sans compte.
+        </p>
+      </section>
+    </div>
+  );
+}
+function Dashboard({ me, action }: { me: Me; action: Action }) {
+  const campaigns = useQuery({
+    queryKey: ["campaigns"],
+    queryFn: () => api<Campaign[]>("/campaigns"),
+    enabled: !!me.user_id,
+  });
+  return (
+    <>
+      <p className="eyebrow">BON RETOUR, {me.person.display_name}</p>
+      <h1>Vos chroniques</h1>
+      {!me.user_id ? (
+        <p>
+          Votre invitation vous donne accès à une partie précise. Rouvrez son
+          lien enregistré.
+        </p>
+      ) : (
+        <>
+          <div className="grid">
+            {campaigns.data?.map((c) => (
+              <Link key={c.id} to={"/campaigns/" + c.id}>
+                <article className="panel campaign-card">
+                  <span className="sigil">⬡</span>
+                  <h2>{c.name}</h2>
+                  <p>
+                    {c.role === "owner"
+                      ? "Maître de jeu"
+                      : c.role === "player"
+                        ? "Joueur"
+                        : "Modération"}
+                  </p>
+                  <span>Ouvrir la campagne →</span>
+                </article>
+              </Link>
+            ))}
+          </div>
+          {campaigns.data?.length === 0 && (
+            <p className="empty">Votre première aventure attend un nom.</p>
+          )}
+          <section className="panel narrow">
+            <h2>Nouvelle campagne</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const f = new FormData(form);
+                action(async () => {
+                  const c = await api<Campaign>("/campaigns", "POST", {
+                    name: f.get("name"),
+                  });
+                  navigate("/campaigns/" + c.id);
+                });
+              }}
+            >
+              <label>
+                Nom de la campagne
+                <input
+                  name="name"
+                  required
+                  maxLength={160}
+                  placeholder="Les brumes d’Astral"
+                />
+              </label>
+              <button>Créer la campagne</button>
+            </form>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+function CampaignPage({ id, action }: { id: string; action: Action }) {
+  const campaign = useQuery({
+    queryKey: ["campaign", id],
+    queryFn: () => api<Campaign>("/campaigns/" + id),
+  });
+  const sessions = useQuery({
+    queryKey: ["sessions", id],
+    queryFn: () => api<Session[]>(`/campaigns/${id}/sessions`),
+  });
+  const chars = useQuery({
+    queryKey: ["characters", id],
+    queryFn: () =>
+      api<{ id: string; name: string }[]>(`/campaigns/${id}/characters`),
+  });
+  const c = campaign.data;
+  const manager = c && c.role !== "player";
+  return (
+    <>
+      <Link to="/">← Campagnes</Link>
+      <h1>{c?.name || "Campagne"}</h1>
+      <div className="grid">
+        {sessions.data?.map((s) => (
+          <Link key={s.id} to={"/sessions/" + s.id}>
+            <article className="panel">
+              <span className={"badge " + s.status.toLowerCase()}>
+                {statusLabels[s.status]}
+              </span>
+              <h2>{s.title}</h2>
+              <p>
+                {s.started_at
+                  ? new Date(s.started_at).toLocaleDateString("fr-FR")
+                  : "Lobby en préparation"}
+              </p>
+              <span>
+                {s.status === "ENDED"
+                  ? "Lire la chronique"
+                  : "Rejoindre la table"}{" "}
+                →
+              </span>
+            </article>
+          </Link>
+        ))}
+      </div>
+      {sessions.data?.length === 0 && (
+        <p className="empty">Aucune partie pour le moment.</p>
+      )}
+      {manager && (
+        <div className="grid">
+          <section className="panel">
+            <h2>Préparer une partie</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                action(async () => {
+                  const s = await api<Session>(
+                    `/campaigns/${id}/sessions`,
+                    "POST",
+                    {
+                      title: f.get("title"),
+                      settings: {
+                        retain_audio: f.get("retain") === "on",
+                        audio_retention_days: Number(f.get("days") || 1),
+                        remote_llm_opt_in: f.get("remote") === "on",
+                      },
+                    },
+                  );
+                  navigate("/sessions/" + s.id);
+                });
+              }}
+            >
+              <label>
+                Titre
+                <input name="title" required maxLength={160} />
+              </label>
+              <label className="check">
+                <input type="checkbox" name="retain" />
+                Conserver l’audio (consentement individuel obligatoire)
+              </label>
+              <label>
+                Rétention audio en jours
+                <input
+                  name="days"
+                  type="number"
+                  min={1}
+                  max={30}
+                  defaultValue={1}
+                />
+              </label>
+              <label className="check">
+                <input type="checkbox" name="remote" />
+                Autoriser un LLM distant configuré (consentement de chacun)
+              </label>
+              <button>Créer le lobby</button>
+            </form>
+          </section>
+          <section className="panel">
+            <h2>Réglages</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                action(() =>
+                  api(`/campaigns/${id}`, "PATCH", { name: f.get("name") }),
+                );
+              }}
+            >
+              <label>
+                Nom
+                <input
+                  key={c?.name}
+                  name="name"
+                  defaultValue={c?.name}
+                  required
+                />
+              </label>
+              <button>Enregistrer</button>
+            </form>
+            {c?.role === "owner" && <Members id={id} action={action} />}
+          </section>
+        </div>
+      )}
+      <section className="panel">
+        <h2>Personnages</h2>
+        <div className="chips">
+          {chars.data?.map((ch) => (
+            <span className="badge" key={ch.id}>
+              {ch.name}
+            </span>
+          ))}
+        </div>
+        <form
+          className="inline"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const f = new FormData(form);
+            action(async () => {
+              await api(`/campaigns/${id}/characters`, "POST", {
+                name: f.get("name"),
+              });
+              form.reset();
+            });
+          }}
+        >
+          <label>
+            Nom du personnage
+            <input name="name" required maxLength={100} />
+          </label>
+          <button>Ajouter mon personnage</button>
+        </form>
+      </section>
+    </>
+  );
+}
+function Members({ id, action }: { id: string; action: Action }) {
+  const members = useQuery({
+    queryKey: ["members", id],
+    queryFn: () =>
+      api<{ id: string; email: string; role: string }[]>(
+        `/campaigns/${id}/members`,
+      ),
+  });
+  return (
+    <>
+      <h3>Droits de campagne</h3>
+      {members.data?.map((m) => (
+        <p key={m.id}>
+          {m.email} · {m.role}{" "}
+          {m.role !== "owner" && (
+            <button
+              className="subtle"
+              onClick={() =>
+                action(() => api(`/campaigns/${id}/members/${m.id}`, "DELETE"))
+              }
+            >
+              Retirer
+            </button>
+          )}
+        </p>
+      ))}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const f = new FormData(e.currentTarget);
+          action(() =>
+            api(`/campaigns/${id}/members`, "PUT", {
+              email: f.get("email"),
+              role: f.get("role"),
+            }),
+          );
+        }}
+      >
+        <label>
+          Compte existant
+          <input name="email" type="email" required />
+        </label>
+        <label>
+          Rôle
+          <select name="role">
+            <option value="player">Joueur</option>
+            <option value="co_gm">Co-MJ</option>
+            <option value="moderator">Modérateur</option>
+          </select>
+        </label>
+        <button>Attribuer le rôle</button>
+      </form>
+    </>
+  );
+}
+function GuestJoin({ action }: { action: Action }) {
+  const [token] = useState(() => location.hash.slice(1));
+  useEffect(() => {
+    history.replaceState({}, "", location.pathname);
+  }, []);
+  return (
+    <section className="panel narrow">
+      <p className="eyebrow">UNE PLACE À VOTRE TABLE</p>
+      <h1>Rejoindre la partie</h1>
+      <p>
+        Chaque personne saisit son identité et choisit personnellement ses
+        consentements. Aucun compte nécessaire.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const f = new FormData(e.currentTarget);
+          action(async () => {
+            const joined = await api<{ session_id: string }>(
+              "/invitations/redeem",
+              "POST",
+              {
+                token,
+                display_name: f.get("name"),
+                character_name: f.get("character") || null,
+              },
+            );
+            navigate("/sessions/" + joined.session_id);
+          });
+        }}
+      >
+        <label>
+          Votre pseudo
+          <input name="name" required maxLength={100} />
+        </label>
+        <label>
+          Votre personnage (facultatif)
+          <input name="character" maxLength={100} />
+        </label>
+        <button disabled={!token}>
+          Rejoindre et choisir mes consentements
+        </button>
+      </form>
+      {!token && (
+        <p role="alert">
+          Lien incomplet. Demandez une nouvelle invitation au MJ.
+        </p>
+      )}
+    </section>
+  );
+}
+function Consents({ action }: { action: Action }) {
+  const client = useQueryClient();
+  const [pending, setPending] = useState(false);
+  const policy = useQuery({
+    queryKey: ["policy"],
+    queryFn: () => api<{ scopes: Record<string, string> }>("/consents/policy"),
+  });
+  const consents = useQuery({
+    queryKey: ["consents"],
+    queryFn: () => api<{ scope: string; granted: boolean }[]>("/consents/me"),
+  });
+  return (
+    <div className="consents">
+      <h3>Mes consentements personnels</h3>
+      {Object.entries(policy.data?.scopes || {}).map(([scope, text]) => {
+        const active =
+          consents.data?.some((c) => c.scope === scope && c.granted) || false;
+        return (
+          <label className="check" key={scope}>
+            <input
+              type="checkbox"
+              checked={active}
+              disabled={pending}
+              onChange={(e) => {
+                const granted = e.target.checked;
+                const previous = consents.data;
+                client.cancelQueries({ queryKey: ["consents"] });
+                client.setQueryData(
+                  ["consents"],
+                  [
+                    ...(previous || []).filter((c) => c.scope !== scope),
+                    { scope, granted },
+                  ],
+                );
+                setPending(true);
+                action(async () => {
+                  try {
+                    await api("/consents", "POST", { scope, granted });
+                  } catch (error) {
+                    client.setQueryData(["consents"], previous);
+                    throw error;
+                  } finally {
+                    setPending(false);
+                  }
+                });
+              }}
+            />
+            <span>{text}</span>
+          </label>
+        );
+      })}
+      <p className="muted">
+        L’empreinte vocale est facultative. Son retrait purge le profil. Le
+        retrait de capture suspend les microphones qui vous entendent. Les
+        extraits de référence expirent après 7 jours ; les profils invités sont
+        temporaires (24 h).
+      </p>
+    </div>
+  );
+}
+function Profile({ me, action }: { me: Me; action: Action }) {
+  return (
+    <>
+      <p className="eyebrow">VOTRE IDENTITÉ AUTOUR DE LA TABLE</p>
+      <h1>Ma voix, mes choix</h1>
+      <div className="grid">
+        <section className="panel">
+          <h2>{me.person.display_name}</h2>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              action(() =>
+                api("/me", "PATCH", {
+                  display_name: new FormData(e.currentTarget).get("name"),
+                }),
+              );
+            }}
+          >
+            <label>
+              Pseudo
+              <input
+                name="name"
+                defaultValue={me.person.display_name}
+                required
+              />
+            </label>
+            <button>Enregistrer</button>
+          </form>
+          <Consents action={action} />
+        </section>
+        <Enrollment action={action} />
+      </div>
+    </>
+  );
+}
+function wav(pcm: ArrayBuffer) {
+  const raw = new ArrayBuffer(44 + pcm.byteLength);
+  const v = new DataView(raw);
+  const u = new Uint8Array(raw);
+  const text = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(offset + i, s.charCodeAt(i));
+  };
+  text(0, "RIFF");
+  v.setUint32(4, 36 + pcm.byteLength, true);
+  text(8, "WAVE");
+  text(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  text(36, "data");
+  v.setUint32(40, pcm.byteLength, true);
+  u.set(new Uint8Array(pcm), 44);
+  return new Blob([raw], { type: "audio/wav" });
+}
+function Enrollment({ action }: { action: Action }) {
+  const profiles = useQuery({
+    queryKey: ["voice"],
+    queryFn: () =>
+      api<
+        {
+          id: string;
+          model_id: string;
+          quality: Record<string, unknown>;
+          samples: { id: string }[];
+        }[]
+      >("/voice-profiles/me"),
+  });
+  const [attempt, setAttempt] = useState<string | null>(null);
+  const [takes, setTakes] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [keep, setKeep] = useState(false);
+  const [playback, setPlayback] = useState<string | null>(null);
+  const stopRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      stopRef.current?.();
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (playback) URL.revokeObjectURL(playback);
+    },
+    [playback],
+  );
+  async function take() {
+    if (!attempt) return;
+    const media = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1 },
+      video: false,
+    });
+    const ctx = new AudioContext();
+    await ctx.audioWorklet.addModule("/audio/pcm-worklet.js");
+    const source = ctx.createMediaStreamSource(media);
+    const node = new AudioWorkletNode(ctx, "dungeonbot-pcm");
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(node);
+    node.connect(gain);
+    gain.connect(ctx.destination);
+    await ctx.resume();
+    setRecording(true);
+    setSeconds(0);
+    const chunks: ArrayBuffer[] = [];
+    let count = 0;
+    let stopped = false;
+    const finish = () => {
+      if (stopped) return;
+      stopped = true;
+      media.getTracks().forEach((t) => t.stop());
+      node.disconnect();
+      ctx.close();
+      setRecording(false);
+      const pcm = new Uint8Array(count * 2);
+      let offset = 0;
+      for (const chunk of chunks) {
+        pcm.set(new Uint8Array(chunk), offset);
+        offset += chunk.byteLength;
+      }
+      setPlayback(URL.createObjectURL(wav(pcm.buffer)));
+      action(async () => {
+        const result = await api<{ takes: number }>(
+          `/voice-profiles/enroll/${attempt}/takes`,
+          "POST",
+          pcm.buffer,
+        );
+        setTakes(result.takes);
+      });
+    };
+    stopRef.current = finish;
+    node.port.onmessage = ({ data }) => {
+      if (stopped) return;
+      chunks.push(data.pcm);
+      count += data.pcm.byteLength / 2;
+      setSeconds(count / 16000);
+      if (count >= 10 * 16000) finish();
+    };
+  }
+  return (
+    <section className="panel">
+      <h2>Reconnaître ma voix</h2>
+      <p>
+        Trois prises de 10 secondes, dans un lieu calme. Le GPU vérifiera au
+        moins 20 secondes de parole effective, le bruit, le clipping et
+        l’absence de voix mélangées.
+      </p>
+      <blockquote>
+        « La vieille porte s’ouvre sur un escalier de pierre. Je demande à mes
+        compagnons s’ils ont aperçu la lumière au fond du couloir. » Puis
+        racontez librement votre personnage.
+      </blockquote>
+      {profiles.data?.map((p) => (
+        <div key={p.id}>
+          <span className="badge">Profil enregistré</span>
+          <p className="muted">{p.model_id}</p>
+          <button
+            className="danger"
+            onClick={() =>
+              action(() => api("/voice-profiles/" + p.id, "DELETE"))
+            }
+          >
+            Supprimer mon empreinte et les extraits
+          </button>
+        </div>
+      ))}
+      {!attempt ? (
+        <>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={keep}
+              onChange={(e) => setKeep(e.target.checked)}
+            />
+            Conserver les extraits après extraction (consentement séparé requis)
+          </label>
+          <button
+            onClick={() =>
+              action(async () => {
+                const result = await api<{ attempt_id: string }>(
+                  "/voice-profiles/enroll/start",
+                  "POST",
+                  { keep_reference_audio: keep },
+                );
+                setAttempt(result.attempt_id);
+                setTakes(0);
+              })
+            }
+          >
+            Commencer un enrôlement
+          </button>
+        </>
+      ) : (
+        <>
+          <p>
+            {takes} prise(s) envoyée(s) · {seconds.toFixed(1)} s capturées sur
+            cette prise
+          </p>
+          <progress max={10} value={seconds} aria-label="Durée capturée" />
+          {recording ? (
+            <button onClick={() => stopRef.current?.()}>
+              Terminer la prise
+            </button>
+          ) : (
+            <button disabled={takes >= 6} onClick={() => action(take)}>
+              Enregistrer une prise de 10 s
+            </button>
+          )}
+          {playback && <audio controls src={playback} />}
+          <button
+            disabled={recording || takes < 3}
+            onClick={() =>
+              action(async () => {
+                await api("/voice-profiles/enroll/complete", "POST", {
+                  attempt_id: attempt,
+                });
+                setAttempt(null);
+              })
+            }
+          >
+            Valider la qualité et créer mon empreinte
+          </button>
+          <button
+            className="subtle"
+            disabled={recording}
+            onClick={() => setAttempt(null)}
+          >
+            Recommencer
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+function SessionPage({
+  id,
+  me,
+  action,
+}: {
+  id: string;
+  me: Me;
+  action: Action;
+}) {
+  const client = useQueryClient();
+  const session = useQuery({
+    queryKey: ["session", id],
+    queryFn: () => api<Session>("/sessions/" + id),
+    refetchInterval: 2000,
+  });
+  const gpu = useQuery({
+    queryKey: ["gpu"],
+    queryFn: () => api<Health>("/health/gpu"),
+    refetchInterval: 5000,
+  });
+  const transcript = useQuery({
+    queryKey: ["timeline", id],
+    queryFn: () => api<Utterance[]>(`/sessions/${id}/utterances`),
+  });
+  const [filter, setFilter] = useState("ALL");
+  const [search, setSearch] = useState("");
+  const [speaker, setSpeaker] = useState("ALL");
+  const [inviteURL, setInviteURL] = useState("");
+  const [connection, setConnection] = useState("Connexion…");
+  const [gap, setGap] = useState("");
+  const [capture, setCapture] = useState<CaptureState>({
+    status: "Microphone arrêté",
+    level: 0,
+    warning: null,
+  });
+  const mic = useRef<Microphone | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [group, setGroup] = useState<string[]>([]);
+  useEffect(() => {
+    const m = new Microphone(setCapture);
+    mic.current = m;
+    return () => {
+      m.dispose();
+    };
+  }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    let socket: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let lastSeq = 0;
+    async function connect() {
+      try {
+        const { ticket } = await api<{ ticket: string }>(
+          `/sessions/${id}/tickets`,
+          "POST",
+          { purpose: "events" },
+        );
+        if (cancelled) return;
+        socket = new WebSocket(
+          `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1/sessions/${id}/events?ticket=${ticket}&after_seq=${lastSeq}`,
+        );
+        socket.onopen = () => setConnection("Chronique connectée");
+        socket.onmessage = ({ data }) => {
+          const event = JSON.parse(data);
+          if (event.type === "heartbeat") return;
+          if (event.type === "resync_required") {
+            lastSeq = 0;
+            client.invalidateQueries({ queryKey: ["timeline", id] });
+            return;
+          }
+          const e = event as Event;
+          if (e.session_seq <= lastSeq) return;
+          if (lastSeq && e.session_seq !== lastSeq + 1) {
+            client.invalidateQueries({ queryKey: ["timeline", id] });
+            setConnection("Relecture du journal…");
+          }
+          lastSeq = e.session_seq;
+          client.setQueryData<Utterance[]>(["timeline", id], (rows) =>
+            applyEvent(rows || [], e),
+          );
+          if (e.event_type === "audio.gap")
+            setGap(
+              "Trou audio connu : " +
+                (e.payload.reason || "interruption du worker"),
+            );
+          if (!e.event_type.startsWith("utterance"))
+            client.invalidateQueries({ queryKey: ["session", id] });
+        };
+        socket.onclose = (e) => {
+          if (cancelled) return;
+          setConnection("Déconnecté · relecture à la reconnexion");
+          if (e.code === 4403 || e.code === 4401) {
+            setConnection("Accès révoqué ou connexion expirée");
+            return;
+          }
+          retry = setTimeout(connect, 1000);
+        };
+      } catch (e) {
+        setConnection((e as Error).message);
+        if (!cancelled) retry = setTimeout(connect, 2000);
+      }
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      socket?.close();
+      if (retry) clearTimeout(retry);
+    };
+  }, [id, client]);
+  const s = session.data;
+  useEffect(() => {
+    if (s?.status === "LIVE" && deviceId && !mic.current?.enabled)
+      mic.current?.connect(id, deviceId);
+    else if (s && s.status !== "LIVE" && mic.current?.enabled)
+      mic.current.pause();
+  }, [s?.status, deviceId, id]);
+  if (session.error) return <p role="alert">{session.error.message}</p>;
+  if (!s) return <p>Chargement de la table…</p>;
+  const rows = (transcript.data || []).filter(
+    (u) =>
+      !u.superseded_by &&
+      (filter === "ALL" || u.category === filter) &&
+      (speaker === "ALL" || u.person_id === speaker) &&
+      u.text.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+  );
+  async function prepare() {
+    await mic.current!.prepare();
+    const ids = Array.from(new Set([s!.own_participant_id!, ...group]));
+    const device = await api<{ id: string }>(
+      `/sessions/${id}/devices`,
+      "POST",
+      { name: "Micro de " + me.person.display_name, participant_ids: ids },
+    );
+    await api(`/sessions/${id}/devices/${device.id}`, "PATCH", {
+      status: "READY",
+    });
+    setDeviceId(device.id);
+  }
+  return (
+    <>
+      <Link to={me.user_id ? "/campaigns/" + s.campaign_id : "/profile"}>
+        ← {me.user_id ? "Campagne" : "Ma voix"}
+      </Link>
+      <div className="title-row">
+        <div>
+          <p className="eyebrow">LA TABLE EST RASSEMBLÉE</p>
+          <h1>{s.title}</h1>
+        </div>
+        <span className={"badge " + s.status.toLowerCase()}>
+          {statusLabels[s.status]}
+        </span>
+      </div>
+      <div className="record-bar" role="status">
+        <span
+          className={
+            s.status === "LIVE" && capture.status === "CAPTURE EN COURS"
+              ? "record-dot"
+              : ""
+          }
+        >
+          ●
+        </span>
+        <strong>{capture.status}</strong>
+        <meter
+          min={0}
+          max={0.3}
+          value={capture.level}
+          aria-label="Niveau du microphone"
+        />
+        <span>
+          Niveau :{" "}
+          {capture.level > 0
+            ? Math.round(20 * Math.log10(capture.level)) + " dBFS"
+            : "silence"}
+        </span>
+        <span>{connection}</span>
+        <span>
+          GPU :{" "}
+          {gpu.data?.ready
+            ? gpu.data.mode === "demo"
+              ? "DÉMO — texte synthétique"
+              : "prêt"
+            : "indisponible"}
+        </span>
+      </div>
+      <p className="muted">
+        Gardez l’écran allumé et cette page au premier plan. Safari/iOS peut
+        suspendre l’audio quand l’écran se verrouille, y compris en PWA.
+      </p>
+      {(capture.warning || gap) && (
+        <p className="alert" role="alert">
+          {capture.warning || gap}
+        </p>
+      )}
+      {s.settings.remote_llm_opt_in && (
+        <p className="alert">
+          Texte destiné au LLM distant autorisé :{" "}
+          {gpu.data?.remote_llm?.provider ||
+            "prestataire non annoncé — ne donnez pas ce consentement"}
+        </p>
+      )}
+      <div className="grid lobby-grid">
+        <section className="panel">
+          <h2>Autour de la table</h2>
+          {s.participants.map((p) => (
+            <div className="person-row" key={p.participant_id}>
+              <span className="avatar">
+                {p.person.display_name.slice(0, 1)}
+              </span>
+              <div>
+                <strong>{p.person.display_name}</strong>
+                <p>
+                  {p.character_name || "Sans personnage"} ·{" "}
+                  {p.voice_enrolled
+                    ? "empreinte enregistrée"
+                    : "identification incertaine"}{" "}
+                  ·{" "}
+                  {p.capture_consent
+                    ? "capture acceptée"
+                    : "capture non acceptée"}
+                </p>
+              </div>
+              {p.participant_id !== s.own_participant_id && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={group.includes(p.participant_id)}
+                    disabled={!!deviceId}
+                    onChange={(e) =>
+                      setGroup(
+                        e.target.checked
+                          ? [...group, p.participant_id]
+                          : group.filter((x) => x !== p.participant_id),
+                      )
+                    }
+                  />
+                  Audible derrière mon micro
+                </label>
+              )}
+            </div>
+          ))}
+          <label>
+            Mon personnage
+            <select
+              value={
+                s.participants.find(
+                  (p) => p.participant_id === s.own_participant_id,
+                )?.character_id || ""
+              }
+              onChange={(e) =>
+                action(() =>
+                  api(
+                    `/sessions/${id}/participants/${s.own_participant_id}`,
+                    "PATCH",
+                    { character_id: e.target.value || null },
+                  ),
+                )
+              }
+            >
+              <option value="">Sans personnage</option>
+              {s.characters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!s.own_participant_id && (
+            <button
+              onClick={() =>
+                action(() => api(`/sessions/${id}/participants`, "POST"))
+              }
+            >
+              Rejoindre comme participant
+            </button>
+          )}
+          <h3>Appareils partagés</h3>
+          {s.devices.map((d) => (
+            <p key={d.id}>
+              <strong>{d.name}</strong> · {d.status}
+              <br />
+              <span className="muted">
+                {d.participant_ids
+                  .map(
+                    (pid) =>
+                      s.participants.find((p) => p.participant_id === pid)
+                        ?.person.display_name || "absent",
+                  )
+                  .join(" + ")}
+              </span>
+            </p>
+          ))}
+          {s.status !== "ENDED" && (
+            <>
+              <button
+                disabled={!s.own_participant_id || !!deviceId}
+                onClick={() => action(prepare)}
+              >
+                Autoriser et tester mon microphone
+              </button>
+              {deviceId && (
+                <button
+                  className="subtle"
+                  onClick={() => mic.current?.setMuted(!mic.current.muted)}
+                >
+                  Couper / réactiver mon micro
+                </button>
+              )}
+              <button
+                className="subtle"
+                onClick={() => action(() => mic.current!.resumeContext())}
+              >
+                Reprendre le micro suspendu
+              </button>
+            </>
+          )}
+          <button
+            className="subtle"
+            onClick={() =>
+              action(async () => {
+                const invite = await api<{ url: string }>(
+                  `/sessions/${id}/participants/guest`,
+                  "POST",
+                );
+                setInviteURL(invite.url);
+              })
+            }
+          >
+            Inviter une personne près de mon téléphone
+          </button>
+          <p className="muted">
+            Chaque adulte consent personnellement via son lien. Sur un téléphone
+            partagé, ouvrez une fenêtre privée puis revenez au compte du micro.
+          </p>
+        </section>
+        <section className="panel">
+          <Consents action={action} />
+          <Link to="/profile">Enregistrer ou supprimer ma voix →</Link>
+        </section>
+      </div>
+      {s.can_manage && (
+        <section className="panel controls">
+          <h2>Commandes du MJ</h2>
+          {s.status === "DRAFT" && (
+            <button
+              onClick={() => action(() => api(`/sessions/${id}/ready`, "POST"))}
+            >
+              Préparer le démarrage
+            </button>
+          )}
+          {s.status === "READY" && (
+            <button
+              onClick={() => action(() => api(`/sessions/${id}/start`, "POST"))}
+            >
+              Démarrer la partie
+            </button>
+          )}
+          {s.status === "LIVE" && (
+            <button
+              onClick={() => action(() => api(`/sessions/${id}/pause`, "POST"))}
+            >
+              Mettre en pause
+            </button>
+          )}
+          {s.status === "PAUSED" && (
+            <button
+              onClick={() =>
+                action(() => api(`/sessions/${id}/resume`, "POST"))
+              }
+            >
+              Reprendre la partie
+            </button>
+          )}
+          {["LIVE", "PAUSED"].includes(s.status) && (
+            <button
+              className="danger"
+              onClick={() => action(() => api(`/sessions/${id}/stop`, "POST"))}
+            >
+              Terminer et finaliser
+            </button>
+          )}
+          <button
+            className="subtle"
+            onClick={() =>
+              action(async () => {
+                const invite = await api<{ url: string }>(
+                  `/sessions/${id}/invite`,
+                  "POST",
+                  { max_uses: 1, expires_hours: 24 },
+                );
+                setInviteURL(invite.url);
+              })
+            }
+          >
+            Créer une invitation à usage unique
+          </button>
+          <Invitations id={id} action={action} />
+        </section>
+      )}
+      {inviteURL && (
+        <section className="panel invitation">
+          <h2>Invitation individuelle</h2>
+          <QRCodeSVG value={inviteURL} size={140} />
+          <a href={inviteURL}>{inviteURL}</a>
+          <button onClick={() => navigator.clipboard.writeText(inviteURL)}>
+            Copier le lien
+          </button>
+          <p>Une utilisation. Ne partagez pas ce lien publiquement.</p>
+        </section>
+      )}
+      <section className="panel transcript">
+        <div className="title-row">
+          <h2>La chronique</h2>
+          <div className="chips">
+            {["json", "md", "txt"].map((format) => (
+              <a
+                key={format}
+                href={`/api/v1/sessions/${id}/export?format=${format}`}
+                download
+              >
+                Exporter {format.toUpperCase()}
+              </a>
+            ))}
+          </div>
+        </div>
+        <div className="filters">
+          <label>
+            Catégorie
+            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="ALL">Tout</option>
+              {Object.entries(labels).map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Personne
+            <select
+              value={speaker}
+              onChange={(e) => setSpeaker(e.target.value)}
+            >
+              <option value="ALL">Tout le monde</option>
+              {s.participants.map((p) => (
+                <option key={p.person.id} value={p.person.id}>
+                  {p.person.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Rechercher
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Un lieu, une réplique…"
+            />
+          </label>
+        </div>
+        {!rows.length && (
+          <p className="empty">
+            Les premières répliques apparaîtront ici. Aucune transcription
+            inventée lorsque le GPU est indisponible.
+          </p>
+        )}
+        <div aria-live="polite" aria-relevant="additions text">
+          {rows.map((u) => (
+            <UtteranceRow
+              key={u.utterance_id}
+              u={u}
+              session={s}
+              action={action}
+            />
+          ))}
+        </div>
+      </section>
+      {s.can_manage && s.status === "ENDED" && (
+        <section className="panel">
+          <h2>Confidentialité de la partie</h2>
+          <button
+            className="danger"
+            onClick={() =>
+              action(() => api(`/sessions/${id}/retained-audio`, "DELETE"))
+            }
+          >
+            Purger l’audio conservé
+          </button>
+        </section>
+      )}
+    </>
+  );
+}
+function Invitations({ id, action }: { id: string; action: Action }) {
+  const invitations = useQuery({
+    queryKey: ["invitations", id],
+    queryFn: () =>
+      api<
+        {
+          id: string;
+          uses: number;
+          max_uses: number;
+          revoked: boolean;
+          expires_at: string;
+        }[]
+      >(`/sessions/${id}/invitations`),
+  });
+  return (
+    <div>
+      {invitations.data?.map((i) => (
+        <p key={i.id}>
+          Invitation · {i.uses}/{i.max_uses} ·{" "}
+          {new Date(i.expires_at).toLocaleString("fr-FR")}{" "}
+          {i.revoked ? (
+            "révoquée"
+          ) : (
+            <button
+              className="subtle"
+              onClick={() =>
+                action(() =>
+                  api(`/sessions/${id}/invitations/${i.id}`, "DELETE"),
+                )
+              }
+            >
+              Révoquer
+            </button>
+          )}
+        </p>
+      ))}
+    </div>
+  );
+}
+function UtteranceRow({
+  u,
+  session,
+  action,
+}: {
+  u: Utterance;
+  session: Session;
+  action: Action;
+}) {
+  const p = session.participants.find((p) => p.person.id === u.person_id);
+  const character = session.characters.find((c) => c.id === u.character_id);
+  const [editing, setEditing] = useState(false);
+  const [audit, setAudit] = useState<
+    { revision: number; text: string; source_type: string }[] | null
+  >(null);
+  return (
+    <article
+      className={"utterance " + (u.status === "PARTIAL" ? "partial" : "")}
+    >
+      <div className="utterance-meta">
+        <time>{new Date(u.start_ms).toISOString().slice(14, 19)}</time>
+        <strong>{p?.person.display_name || "Inconnu"}</strong>
+        {character && <span>{character.name}</span>}
+        <span className="badge">{labels[u.category]}</span>
+        <span>
+          {u.status === "HUMAN_CORRECTED"
+            ? "Corrigée"
+            : u.status === "PARTIAL"
+              ? "Provisoire"
+              : "Finale"}
+        </span>
+        {u.needs_review && <span className="uncertain">À vérifier</span>}
+        {u.overlap && <span className="uncertain">Voix simultanées</span>}
+      </div>
+      <p>
+        {u.text ||
+          "Fragment de voix simultanée non séparé — attribution à vérifier."}
+      </p>
+      <div className="utterance-foot">
+        <span>
+          {u.sources.length} source(s) · confiance{" "}
+          {(100 * u.speaker_confidence).toFixed(0)} %
+        </span>
+        <button
+          className="subtle"
+          onClick={() =>
+            action(async () =>
+              setAudit(
+                await api(
+                  `/sessions/${session.id}/utterances/${u.utterance_id}/revisions`,
+                ),
+              ),
+            )
+          }
+        >
+          Voir les révisions
+        </button>
+        {session.can_manage && (
+          <button className="subtle" onClick={() => setEditing(true)}>
+            Corriger
+          </button>
+        )}
+      </div>
+      {audit && (
+        <details open>
+          <summary>ASR brut et audit</summary>
+          {audit.map((r) => (
+            <p key={r.revision}>
+              v{r.revision} · {r.source_type} : {r.text}
+            </p>
+          ))}
+        </details>
+      )}
+      <Dialog.Root open={editing} onOpenChange={setEditing}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <Dialog.Title>Corriger la réplique</Dialog.Title>
+            <Dialog.Description>
+              La correction humaine sera conservée face aux révisions
+              automatiques.
+            </Dialog.Description>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                action(async () => {
+                  await api(
+                    `/sessions/${session.id}/utterances/${u.utterance_id}`,
+                    "PATCH",
+                    {
+                      expected_revision: u.revision,
+                      text: f.get("text"),
+                      person_id: f.get("person") || null,
+                      character_id: f.get("character") || null,
+                      category: f.get("category"),
+                      reason: f.get("reason"),
+                    },
+                  );
+                  setEditing(false);
+                });
+              }}
+            >
+              <label>
+                Texte
+                <textarea aria-label="Texte"
+                  name="text"
+                  defaultValue={u.text}
+                  required
+                  maxLength={12000}
+                />
+              </label>
+              <label>
+                Personne physique
+                <select name="person" defaultValue={u.person_id || ""}>
+                  <option value="">Inconnu</option>
+                  {session.participants.map((p) => (
+                    <option key={p.person.id} value={p.person.id}>
+                      {p.person.display_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Personnage narratif
+                <select name="character" defaultValue={u.character_id || ""}>
+                  <option value="">Aucun</option>
+                  {session.characters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Catégorie
+                <select name="category" defaultValue={u.category}>
+                  {Object.entries(labels).map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Motif (facultatif)
+                <input name="reason" maxLength={500} />
+              </label>
+              <button>Enregistrer la correction</button>
+              <Dialog.Close asChild>
+                <button className="subtle" type="button">
+                  Annuler
+                </button>
+              </Dialog.Close>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </article>
+  );
+}
+function Admin() {
+  const status = useQuery({
+    queryKey: ["admin"],
+    queryFn: () => api<{ app_mode: string; gpu: Health }>("/admin/status"),
+    refetchInterval: 5000,
+  });
+  return (
+    <>
+      <h1>État des services</h1>
+      {status.error && <p role="alert">{status.error.message}</p>}
+      <section className="panel">
+        <p>Mode : {status.data?.app_mode}</p>
+        <p>GPU : {status.data?.gpu.ready ? "Prêt" : "Indisponible"}</p>
+        {Object.entries(status.data?.gpu.models || {}).map(([name, value]) => (
+          <p key={name}>
+            <strong>{name}</strong> : {value}
+          </p>
+        ))}
+        {Object.entries(status.data?.gpu.metrics || {}).map(([name, value]) => (
+          <p key={name}>
+            {name} : {value}
+          </p>
+        ))}
+        <p>{status.data?.gpu.detail}</p>
+      </section>
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <QueryClientProvider client={queryClient}>
+    <App />
+  </QueryClientProvider>,
+);

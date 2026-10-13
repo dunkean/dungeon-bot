@@ -1,0 +1,79 @@
+from typing import Literal
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class WorkerSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env.gpu", extra="ignore")
+    app_mode: Literal["production", "demo", "test"] = "production"
+    service_secret: str = ""
+    vm_url: str = "https://vm.internal"
+    vm_ca_file: str | None = None
+    vm_private_transport: Literal["tls", "wireguard", "loopback"] = "tls"
+    worker_event_key: str = ""
+    event_spool_dir: str = "data/worker-events"
+    asr_backend: Literal["voxtral_realtime", "qwen3_asr", "faster_whisper", "mock"] = "voxtral_realtime"
+    asr_model: str = "mistralai/Voxtral-Mini-4B-Realtime-2602"
+    voxtral_url: str = "ws://127.0.0.1:8000/v1/realtime"
+    voxtral_api_key: str = ""
+    qwen_url: str = "ws://127.0.0.1:8001/internal/realtime"
+    transcription_delay_ms: int = 480
+    diar_backend: Literal["nemotron3", "mock"] = "nemotron3"
+    diar_model: str = "nvidia/Nemotron-3-Diarization"
+    diar_revision: str = "f667ed73aee57d40cc39428eb768b4fd87a0a29e"
+    diar_device: str = "cuda:0"
+    diar_streaming_mode: Literal["low_latency", "very_low_latency", "ultra_low_latency"] = "ultra_low_latency"
+    diar_activity_threshold: float = Field(0.5, gt=0, lt=1)
+    embedding_backend: Literal["wespeaker_onnx", "titanet", "mock"] = "wespeaker_onnx"
+    embedding_model: str = "Wespeaker/wespeaker-ecapa-tdnn512-LM"
+    embedding_onnx_path: str = "models/ecapa.onnx"
+    embedding_sha256: str = ""
+    embedding_device: str = "cuda:0"
+    # Starting calibration parameters, never advertised as measured universal thresholds.
+    speaker_min_cosine: float = Field(0.78, ge=0, le=1)
+    speaker_min_margin: float = Field(0.10, ge=0, le=1)
+    minimum_embedding_seconds: float = Field(1.5, ge=1, le=10)
+    fusion_min_cosine: float = Field(0.88, ge=0, le=1)
+    fusion_min_correlation: float = Field(0.60, ge=0, le=1)
+    fusion_min_time_overlap: float = Field(0.50, ge=0, le=1)
+    fusion_window_ms: float = 2000
+    vad_threshold: float = Field(0.5, gt=0, lt=1)
+    speech_padding_ms: int = Field(160, ge=0, le=1000)
+    silence_ms: int = Field(600, ge=200, le=2000)
+    max_turn_seconds: int = Field(20, ge=5, le=25)
+    max_streams: int = Field(12, ge=1, le=32)
+    queue_frames: int = Field(100, ge=10, le=750)
+    event_queue_capacity: int = Field(1000, ge=100, le=10000)
+    llm_provider: Literal["local", "remote", "disabled"] = "local"
+    llm_base_url: str = "http://127.0.0.1:11434/v1"
+    llm_model: str = "qwen3:4b"
+    llm_api_key: str = ""
+    remote_llm_enabled: bool = False
+    remote_llm_provider_label: str = ""
+    llm_timeout_seconds: float = 3
+    max_clipping: float = Field(0.01, ge=0, le=1)
+    min_snr_db: float = 10
+
+    @model_validator(mode="after")
+    def safe_mode(self):
+        if self.app_mode == "production":
+            if len(self.service_secret) < 32:
+                raise ValueError("SERVICE_SECRET must contain at least 32 characters")
+            if not self.worker_event_key:
+                raise ValueError("WORKER_EVENT_KEY is required to encrypt unacknowledged events")
+            if self.vm_private_transport == "tls" and not self.vm_url.startswith("https://"):
+                raise ValueError("VM TLS callback requires https://")
+            if self.vm_private_transport == "loopback":
+                raise ValueError("loopback transport is development only")
+            if "mock" in {self.asr_backend, self.diar_backend, self.embedding_backend}:
+                raise ValueError("mock models forbidden in production")
+        if self.llm_provider == "remote" and (
+            not self.remote_llm_enabled or not self.remote_llm_provider_label
+        ):
+            raise ValueError("remote LLM requires explicit opt-in and disclosed provider")
+        if self.transcription_delay_ms != 480:
+            raise ValueError(
+                "Change Voxtral tekken.json and document its delay before configuring a different value"
+            )
+        return self

@@ -1,0 +1,876 @@
+{
+  "LedgerEvent": {
+    "$defs": {
+      "Category": {
+        "enum": [
+          "IN_CHARACTER",
+          "OUT_OF_CHARACTER",
+          "GM_NARRATION",
+          "RULES_MECHANICS",
+          "UNKNOWN"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "LedgerPayload": {
+        "additionalProperties": true,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "utterance": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UtteranceProjection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "LedgerPayload",
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "properties": {
+          "clipping": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Clipping",
+            "type": "number"
+          },
+          "duplicate_score": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Duplicate Score",
+            "type": "number"
+          },
+          "is_primary": {
+            "default": false,
+            "title": "Is Primary",
+            "type": "boolean"
+          },
+          "local_speaker_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Speaker Id"
+          },
+          "snr_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snr Estimate"
+          },
+          "source_end_sample": {
+            "minimum": 0,
+            "title": "Source End Sample",
+            "type": "integer"
+          },
+          "source_start_sample": {
+            "minimum": 0,
+            "title": "Source Start Sample",
+            "type": "integer"
+          },
+          "speaker_confidence": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Speaker Confidence",
+            "type": "number"
+          },
+          "stream_id": {
+            "format": "uuid",
+            "title": "Stream Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream_id",
+          "source_start_sample",
+          "source_end_sample"
+        ],
+        "title": "Source",
+        "type": "object"
+      },
+      "UtteranceProjection": {
+        "description": "Authoritative VM projection sent in timeline responses and ledger replay.",
+        "properties": {
+          "category": {
+            "$ref": "#/$defs/Category"
+          },
+          "character_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Id"
+          },
+          "end_ms": {
+            "title": "End Ms",
+            "type": "number"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "needs_review": {
+            "title": "Needs Review",
+            "type": "boolean"
+          },
+          "overlap": {
+            "title": "Overlap",
+            "type": "boolean"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "primary_stream_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Stream Id"
+          },
+          "raw_text": {
+            "title": "Raw Text",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/Source"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "speaker_confidence": {
+            "title": "Speaker Confidence",
+            "type": "number"
+          },
+          "start_ms": {
+            "title": "Start Ms",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "PARTIAL",
+              "FINAL_ASR",
+              "INTERPRETED",
+              "HUMAN_CORRECTED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "timing_precision": {
+            "title": "Timing Precision",
+            "type": "string"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "title": "Utterance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "utterance_id",
+          "session_id",
+          "start_ms",
+          "end_ms",
+          "person_id",
+          "character_id",
+          "status",
+          "revision",
+          "text",
+          "raw_text",
+          "category",
+          "overlap",
+          "speaker_confidence",
+          "needs_review",
+          "model_id",
+          "timing_precision",
+          "primary_stream_id",
+          "superseded_by",
+          "sources"
+        ],
+        "title": "UtteranceProjection",
+        "type": "object"
+      }
+    },
+    "properties": {
+      "event_id": {
+        "format": "uuid",
+        "title": "Event Id",
+        "type": "string"
+      },
+      "event_type": {
+        "title": "Event Type",
+        "type": "string"
+      },
+      "occurred_at": {
+        "title": "Occurred At",
+        "type": "string"
+      },
+      "payload": {
+        "$ref": "#/$defs/LedgerPayload"
+      },
+      "received_at": {
+        "title": "Received At",
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "default": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "session_seq": {
+        "title": "Session Seq",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "event_id",
+      "session_id",
+      "session_seq",
+      "event_type",
+      "occurred_at",
+      "received_at",
+      "payload"
+    ],
+    "title": "LedgerEvent",
+    "type": "object"
+  },
+  "UtteranceProjection": {
+    "$defs": {
+      "Category": {
+        "enum": [
+          "IN_CHARACTER",
+          "OUT_OF_CHARACTER",
+          "GM_NARRATION",
+          "RULES_MECHANICS",
+          "UNKNOWN"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "properties": {
+          "clipping": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Clipping",
+            "type": "number"
+          },
+          "duplicate_score": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Duplicate Score",
+            "type": "number"
+          },
+          "is_primary": {
+            "default": false,
+            "title": "Is Primary",
+            "type": "boolean"
+          },
+          "local_speaker_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Speaker Id"
+          },
+          "snr_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snr Estimate"
+          },
+          "source_end_sample": {
+            "minimum": 0,
+            "title": "Source End Sample",
+            "type": "integer"
+          },
+          "source_start_sample": {
+            "minimum": 0,
+            "title": "Source Start Sample",
+            "type": "integer"
+          },
+          "speaker_confidence": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Speaker Confidence",
+            "type": "number"
+          },
+          "stream_id": {
+            "format": "uuid",
+            "title": "Stream Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream_id",
+          "source_start_sample",
+          "source_end_sample"
+        ],
+        "title": "Source",
+        "type": "object"
+      }
+    },
+    "description": "Authoritative VM projection sent in timeline responses and ledger replay.",
+    "properties": {
+      "category": {
+        "$ref": "#/$defs/Category"
+      },
+      "character_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Character Id"
+      },
+      "end_ms": {
+        "title": "End Ms",
+        "type": "number"
+      },
+      "model_id": {
+        "title": "Model Id",
+        "type": "string"
+      },
+      "needs_review": {
+        "title": "Needs Review",
+        "type": "boolean"
+      },
+      "overlap": {
+        "title": "Overlap",
+        "type": "boolean"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Person Id"
+      },
+      "primary_stream_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Primary Stream Id"
+      },
+      "raw_text": {
+        "title": "Raw Text",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "sources": {
+        "items": {
+          "$ref": "#/$defs/Source"
+        },
+        "title": "Sources",
+        "type": "array"
+      },
+      "speaker_confidence": {
+        "title": "Speaker Confidence",
+        "type": "number"
+      },
+      "start_ms": {
+        "title": "Start Ms",
+        "type": "number"
+      },
+      "status": {
+        "enum": [
+          "PARTIAL",
+          "FINAL_ASR",
+          "INTERPRETED",
+          "HUMAN_CORRECTED"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "superseded_by": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Superseded By"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      },
+      "timing_precision": {
+        "title": "Timing Precision",
+        "type": "string"
+      },
+      "utterance_id": {
+        "format": "uuid",
+        "title": "Utterance Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "utterance_id",
+      "session_id",
+      "start_ms",
+      "end_ms",
+      "person_id",
+      "character_id",
+      "status",
+      "revision",
+      "text",
+      "raw_text",
+      "category",
+      "overlap",
+      "speaker_confidence",
+      "needs_review",
+      "model_id",
+      "timing_precision",
+      "primary_stream_id",
+      "superseded_by",
+      "sources"
+    ],
+    "title": "UtteranceProjection",
+    "type": "object"
+  },
+  "WorkerEvent": {
+    "$defs": {
+      "Category": {
+        "enum": [
+          "IN_CHARACTER",
+          "OUT_OF_CHARACTER",
+          "GM_NARRATION",
+          "RULES_MECHANICS",
+          "UNKNOWN"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "Interpretation": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "$ref": "#/$defs/Category",
+            "default": "UNKNOWN"
+          },
+          "category_confidence": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Category Confidence",
+            "type": "number"
+          },
+          "clean_text": {
+            "maxLength": 12000,
+            "title": "Clean Text",
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Edits",
+            "type": "array"
+          },
+          "narrative_character_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Narrative Character Id"
+          },
+          "needs_review": {
+            "default": true,
+            "title": "Needs Review",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "clean_text"
+        ],
+        "title": "Interpretation",
+        "type": "object"
+      },
+      "Source": {
+        "additionalProperties": false,
+        "properties": {
+          "clipping": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Clipping",
+            "type": "number"
+          },
+          "duplicate_score": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Duplicate Score",
+            "type": "number"
+          },
+          "is_primary": {
+            "default": false,
+            "title": "Is Primary",
+            "type": "boolean"
+          },
+          "local_speaker_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Speaker Id"
+          },
+          "snr_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snr Estimate"
+          },
+          "source_end_sample": {
+            "minimum": 0,
+            "title": "Source End Sample",
+            "type": "integer"
+          },
+          "source_start_sample": {
+            "minimum": 0,
+            "title": "Source Start Sample",
+            "type": "integer"
+          },
+          "speaker_confidence": {
+            "default": 0,
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Speaker Confidence",
+            "type": "number"
+          },
+          "stream_id": {
+            "format": "uuid",
+            "title": "Stream Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream_id",
+          "source_start_sample",
+          "source_end_sample"
+        ],
+        "title": "Source",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "character_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Character Id"
+      },
+      "end_ms": {
+        "default": 0,
+        "minimum": 0,
+        "title": "End Ms",
+        "type": "number"
+      },
+      "event_type": {
+        "enum": [
+          "utterance.partial",
+          "utterance.final",
+          "utterance.classification",
+          "utterance.superseded",
+          "speaker.detected",
+          "speaker.identified",
+          "speaker.uncertain",
+          "audio.gap",
+          "device.quality"
+        ],
+        "title": "Event Type",
+        "type": "string"
+      },
+      "idempotency_key": {
+        "maxLength": 200,
+        "minLength": 10,
+        "title": "Idempotency Key",
+        "type": "string"
+      },
+      "interpretation": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Interpretation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "metadata": {
+        "additionalProperties": true,
+        "title": "Metadata",
+        "type": "object"
+      },
+      "model_id": {
+        "default": "",
+        "maxLength": 200,
+        "title": "Model Id",
+        "type": "string"
+      },
+      "needs_review": {
+        "default": true,
+        "title": "Needs Review",
+        "type": "boolean"
+      },
+      "overlap": {
+        "default": false,
+        "title": "Overlap",
+        "type": "boolean"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
+      },
+      "primary_stream_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Primary Stream Id"
+      },
+      "revision": {
+        "default": 1,
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "schema_version": {
+        "const": 1,
+        "default": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "sources": {
+        "items": {
+          "$ref": "#/$defs/Source"
+        },
+        "maxItems": 24,
+        "title": "Sources",
+        "type": "array"
+      },
+      "speaker_confidence": {
+        "default": 0,
+        "maximum": 1,
+        "minimum": 0,
+        "title": "Speaker Confidence",
+        "type": "number"
+      },
+      "start_ms": {
+        "default": 0,
+        "minimum": 0,
+        "title": "Start Ms",
+        "type": "number"
+      },
+      "text": {
+        "default": "",
+        "maxLength": 12000,
+        "title": "Text",
+        "type": "string"
+      },
+      "timing_precision": {
+        "default": "segment",
+        "enum": [
+          "segment",
+          "word",
+          "unknown"
+        ],
+        "title": "Timing Precision",
+        "type": "string"
+      },
+      "utterance_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Utterance Id"
+      }
+    },
+    "required": [
+      "session_id",
+      "idempotency_key",
+      "event_type"
+    ],
+    "title": "WorkerEvent",
+    "type": "object"
+  }
+}

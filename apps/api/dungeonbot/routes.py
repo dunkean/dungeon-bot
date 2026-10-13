@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from argon2.exceptions import VerificationError
 from cryptography.fernet import Fernet
-from dungeonbot_contracts import WorkerEvent
+from dungeonbot_contracts import LedgerEvent, UtteranceProjection, WorkerEvent
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -846,7 +846,7 @@ async def policy():
 
 
 @router.post("/consents")
-async def consent(data: s.ConsentInput, db: DB, actor: Actor):
+async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
     active = await consent_active(db, actor.person.id, data.scope)
     if data.granted:
         if not active:
@@ -895,6 +895,11 @@ async def consent(data: s.ConsentInput, db: DB, actor: Actor):
                     await db.execute(delete(m.RetainedAudio).where(m.RetainedAudio.device_id == device.id))
         await audit_person(db, actor.person.id, "consent.withdrawn", {"scope": data.scope})
     await db.commit()
+    if not data.granted and data.scope == "voiceprint":
+        try:
+            await request.app.state.gpu.control({"action": "revoke_person", "person_id": actor.person.id})
+        except httpx.HTTPError:
+            pass
     return {"scope": data.scope, "granted": data.granted}
 
 
@@ -1057,16 +1062,20 @@ async def voice_sample(sample_id: UUID, request: Request, db: DB, actor: Actor):
 
 
 @router.delete("/voice-profiles/{profile_id}", status_code=204)
-async def delete_profile(profile_id: UUID, db: DB, actor: Actor):
+async def delete_profile(profile_id: UUID, request: Request, db: DB, actor: Actor):
     profile = await db.get(m.VoiceProfile, str(profile_id))
     if not profile or profile.person_id != actor.person.id:
         raise HTTPException(404, "Profil introuvable")
     await db.delete(profile)
     await audit_person(db, actor.person.id, "profile.deleted", {"profile_id": str(profile_id)})
     await db.commit()
+    try:
+        await request.app.state.gpu.control({"action": "revoke_person", "person_id": actor.person.id})
+    except httpx.HTTPError:
+        pass
 
 
-@router.get("/sessions/{session_id}/events")
+@router.get("/sessions/{session_id}/events", response_model=list[LedgerEvent])
 async def events(
     session_id: UUID,
     db: DB,
@@ -1086,7 +1095,7 @@ async def events(
     return [event_json(row) for row in rows]
 
 
-@router.get("/sessions/{session_id}/utterances")
+@router.get("/sessions/{session_id}/utterances", response_model=list[UtteranceProjection])
 async def utterances(
     session_id: UUID,
     db: DB,

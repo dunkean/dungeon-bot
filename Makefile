@@ -1,0 +1,32 @@
+SHELL := /bin/bash
+PYTHONPATH := apps/api:packages/contracts:services/gpu-worker
+export PYTHONPATH
+
+.PHONY: setup api worker web test check contracts fixture gpu-install
+setup:
+	uv sync
+	uv run python scripts/setup_local.py --mode demo
+	uv run alembic -c apps/api/alembic.ini upgrade head
+	cd apps/web && npm ci
+api:
+	uv run uvicorn dungeonbot.main:app_factory --factory --host 127.0.0.1 --port 8090 --no-access-log
+worker:
+	uv run uvicorn dungeonbot_worker.main:app_factory --factory --host 127.0.0.1 --port 8091 --no-access-log
+web:
+	cd apps/web && npm run dev
+test:
+	uv run pytest -q
+	cd apps/web && npm test
+check:
+	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr scripts tests
+	uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
+	uv run python scripts/generate_contracts.py --check
+	cd apps/web && npm run typecheck && npm run build
+contracts:
+	uv run python scripts/generate_contracts.py
+fixture:
+	uv run python scripts/generate_fixture.py
+gpu-install:
+	uv sync --project services/gpu-worker --extra ml --python 3.12
+	uv sync --project services/voxtral --python 3.12
+	uv run python scripts/prepare_voice_model.py
