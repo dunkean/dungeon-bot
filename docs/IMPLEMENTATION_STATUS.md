@@ -1,67 +1,29 @@
 # Suivi de réalisation
 
-Source de vérité : les deux spécifications à la racine. Objectif complet actif.
-Le dépôt initial ne contenait que ces documents. Aucun résultat de test antérieur.
-Priorité utilisateur : exécution locale, Docker préparé à la fin, facultatif.
+Les deux spécifications à la racine définissent le périmètre. L'objectif complet reste actif. Priorité utilisateur : développer et exécuter en local, préparer les deux stacks Docker à la fin ; Docker reste facultatif.
 
-## Exigences et preuves à produire
+## Implémentation et preuves disponibles au 14 octobre 2026
 
-- [ ] Comptes, sessions persistantes, CSRF/Origin, Argon2id et limitation brute force.
-- [ ] Domaine complet PostgreSQL, migrations, ACL et personnes/personnages séparés.
-- [ ] Campagnes, membres, lobbies, invitations révocables, invités sans compte.
-- [ ] Consentements individuels, enrôlement 20–30 s, chiffrement, retrait/purge/rétention.
-- [ ] UI française complète, mobile, accessible, états de panne honnêtes.
-- [ ] AudioWorklet PCM16 16kHz avec filtre anti-repliement, WS bornés, synchro/dérive.
-- [ ] Relais VM-GPU authentifié privé, gaps, reconnexion, flux ACK/replay.
-- [ ] Voxtral realtime réel, Qwen streaming et faster-whisper explicite.
-- [ ] Nemotron streaming avec cache par flux, Silero et embeddings réels.
-- [ ] Fusion temps/voix/corrélation, sélection qualité, conservation des overlaps.
-- [ ] LLM local JSON sûr, distant opt-in, ASR immuable, correction prioritaire.
-- [ ] Journal durable, idempotence, versions, outbox, historique/exports.
-- [ ] Tests API/codec/fusion/intégration, frontend/e2e, harness et benchmarks.
-- [ ] Lancement local documenté, deux stacks optionnelles, CI et runbook VM/WSL.
-- [ ] Audit complet final, tests matériel avec preuves distinctes des mocks.
+- API Python 3.12 : domaine SQL, migrations PostgreSQL, comptes Argon2id, sessions persistantes, CSRF/Origin, invitations limitées/révocables, invités, ACL par campagne/session, consentements individuels, profils chiffrés et retrait/purge.
+- Audio navigateur : AudioWorklet PCM16 16 kHz filtré, paquets séquencés, relais privé authentifié, queues bornées, gaps explicites. Recalage des ancres après suspension et suivi de dérive borné ; tests de simulation, WebSocket réel et suspension AudioContext dans Chromium.
+- Appareils : réutilisation après reload, propriétaire vérifié, quota sur appareils prêts/connectés/muets, réservation de capacité après déconnexion. Un appareil simplement enregistré ou suspendu ne peut pas obtenir un ticket audio. Le mute REST est appliqué au transport existant. La pause de partie maintient la connexion muette ; la reprise après coupure réadmet un appareil seulement avec consentement courant.
+- Journal : séquence atomique PostgreSQL, ACK/idempotence, outbox, spool worker chiffré, hypothèses ASR/revisions conservées, corrections humaines prioritaires. Snapshot cohérent avec curseur de replay, pagination par clé, sources préchargées. Conservation du personnage déclaré pour une identité reconnue.
+- UI française : campagnes, membres, personnages, lobby, invité, consentements, enrôlement, capture, timeline, révisions/corrections, exports. Timeline virtualisée et mode accessible paginé ; scénario DOM avec historique déclaré de 20 000 répliques (fixture UI, pas inférence). Cache vidé lors du changement d'identité. Les filtres concernent explicitement les répliques chargées.
+- ML exécuté : Voxtral realtime sur RTX 5090 ; Nemotron streaming sur RTX 4090 ; Silero et WeSpeaker ONNX réels. Pipeline combiné validé sur voix TTS française. Nouveau scénario Chromium → AudioWorklet → VM → worker réel → PostgreSQL → replay/export passé (12,7 s, hors SLO).
+- LLM : endpoint local vLLM, Qwen2.5-1.5B-Instruct sur RTX 4090, sorties JSON réellement acceptées. Sonde de modèle et compteurs de réponses/replis exposés séparément de la disponibilité audio. Timeout à froid observé ; texte brut conservé. Garde lexicale/nombres, opt-in distant par session, explications d'édition déterminées par la transformation réellement autorisée. Ce petit modèle de validation n'est pas une qualification de précision de catégorisation.
+- Contrats Pydantic/TypeScript générés et vérifiés. 61 tests Python réussis sur SQLite et sur PostgreSQL ; 6 tests web, formatage, typage et build réussis ; 2 E2E démo/historique et 1 E2E GPU réel réussis (le GPU est sauté dans la CI ordinaire). CI GitHub précédente verte : [run 38489662921](https://github.com/dunkean/dungeon-bot/actions/runs/38489662921).
 
-## Environnement observé
+## Travaux et validations encore ouverts
 
-Python 3.12.12 ; Node 22/24 disponible ; Docker indisponible dans cette distribution WSL.
-NVIDIA RTX 4090 et RTX 5090 visibles via nvidia-smi ; déjà utilisées par d'autres processus.
-Aucun modèle du projet ni runtime d'inférence vérifié à ce stade.
+1. Export personnel/suppression de compte et propagation complète des purges ; audit des courses d'enrôlement, caches, spool et sessions supprimées ; politique de sauvegardes/restauration.
+2. Qwen ASR isolé et faster-whisper CUDA : intégrations présentes mais exécution matérielle non validée. TitaNet optionnel nécessite son runtime NeMo. Calibration/benchmark biométrique français, corpus multi-mic consenti, charge 8–12 micros, latences p50/p95 et précision restent à mesurer.
+3. Qualification sur téléphones physiques (Safari/iPhone/Android, verrouillage et arrière-plan), reconnaissance de profils réellement enrôlés, calibration et renouvellement des candidats en cours de capture.
+4. Recherche serveur dans tout l'historique, exports volumineux bornés, parcours de suppression/rétention/lecture audio dans l'UI, modularisation des grands fichiers et inspection visuelle/accessibilité mobile.
+5. Deux stacks optionnelles VM/GPU, Caddy, scripts sauvegarde/restauration, runbook VM/WSL, vérification Compose. Aucun daemon Docker accessible ici ; ce travail vient après le fonctionnement local.
+6. Audit final exigence par exigence. Aucun statut « production prête », aucune précision humaine ou capacité multi-mic revendiquée à ce stade.
 
-## Avancement vérifié de cette exécution
+## Services locaux de développement
 
-- API complète de base et migration initiale ; 42 tests Python passent (SQLite).
-- Types de journal/projections et schémas JSON générés depuis Pydantic, contrôle de fraîcheur réussi.
-- Interface React française raccordée, capture AudioWorklet filtrée ; 6 tests Vitest, typage TS et build réussis.
-- Playwright : 1 scénario complet réussi en 9,5 s (inscription, invité, consentement partagé, PCM navigateur→VM→worker, partial/final, correction, pause/reprise, relecture, export, fin).
-- Worker avec vraies intégrations Voxtral vLLM realtime, Nemotron Transformers streaming, WeSpeaker ONNX/Silero, fallback Whisper, Qwen isolé et LLM JSON conservateur. Ses événements non acquittés sont chiffrés/stockés jusqu'à l'ACK PostgreSQL.
-- Nemotron streaming exécuté réellement sur RTX 4090 et WeSpeaker ONNX CPU exécuté : voir GPU_EVIDENCE.md. Précision humaine non mesurée.
-- Voxtral vLLM 0.31.0 et poids téléchargés ; première initialisation échouée au cache KV. Second essai avec ordre PCI explicite et contexte borné 4096 réussi ; transcription réelle française TTS progressive/finale exécutée. Service vLLM encore vivant : handle exec 31553, journal /tmp/dungeonbot-voxtral.log, API loopback port 8000.
-- Dépôt GitHub privé créé et premier socle poussé : https://github.com/dunkean/dungeon-bot.
+Démo : API 127.0.0.1:8090, worker 127.0.0.1:8091, web http://localhost:5173. Test réel isolé : API 8093, worker 8092, web http://localhost:5174 ; PostgreSQL 14.24 local sur 55432, base `dungeonbot_real_smoke`. vLLM Voxtral loopback 8000 ; vLLM LLM loopback 8002. Les processus sont propres à ce projet ; aucun autre processus GPU arrêté.
 
-## Actions suivantes qui restent nécessaires
-
-1. Vérifier le service Voxtral vivant (exec 31553) puis exécuter un smoke de toute la chaîne réelle avec Nemotron/Silero/embeddings. Le smoke adaptateur Voxtral est passé sur voix TTS française ; ne pas le confondre avec la qualification humaine multi-mic.
-2. Tests voix françaises et scénarios multi-mic ; Silero/LLM/fallback/Qwen réellement chargés, calibration et harness/benchmarks. Aucun SLO revendiqué.
-3. Validation sur PostgreSQL réel et extension tests WS, panne GPU, mémoire bornée, consentement/rétention ; migrations restore/backup.
-4. Renforcer UI (suppression/export personnel, gestion appareils après reconnexion, auto-scroll contrôlé, statut fiable au mute/pause) et modulariser les grands fichiers de vues/routes.
-5. CI + lint frontend, smoke reproductibles, captures visuelles/accessibilité mobile, tests autorisations depuis navigateur.
-6. Docker VM/GPU optionnels à la fin, Caddy et runbook VM/WSL, secrets/pare-feu, vérification Compose. Docker actuellement non disponible dans WSL.
-7. Audit requirement-by-requirement final. L'objectif complet n'est pas atteint : plusieurs preuves/artefacts restent manquants.
-
-## Processus locaux à reprendre sans duplication
-
-- API démo : exec 78675, port 8090 (rechargée après migrations/contrats/rédaction des logs).
-- Worker démo : exec 93641, port 8091.
-- Web Vite : exec 19896, http://localhost:5173.
-- vLLM réel : exec 31553, port 8000 ; GPU 1 en ordre PCI, contexte 4096, eager, utilisation 0,45.
-
-La fixture TTS française de test est /tmp/dungeonbot-fr-synthetic.wav ; eSpeak extrait sous /tmp/dungeonbot-tts sans installation système. Les secrets locaux .env/.env.gpu ne sont pas versionnés.
-
-Dernières preuves : migrations PostgreSQL réelles + 47 tests sur PostgreSQL et SQLite, compteurs bigint ; 6 tests web, lint/typage/build ; Playwright réexécuté après reload de l'API : réussi en 7,4 s. Uvicorn journalisait les query tickets WS malgré --no-access-log : filtres de rédaction ajoutés et vérifiés, paramètres SQL masqués. Pipeline ML réel combiné validé sur TTS français avec sink mémoire (pas encore la persistance VM réelle).
-
-Suite étendue à 47 tests : conservation du locuteur secondaire après overlap et limite d'un ASR par micro ; garde LLM refusant une destination publique en mode local ; protection des noms/hésitations et signes numériques contre le nettoyage automatique. Proxy d'environnement désactivé pour les transports privés. CI ajoutée (PostgreSQL 16 + SQLite + web + E2E démo), résultat distant à vérifier après push.
-
-Priorités de l'audit suivant : recalage effectif des ancres audio après suspension et dérive (les estimations NTP seules ne suffisent pas), snapshot/replay paginé pour les longues chroniques, réparation/réutilisation des appareils après reload, quotas sur microphones actifs et conservation des personnages déclarés dans les projections. Ces points restent ouverts ; le scénario actuel de démonstration court ne les prouve pas.
-
-PostgreSQL de test est lancé sans installation système dans /tmp/dungeonbot-postgres, sur 127.0.0.1:55432, base/utilisateur dungeonbot_test. Uniquement des données de tests isolées par schéma y sont créées ; aucun .env applicatif remplacé par cette base.
+Logs privés sous /tmp/dungeonbot-*.log ; modèles et secrets .env/.env.gpu ignorés par Git. Ces ports et bases de test ne constituent pas une configuration de production. La fixture TTS est /tmp/dungeonbot-fr-synthetic.wav ; sa version navigateur PCM16 16 kHz avec silence final est /tmp/dungeonbot-fr-browser.wav.

@@ -37,6 +37,7 @@ class Hello(BaseModel):
     anchor_ms: float = Field(ge=0)
     anchor_sample: int = Field(ge=0)
     alignment_uncertainty_ms: float = Field(ge=0, le=250)
+    sample_period_ms: float = Field(1 / 16, ge=0.9995 / 16, le=1.0005 / 16)
     remote_llm_opt_in: bool = False
     dictionary: list[str] = Field(default_factory=list, max_length=100)
     mode: Literal["production", "demo", "test"]
@@ -97,6 +98,7 @@ def create_app(config=None):
             asr, diar, embedding, vad_factory = await asyncio.to_thread(load_adapters, config)
             await asr.warmup()
             classifier = Classifier(config)
+            await classifier.probe()
             app.state.engine = SessionPipeline(
                 config, asr, diar, embedding, vad_factory, classifier, delivery
             )
@@ -105,7 +107,6 @@ def create_app(config=None):
                 "diarization": diar.model_id,
                 "embedding": embedding.model_id,
                 "vad": "DEMO-energy" if config.diar_backend == "mock" else "Silero-VAD",
-                "llm": config.llm_model if config.llm_provider != "disabled" else "disabled",
             }
             app.state.ready = True
         except Exception as error:
@@ -155,6 +156,7 @@ def create_app(config=None):
             "ready": app.state.ready and bool(delivery and delivery.healthy),
             "mode": config.app_mode,
             "models": app.state.models,
+            "classification": engine.classifier.health() if engine else None,
             "failure": app.state.failure,
             "detail": app.state.failure_detail,
             "remote_llm": {
@@ -263,13 +265,17 @@ def create_app(config=None):
                         if isinstance(item, str):
                             import json
 
-                            kind = json.loads(item).get("type")
+                            control = json.loads(item)
+                            kind = control.get("type")
                             if kind == "close":
                                 await stream.finish()
                                 await app.state.delivery.drain(8)
                                 await ws.send_json({"type": "close_ack"})
                                 return
-                            await stream.control(kind)
+                            if kind == "alignment":
+                                await stream.align(control)
+                            else:
+                                await stream.control(kind)
                         else:
                             await stream.feed(item)
                     finally:

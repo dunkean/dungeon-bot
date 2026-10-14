@@ -538,3 +538,11 @@ footer {
     max-width: 100%;
   }
 }
+.transcript-scroll {
+  height: min(65dvh, 600px);
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  border-radius: 8px;
+  min-height: 220px;
+}

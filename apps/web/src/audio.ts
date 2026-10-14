@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, APIError } from "./api";
 export type CaptureState = {
   status: string;
   level: number;
@@ -27,9 +27,11 @@ export class Microphone {
   socket: WebSocket | null = null;
   sequence = 0;
   enabled = false;
+  streamConfirmed = false;
   muted = false;
   aligned = false;
   anchored = false;
+  needsAlignment = false;
   disposed = false;
   sessionId: string | null = null;
   deviceId: string | null = null;
@@ -48,17 +50,29 @@ export class Microphone {
     this.state = { ...this.state, ...partial };
     this.listener(this.state);
   }
+  control(type: string) {
+    if (this.socket?.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify({ type }));
+  }
   visibility = () => {
     if (document.hidden) {
       this.update({
+        status: "Capture suspendue",
         warning:
           "Capture susceptible d’être suspendue. Gardez cette page active et l’écran allumé.",
       });
-      this.socket?.send(JSON.stringify({ type: "mute" }));
+      this.control("mute");
     } else {
+      this.needsAlignment = true;
       this.context?.resume().catch(() => {});
-      if (!this.muted) this.socket?.send(JSON.stringify({ type: "unmute" }));
+      if (!this.muted) this.control("unmute");
     }
+  };
+  deviceChanged = () => {
+    this.update({
+      warning:
+        "La liste des microphones a changé. Vérifiez le microphone actif.",
+    });
   };
   async prepare() {
     if (this.context) return;
@@ -84,18 +98,24 @@ export class Microphone {
     this.node.connect(gain);
     gain.connect(this.context.destination);
     this.context.onstatechange = () => {
-      if (this.context?.state === "suspended")
+      if (this.context?.state === "suspended") {
+        this.control("mute");
+        this.needsAlignment = true;
         this.update({
           status: "Capture suspendue",
           warning: "Touchez « Reprendre le micro » pour réactiver l’audio.",
         });
+      }
     };
-    this.media.getAudioTracks()[0].onended = () =>
+    this.media.getAudioTracks()[0].onended = () => {
+      this.pause();
       this.update({
         status: "Microphone perdu",
         warning: "Le navigateur a arrêté le microphone.",
       });
+    };
     document.addEventListener("visibilitychange", this.visibility);
+    navigator.mediaDevices.addEventListener("devicechange", this.deviceChanged);
     this.node.port.onmessage = ({ data }) => {
       if (performance.now() - this.lastLevelUpdate > 150) {
         this.lastLevelUpdate = performance.now();
@@ -108,18 +128,19 @@ export class Microphone {
         !this.muted &&
         !document.hidden
       ) {
-        if (!this.anchored) {
+        if (!this.anchored || this.needsAlignment) {
           const clientTime =
             performance.now() -
             Math.max(0, this.context!.currentTime - data.audio_time) * 1000;
           this.socket.send(
             JSON.stringify({
-              type: "start",
+              type: this.anchored ? "align" : "start",
               client_time: clientTime,
               sample_index: data.sample_index,
             }),
           );
           this.anchored = true;
+          this.needsAlignment = false;
         }
         if (this.socket.bufferedAmount > 64000) {
           this.sequence = (this.sequence + 1) >>> 0;
@@ -130,6 +151,8 @@ export class Microphone {
           encodePacket(this.sequence, data.sample_index, data.pcm),
         );
         this.sequence = (this.sequence + 1) >>> 0;
+        if (this.streamConfirmed && this.state.status !== "CAPTURE EN COURS")
+          this.update({ status: "CAPTURE EN COURS" });
       }
     };
     this.update({ status: "Microphone prêt", warning: null });
@@ -140,6 +163,16 @@ export class Microphone {
   }
   async connect(sessionId: string, deviceId: string) {
     this.enabled = true;
+    if (
+      this.sessionId === sessionId &&
+      this.deviceId === deviceId &&
+      this.socket?.readyState === WebSocket.OPEN
+    ) {
+      this.needsAlignment = true;
+      this.control("resume");
+      this.update({ status: "Reprise du microphone…" });
+      return;
+    }
     this.sessionId = sessionId;
     this.deviceId = deviceId;
     await this.open();
@@ -153,10 +186,12 @@ export class Microphone {
         "POST",
         { purpose: "audio", device_id: this.deviceId },
       );
+      if (!this.enabled || this.disposed) return;
       const ws = new WebSocket(
         `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1/sessions/${this.sessionId}/audio?ticket=${encodeURIComponent(ticket)}`,
       );
       this.socket = ws;
+      this.streamConfirmed = false;
       this.aligned = false;
       this.anchored = false;
       let syncCount = 0;
@@ -189,6 +224,7 @@ export class Microphone {
               sync();
             } else if (event.reliable) {
               this.aligned = true;
+              this.needsAlignment = true;
               if (!this.syncTimer) this.syncTimer = setInterval(sync, 10000);
             } else {
               this.update({
@@ -198,6 +234,7 @@ export class Microphone {
             }
             break;
           case "connected":
+            this.streamConfirmed = true;
             this.retry = 0;
             this.update({
               status: "CAPTURE EN COURS",
@@ -216,12 +253,23 @@ export class Microphone {
             break;
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if (this.socket !== ws) return;
+        this.streamConfirmed = false;
         this.aligned = false;
         this.anchored = false;
         if (this.syncTimer) {
           clearInterval(this.syncTimer);
           this.syncTimer = null;
+        }
+        if ([4400, 4401, 4403].includes(event.code)) {
+          this.enabled = false;
+          this.update({
+            status: "Capture arrêtée",
+            warning:
+              "Flux refusé ou accès expiré. Vérifiez vos consentements et préparez à nouveau le microphone.",
+          });
+          return;
         }
         if (this.enabled && !this.disposed) {
           this.update({
@@ -240,24 +288,49 @@ export class Microphone {
         status: "Audio indisponible",
         warning: (error as Error).message,
       });
+      if (
+        error instanceof APIError &&
+        [401, 403, 404, 409].includes(error.status)
+      )
+        this.enabled = false;
       if (this.enabled && !this.disposed)
         this.reconnectTimer = setTimeout(() => this.open(), 5000);
     }
   }
   setMuted(muted: boolean) {
     this.muted = muted;
+    if (!muted) this.needsAlignment = true;
     if (this.socket?.readyState === WebSocket.OPEN)
       this.socket.send(JSON.stringify({ type: muted ? "mute" : "unmute" }));
-    this.update({ status: muted ? "Microphone muet" : "CAPTURE EN COURS" });
+    this.update({
+      status: muted
+        ? "Microphone muet"
+        : this.enabled
+          ? "Reprise du microphone…"
+          : "Microphone prêt",
+    });
   }
   pause() {
     this.enabled = false;
     this.socket?.close();
     this.socket = null;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.update({ status: "Capture arrêtée" });
+  }
+  suspendSession() {
+    this.enabled = false;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.control("pause");
+    this.update({ status: "Partie en pause · capture suspendue" });
   }
   async resumeContext() {
     await this.context?.resume();
+    this.needsAlignment = true;
+    if (!this.muted) this.control("unmute");
   }
   async dispose() {
     this.disposed = true;
@@ -265,6 +338,10 @@ export class Microphone {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.syncTimer) clearInterval(this.syncTimer);
     document.removeEventListener("visibilitychange", this.visibility);
+    navigator.mediaDevices.removeEventListener(
+      "devicechange",
+      this.deviceChanged,
+    );
     this.media?.getTracks().forEach((track) => track.stop());
     this.node?.disconnect();
     this.source?.disconnect();

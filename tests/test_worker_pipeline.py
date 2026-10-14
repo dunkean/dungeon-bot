@@ -161,3 +161,32 @@ async def test_overlap_primary_switch_keeps_one_asr_per_microphone():
     await asyncio.gather(*pipeline.tasks)
     assert len([event for event in pipeline.delivery.events if event["event_type"] == "utterance.final"]) == 2
     await pipeline.classifier.close()
+
+
+async def test_worker_reanchors_after_suspend_and_finalizes_old_turn_in_old_segment():
+    pipeline = await engine()
+    stream = await pipeline.open(hello())
+    audio = np.full(320, 0.1, dtype="<f4")
+    for i in range(30):
+        pcm = (audio * 32768).astype("<i2").tobytes()
+        await stream.feed(AudioPacket(i, i * 320, pcm).encode())
+    await stream.align(
+        {
+            "anchor_sample": 9600,
+            "anchor_ms": 8000,
+            "sample_period_ms": 1 / 16,
+            "alignment_uncertainty_ms": 10,
+            "discontinuity": True,
+        }
+    )
+    finals = [e for e in pipeline.delivery.events if e["event_type"] == "utterance.final"]
+    assert finals and finals[0]["end_ms"] < 2000
+    for i in range(30, 60):
+        await stream.feed(AudioPacket(i, i * 320, pcm).encode())
+    await stream.finish()
+    await asyncio.gather(*pipeline.tasks)
+    finals = [e for e in pipeline.delivery.events if e["event_type"] == "utterance.final"]
+    assert len(finals) == 2
+    assert finals[-1]["start_ms"] >= 8000
+    assert stream.to_ms(9920) == 8020
+    await pipeline.classifier.close()

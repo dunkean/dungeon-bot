@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
 
 class Register(Input):
@@ -84,6 +84,7 @@ class ParticipantEdit(Input):
 
 
 class DeviceCreate(Input):
+    device_id: UUID | None = None
     name: str = Field(min_length=1, max_length=100)
     participant_ids: list[UUID] = Field(min_length=1, max_length=20)
 

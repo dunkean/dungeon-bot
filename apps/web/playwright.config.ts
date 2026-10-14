@@ -5,14 +5,14 @@ export default defineConfig({
   workers: 1,
   timeout: 60000,
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: process.env.DUNGEONBOT_TEST_URL || "http://localhost:5173",
     headless: true,
     permissions: ["microphone"],
     launchOptions: {
       args: [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${path.resolve("../../fixtures/demo-microphone.wav")}`,
+        `--use-file-for-fake-audio-capture=${path.resolve(process.env.DUNGEONBOT_TEST_WAV || "../../fixtures/demo-microphone.wav")}`,
       ],
     },
   },

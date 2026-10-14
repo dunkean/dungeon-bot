@@ -47,6 +47,7 @@ class VoxtralStream:
             self.backend.url,
             additional_headers=self.backend.headers,
             open_timeout=10,
+            proxy=None,
             max_size=1024 * 1024,
             max_queue=32,
         )

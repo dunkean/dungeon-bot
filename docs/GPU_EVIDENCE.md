@@ -26,7 +26,7 @@ La dernière sortie flushe les frames restantes. Les 32 000 échantillons sont c
 
 ## Pas encore validé
 
-Qwen isolé, faster-whisper CUDA, Silero sur paroles réelles, LLM local, identification biométrique française, fusion de véritables micros, latence p50/p95 et charge 8–12 micros, Safari/iPhone/Android physiques.
+Qwen ASR isolé, faster-whisper CUDA, Silero sur voix humaines, identification biométrique française, fusion de véritables micros, latence p50/p95 et charge 8–12 micros, Safari/iPhone/Android physiques. Le LLM local a depuis été exécuté : voir ci-dessous.
 
 ## Références d'intégration
 
@@ -42,10 +42,18 @@ Runtime isolé vLLM **0.31.0**, modèle réel `mistralai/Voxtral-Mini-4B-Realtim
 
 Premier warmup avec seulement 0,5 s de silence : timeout ; le warmup a été corrigé à 2 s et un timeout de démarrage distinct de 30 s. Ensuite, test avec une voix française **synthétique eSpeak**, resamplée avec `scipy.signal.resample_poly` et envoyée à cadence réelle par l'adaptateur officiel. Des deltas progressifs ont été reçus, puis `transcription.done` au temps observé 6,1 s. La phrase reconnue contient une erreur (`cocher` pour `crocheter`) : le texte brut est conservé, aucune correction fictive n'est appliquée.
 
-Cette preuve valide une transcription réelle streaming par l'adaptateur Voxtral ; elle ne valide pas l'end-to-end avec Nemotron/Silero ni les SLO p50/p95. Script reproductible : `scripts/gpu_asr_smoke.py`. Les deltas vides/sans hypothèse textuelle ne créent pas de révision vide supplémentaire.
+Cette première preuve valide l'adaptateur Voxtral ; les essais combinés puis navigateur/PostgreSQL ci-dessous complètent le trajet. Aucun ne mesure les SLO p50/p95. Script reproductible : `scripts/gpu_asr_smoke.py`. Les deltas vides/sans hypothèse textuelle ne créent pas de révision vide supplémentaire.
 
 ## Pipeline réel combiné (sink mémoire)
 
 Sur la même voix synthétique française : adaptateurs réels **Silero VAD ONNX + Nemotron streaming cuda:0 + WeSpeaker ONNX + Voxtral vLLM GPU 1**. Aucune fixture ML. Événements validés par Pydantic : 21 `utterance.partial`, 1 `utterance.final`, 1 `speaker.uncertain`, 1 `utterance.classification` (LLM désactivé explicitement). Une réplique finale avec texte réel, personne inconnue faute de candidats, aucun overlap. Durée observée du loop de test : 8,34 s (inclut l'envoi cadencé du WAV et n'est pas une mesure SLO).
 
 Le sink de ce smoke est en mémoire : il ne prouve pas encore l'ensemble navigateur/VM/PostgreSQL avec les moteurs réels. La classification était désactivée, donc aucun succès LLM n'est revendiqué. Le script reproductible ajouté est `scripts/gpu_pipeline_smoke.py` ; il refuse les backends `mock`.
+
+## LLM local réel et trajet navigateur/PostgreSQL
+
+vLLM 0.31.0 charge `Qwen/Qwen2.5-1.5B-Instruct` sur RTX 4090, loopback 8002, utilisation GPU 0,24, contexte 4096, eager. Trois appels synthétiques après warmup : trois réponses structurées acceptées, 1,592 / 1,666 / 1,625 s. Un premier appel à froid a dépassé 3 s et produit le repli attendu. Le texte brut et les nombres signés restent intacts. Une autre série avec un prompt plus explicite a accepté une réponse et rejeté deux nettoyages risqués : les gardes sont effectives. Le modèle a renvoyé UNKNOWN sur ces petits essais ; **aucune précision de catégorisation n'est validée**. Il s'agit d'un petit modèle pour vérifier le transport/schema/repli, pas d'un choix de production qualifié. Script `scripts/llm_smoke.py` : échoue si aucune vraie réponse n'est acceptée.
+
+Playwright réel : **1 scénario passé en 12,7 s** (durée totale du scénario, pas latence d'inférence). Le WAV eSpeak français synthétique est injecté dans le microphone Chromium natif, puis traverse getUserMedia, AudioWorklet, WS public, API indépendante, WS privé, Silero/Nemotron/WeSpeaker/Voxtral réels et callback ACK PostgreSQL 14.24. La base `dungeonbot_real_smoke` est isolée des données applicatives. Le test vérifie modèles sans mocks, finalisation/classification, sources audio, plusieurs révisions ASR avec modèle Voxtral, personne UNKNOWN faute d'enrôlement, relecture après reload et export. Le LLM de cette exécution est local ; la qualification sémantique reste ouverte.
+
+Le test GPU `apps/web/e2e/real-inference.spec.ts` est désactivé dans la CI sans matériel et exige une activation ainsi qu'un WAV explicitement synthétique ou consenti. L'E2E démo reste distinct ; aucun succès de démonstration ne prouve l'inférence réelle. Un premier essai GPU a échoué sur une assertion de test qui confondait le modèle de la dernière classification avec le modèle ASR ; l'assertion vérifie désormais la provenance des révisions ASR séparément.

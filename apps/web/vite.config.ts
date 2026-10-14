@@ -7,8 +7,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "/api": { target: "http://127.0.0.1:8090" },
-      "/ws": { target: "ws://127.0.0.1:8090", ws: true },
+      "/api": {
+        target: process.env.DUNGEONBOT_API_URL || "http://127.0.0.1:8090",
+      },
+      "/ws": {
+        target: process.env.DUNGEONBOT_API_URL || "http://127.0.0.1:8090",
+        ws: true,
+      },
     },
   },
 });

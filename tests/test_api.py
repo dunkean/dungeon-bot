@@ -442,3 +442,146 @@ async def test_wide_audio_sample_positions_and_ledger_counters(client, app):
         event = await append_event(db, session_id, "audio.gap", {}, "wide:ledger:1")
         await db.commit()
         assert event.seq == 2**32 + 1
+
+
+async def test_device_reuse_and_quota_apply_to_active_microphones(client, app):
+    _, session_id = await lobby(client)
+    app.state.config.max_devices_per_session = 1
+    first = await prepare(client, session_id)
+    state = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+    body = {"name": "Téléphone retrouvé", "participant_ids": [state["own_participant_id"]]}
+    second = (await client.post(f"/api/v1/sessions/{session_id}/devices", json=body)).json()["id"]
+    assert (
+        await client.patch(f"/api/v1/sessions/{session_id}/devices/{second}", json={"status": "READY"})
+    ).status_code == 409
+    await client.patch(f"/api/v1/sessions/{session_id}/devices/{first}", json={"status": "REGISTERED"})
+    assert (
+        await client.patch(f"/api/v1/sessions/{session_id}/devices/{second}", json={"status": "READY"})
+    ).status_code == 200
+    reused = await client.post(f"/api/v1/sessions/{session_id}/devices", json={**body, "device_id": second})
+    assert reused.status_code == 201 and reused.json()["id"] == second
+    assert len((await client.get(f"/api/v1/sessions/{session_id}")).json()["devices"]) == 2
+    app.state.audio_devices.add(second)
+    assert (
+        await client.post(f"/api/v1/sessions/{session_id}/devices", json={**body, "device_id": second})
+    ).status_code == 409
+    app.state.audio_devices.clear()
+
+
+async def test_device_reuse_cannot_take_over_another_participants_microphone(client, app):
+    _, session_id = await lobby(client)
+    device = await prepare(client, session_id)
+    invitation = (await client.post(f"/api/v1/sessions/{session_id}/invite", json={})).json()
+    async with Browser(transport=httpx.ASGITransport(app=app), base_url="http://test") as guest:
+        joined = (
+            await guest.post(
+                "/api/v1/invitations/redeem", json={"token": invitation["token"], "display_name": "Invité"}
+            )
+        ).json()
+        result = await guest.post(
+            f"/api/v1/sessions/{session_id}/devices",
+            json={
+                "device_id": device,
+                "name": "Fausse reprise",
+                "participant_ids": [joined["participant_id"]],
+            },
+        )
+        assert result.status_code == 403
+
+
+async def test_snapshot_keyset_paginates_long_history_and_has_atomic_replay_cursor(client, app):
+    _, session_id = await lobby(client)
+    async with app.state.db.sessions() as db:
+        for index in range(1100):
+            db.add(
+                m.Utterance(
+                    session_id=session_id,
+                    start_ms=float(index // 2),
+                    end_ms=float(index // 2) + 1,
+                    text=f"Réplique {index}",
+                    raw_text=f"Réplique {index}",
+                    status="FINAL_ASR",
+                )
+            )
+        await db.commit()
+    page = (await client.get(f"/api/v1/sessions/{session_id}/snapshot")).json()
+    assert len(page["utterances"]) == 500 and page["total_visible"] == 1100
+    assert page["utterances"][0]["start_ms"] >= 300
+    seen = {u["utterance_id"] for u in page["utterances"]}
+    while page["older_cursor"]:
+        cursor = page["older_cursor"]
+        page = (
+            await client.get(
+                f"/api/v1/sessions/{session_id}/snapshot?before_ms={cursor['start_ms']}&before_id={cursor['utterance_id']}"
+            )
+        ).json()
+        ids = {u["utterance_id"] for u in page["utterances"]}
+        assert not seen.intersection(ids)
+        seen.update(ids)
+    assert len(seen) == 1100
+    seq = page["session_seq"]
+    async with app.state.db.sessions() as db:
+        event = await append_event(
+            db, session_id, "device.quality", {"status": "READY"}, "test:after:snapshot"
+        )
+        await db.commit()
+    replay = (await client.get(f"/api/v1/sessions/{session_id}/events?after_seq={seq}")).json()
+    assert [e["session_seq"] for e in replay] == [event.seq]
+    assert (await client.get(f"/api/v1/sessions/{session_id}/snapshot?before_ms=10")).status_code == 422
+
+
+async def test_identified_speaker_preserves_declared_character_and_human_clear(client, app):
+    _, session_id = await lobby(client)
+    device = await prepare(client, session_id)
+    await client.post(f"/api/v1/sessions/{session_id}/start")
+    state = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+    person_id = state["participants"][0]["person"]["id"]
+    async with app.state.db.sessions() as db:
+        character = m.Character(campaign_id=state["campaign_id"], name="Lyr", owner_person_id=person_id)
+        db.add(character)
+        consent = m.Consent(person_id=person_id, scope="voiceprint", legal_text_hash="a" * 64)
+        db.add(consent)
+        await db.flush()
+        db.add(
+            m.VoiceProfile(
+                person_id=person_id,
+                consent_id=consent.id,
+                model_id="fixture",
+                embedding_ciphertext=b"fixture-not-read",
+            )
+        )
+        participant = await db.get(m.SessionParticipant, state["own_participant_id"])
+        participant.character_id = character.id
+        await db.commit()
+        character_id = character.id
+    payload = {
+        "session_id": session_id,
+        "utterance_id": str(uuid4()),
+        "person_id": person_id,
+        "text": "Je parle.",
+        "start_ms": 0,
+        "end_ms": 1000,
+        "event_type": "utterance.final",
+        "idempotency_key": "test:declared:1",
+        "sources": [{"stream_id": device, "source_start_sample": 0, "source_end_sample": 16000}],
+    }
+    headers = {"Authorization": "Bearer " + app.state.config.service_secret}
+    assert (await client.post("/internal/worker-events", json=payload, headers=headers)).status_code == 200
+    row = (await client.get(f"/api/v1/sessions/{session_id}/snapshot")).json()["utterances"][0]
+    assert row["person_id"] == person_id and row["character_id"] == character_id
+    assert (
+        await client.patch(
+            f"/api/v1/sessions/{session_id}/utterances/{row['utterance_id']}",
+            json={
+                "expected_revision": row["revision"],
+                "text": "Je parle comme PNJ.",
+                "person_id": person_id,
+                "character_id": None,
+                "category": "GM_NARRATION",
+            },
+        )
+    ).status_code == 200
+    payload.update(revision=2, idempotency_key="test:declared:2")
+    await client.post("/internal/worker-events", json=payload, headers=headers)
+    final = (await client.get(f"/api/v1/sessions/{session_id}/snapshot")).json()["utterances"][0]
+    assert final["character_id"] is None and final["text"] == "Je parle comme PNJ."

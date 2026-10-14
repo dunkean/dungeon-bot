@@ -4,6 +4,15 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   page,
   browser,
 }) => {
+  await page.addInitScript(() => {
+    const Original = window.AudioContext;
+    window.AudioContext = class extends Original {
+      constructor(options?: AudioContextOptions) {
+        super(options);
+        (window as unknown as { __capture: AudioContext }).__capture = this;
+      }
+    };
+  });
   const email = `mj-${Date.now()}@example.org`;
   await page.goto("/");
   await page
@@ -75,6 +84,19 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS", {
     timeout: 20000,
   });
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __capture: AudioContext }
+    ).__capture.suspend();
+  });
+  await expect(page.getByRole("status")).toContainText("Capture suspendue");
+  await page.waitForTimeout(400);
+  await page
+    .getByRole("button", { name: "Reprendre le micro suspendu" })
+    .click();
+  await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
+  await page.waitForTimeout(10500); // Periodic NTP/anchor update must keep the stream connected.
+  await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
   await expect(
     page
       .locator(".utterance")
@@ -102,10 +124,27 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await page
     .getByRole("button", { name: "Reprendre la partie", exact: true })
     .click();
+  await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
+  const sessionPath = new URL(sessionURL).pathname.replace(
+    "/sessions/",
+    "/api/v1/sessions/",
+  );
+  const before = (await (await page.request.get(sessionPath)).json()).devices
+    .length;
   await page.reload();
   await expect(
     page.getByText("Je crochette la porte de la tour.", { exact: true }),
   ).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Autoriser et tester mon microphone",
+      exact: true,
+    })
+    .click();
+  await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
+  expect(
+    (await (await page.request.get(sessionPath)).json()).devices.length,
+  ).toBe(before);
   const response = await page.request.get(
     new URL(sessionURL).pathname.replace("/sessions/", "/api/v1/sessions/") +
       "/export?format=json",

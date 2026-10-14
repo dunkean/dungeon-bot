@@ -195,6 +195,7 @@ class DevicePipeline:
         self.session_id, self.stream_id = hello["session_id"], hello["stream_id"]
         self.anchor_sample, self.anchor_ms = hello["anchor_sample"], hello["anchor_ms"]
         self.uncertainty = hello["alignment_uncertainty_ms"]
+        self.sample_period_ms = hello.get("sample_period_ms", 1 / 16)
         self.candidates = hello["candidates"]
         self.dictionary = hello.get("dictionary", [])
         self.remote_opt_in = hello.get("remote_llm_opt_in", False)
@@ -210,7 +211,7 @@ class DevicePipeline:
         self.anchor_reset = False
 
     def to_ms(self, sample):
-        return max(0, self.anchor_ms + (sample - self.anchor_sample) / 16)
+        return max(0, self.anchor_ms + (sample - self.anchor_sample) * self.sample_period_ms)
 
     def source(self, turn):
         return {
@@ -359,6 +360,28 @@ class DevicePipeline:
         for local in list(self.turns):
             await self.finish_turn(local)
         self.preroll.clear()
+
+    async def align(self, update):
+        import math
+
+        sample, stamp = update["anchor_sample"], update["anchor_ms"]
+        period = update["sample_period_ms"]
+        if not isinstance(sample, int) or not 0 <= sample <= 2**53 or not math.isfinite(stamp) or stamp < 0:
+            raise ValueError("invalid worker anchor")
+        if not 0.9995 / 16 <= period <= 1.0005 / 16:
+            raise ValueError("capture drift exceeds allowed range")
+        async with self.lock:
+            if update["discontinuity"]:
+                # Old ASR callbacks must finalize against the OLD timebase.
+                await self.flush_turns()
+                self.diar = self.engine.diar.open()
+                self.vad = self.engine.vad_factory()
+                self.tracker = PacketTracker()
+                self.offset = sample
+                self.anchor_reset = True
+            self.anchor_sample, self.anchor_ms = sample, stamp
+            self.sample_period_ms = period
+            self.uncertainty = update["alignment_uncertainty_ms"]
 
     async def control(self, kind):
         async with self.lock:

@@ -40,7 +40,19 @@ export async function api<T>(
     } catch {}
     throw new APIError(response.status, detail);
   }
-  return response.status === 204 ? (undefined as T) : await response.json();
+  const result =
+    response.status === 204 ? (undefined as T) : await response.json();
+  if (
+    method === "POST" &&
+    [
+      "/auth/register",
+      "/auth/login",
+      "/auth/logout",
+      "/invitations/redeem",
+    ].includes(path)
+  )
+    window.dispatchEvent(new Event("dungeonbot-auth-changed"));
+  return result;
 }
 export type Person = {
   id: string;

@@ -71,3 +71,28 @@ PYTHONPATH=services/gpu-worker:packages/contracts services/gpu-worker/.venv/bin/
 ```
 
 Pour une voix TTS, remplacer le flag par `--synthetic`. Le rapport par défaut ne journalise pas la transcription. `--report data/asr-smoke.json` écrit un rapport privé incluant le texte si une comparaison gold est souhaitée. Ce smoke vérifie le runtime réel, pas toute la chaîne multi-micro.
+
+## LLM local et E2E réel facultatifs
+
+Un serveur OpenAI-compatible local (vLLM ou Ollama) est utilisable via `LLM_PROVIDER=local`, `LLM_BASE_URL` et `LLM_MODEL`. L'endpoint doit résoudre uniquement vers des adresses privées ; aucun transcript n'est envoyé vers un serveur public sous le mode local. Sa sonde `/models`, disponibilité et compteurs de replis sont exposés dans `classification` de `/api/v1/health/gpu`. L'indisponibilité du LLM conserve le brut et UNKNOWN ; elle n'arrête pas l'audio.
+
+```bash
+PYTHONPATH=services/gpu-worker:packages/contracts \
+  services/gpu-worker/.venv/bin/python scripts/llm_smoke.py
+```
+
+Pour un navigateur avec modèles réels, préparer le worker et l'API réellement connectés, avec migrations appliquées à une base de test indépendante, puis un frontend pointant vers cette API :
+
+```bash
+# Exemple de ports de test : API 8093, worker 8092, frontend 5174.
+# PUBLIC_ORIGIN de l'API doit être http://localhost:5174.
+cd apps/web
+DUNGEONBOT_API_URL=http://127.0.0.1:8093 npm run dev -- --port 5174
+# Dans un autre terminal, toujours apps/web :
+DUNGEONBOT_REAL_ML=1 DUNGEONBOT_TEST_URL=http://localhost:5174 \
+  DUNGEONBOT_TEST_WAV=/chemin/voix-francaise-pcm16.wav \
+  DUNGEONBOT_TEST_AUDIO_SOURCE=synthetic \
+  npx playwright test e2e/real-inference.spec.ts
+```
+
+Pour une voix humaine consentie, utiliser `DUNGEONBOT_TEST_AUDIO_SOURCE=consented_recording`. Le scénario crée un compte/campagne/session de test et conserve leurs données pour inspection : utiliser une base dédiée. Les assertions ciblent Voxtral/Nemotron/WeSpeaker ; aucun modèle mock accepté. Ce test est sauté sans `DUNGEONBOT_REAL_ML=1`. Il prouve la circulation et la persistance de vraie inférence sur le WAV fourni, pas des téléphones physiques ni la précision biométrique ou les SLO.

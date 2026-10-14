@@ -8,9 +8,9 @@ from uuid import UUID
 import httpx
 from argon2.exceptions import VerificationError
 from cryptography.fernet import Fernet
-from dungeonbot_contracts import LedgerEvent, UtteranceProjection, WorkerEvent
+from dungeonbot_contracts import LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -654,6 +654,7 @@ async def guest_handoff(session_id: UUID, request: Request, db: DB, actor: Actor
 
 @router.post("/sessions/{session_id}/devices", status_code=201)
 async def register_device(session_id: UUID, data: s.DeviceCreate, request: Request, db: DB, actor: Actor):
+    request.app.state.limiter.check(f"devices:{actor.person.id}", 30, 3600)
     session, own, _ = await session_access(db, str(session_id), actor)
     if not own:
         raise HTTPException(409, "Rejoignez d'abord la session")
@@ -671,26 +672,45 @@ async def register_device(session_id: UUID, data: s.DeviceCreate, request: Reque
     ).all()
     if len(rows) != len(ids):
         raise HTTPException(422, "Participant hors session")
-    devices = (
-        await db.scalars(select(m.CaptureDevice.id).where(m.CaptureDevice.session_id == session.id))
-    ).all()
-    if len(devices) >= request.app.state.config.max_devices_per_session:
-        raise HTTPException(409, "Nombre maximal de microphones atteint")
-    device = m.CaptureDevice(session_id=session.id, owner_participant_id=own.id, name=data.name)
-    db.add(device)
-    await db.flush()
+    await lock_session(db, session.id)
+    if data.device_id:
+        device = await device_access(db, session.id, str(data.device_id), actor)
+        if device.id in request.app.state.audio_devices:
+            raise HTTPException(
+                409, "Ce microphone est encore connecté. Arrêtez-le avant de changer son groupe."
+            )
+        await db.execute(delete(m.CaptureDevicePerson).where(m.CaptureDevicePerson.device_id == device.id))
+        device.name, device.status = data.name, "REGISTERED"
+    else:
+        device = m.CaptureDevice(session_id=session.id, owner_participant_id=own.id, name=data.name)
+        db.add(device)
+        await db.flush()
     for participant_id in ids:
         db.add(m.CaptureDevicePerson(device_id=device.id, participant_id=participant_id))
-    await append_event(db, session.id, "device.registered", {"device_id": device.id}, f"device:{device.id}")
+    await append_event(db, session.id, "device.registered", {"device_id": device.id}, f"device:{secret()}")
     await db.commit()
     return {"id": device.id, "status": device.status}
 
 
 @router.patch("/sessions/{session_id}/devices/{device_id}")
-async def set_device_status(session_id: UUID, device_id: UUID, data: s.DeviceStatus, db: DB, actor: Actor):
+async def set_device_status(
+    session_id: UUID, device_id: UUID, data: s.DeviceStatus, request: Request, db: DB, actor: Actor
+):
+    await lock_session(db, str(session_id))
     device = await device_access(db, str(session_id), str(device_id), actor)
-    if data.status == "READY":
+    if data.status in {"READY", "MUTED"}:
         await check_device_consents(db, device)
+        active = (
+            await db.scalars(
+                select(m.CaptureDevice.id).where(
+                    m.CaptureDevice.session_id == str(session_id),
+                    m.CaptureDevice.id != device.id,
+                    m.CaptureDevice.status.in_(["READY", "CONNECTED", "MUTED"]),
+                )
+            )
+        ).all()
+        if len(active) >= request.app.state.config.max_devices_per_session:
+            raise HTTPException(409, "Nombre maximal de microphones actifs atteint")
     device.status = data.status
     await append_event(
         db,
@@ -728,10 +748,24 @@ async def check_device_consents(db, device):
 async def ticket(session_id: UUID, data: s.TicketCreate, request: Request, db: DB, actor: Actor):
     await session_access(db, str(session_id), actor)
     if data.purpose == "audio":
+        await lock_session(db, str(session_id))
         if data.device_id is None:
             raise HTTPException(422, "Appareil requis")
         device = await device_access(db, str(session_id), str(data.device_id), actor)
         await check_device_consents(db, device)
+        if device.status not in {"READY", "CONNECTED", "MUTED", "DISCONNECTED"}:
+            raise HTTPException(409, "Préparez le microphone avant connexion")
+        if device.status == "DISCONNECTED":
+            active = await db.scalar(
+                select(func.count()).select_from(m.CaptureDevice).where(
+                    m.CaptureDevice.session_id == str(session_id),
+                    m.CaptureDevice.id != device.id,
+                    m.CaptureDevice.status.in_(["READY", "CONNECTED", "MUTED"]),
+                )
+            )
+            if active >= request.app.state.config.max_devices_per_session:
+                raise HTTPException(409, "Nombre maximal de microphones actifs atteint")
+            device.status = "READY"
     token = secret()
     db.add(
         m.WSTicket(
@@ -776,6 +810,26 @@ async def transition(
                 )
             )
         ).all()
+        if not devices and action == "resume":
+            # A network loss while paused may release the last microphone.
+            # Restore one previously prepared, still-consented device under the
+            # session lock; the regular ticket admission handles other devices.
+            disconnected = (
+                await db.scalars(
+                    select(m.CaptureDevice).where(
+                        m.CaptureDevice.session_id == session.id,
+                        m.CaptureDevice.status == "DISCONNECTED",
+                    ).order_by(m.CaptureDevice.updated_at.desc())
+                )
+            ).all()
+            for device in disconnected:
+                try:
+                    await check_device_consents(db, device)
+                except HTTPException:
+                    continue
+                device.status = "READY"
+                devices = [device]
+                break
         if not devices:
             raise HTTPException(409, "Préparez au moins un microphone")
         for device in devices:
@@ -1095,6 +1149,65 @@ async def events(
         )
     ).all()
     return [event_json(row) for row in rows]
+
+
+@router.get("/sessions/{session_id}/snapshot", response_model=TimelineSnapshot)
+async def timeline_snapshot(
+    session_id: UUID,
+    db: DB,
+    actor: Actor,
+    limit: int = Query(500, ge=1, le=1000),
+    before_ms: float | None = Query(None, ge=0),
+    before_id: UUID | None = None,
+):
+    await session_access(db, str(session_id), actor)
+    session = await lock_session(db, str(session_id))
+    # Holding the ledger lock makes the snapshot and its replay cursor atomic.
+    filters = [m.Utterance.session_id == session.id, m.Utterance.superseded_by.is_(None)]
+    count = await db.scalar(select(func.count()).select_from(m.Utterance).where(*filters))
+    if (before_ms is None) != (before_id is None):
+        raise HTTPException(422, "Curseur historique incomplet")
+    if before_ms is not None:
+        filters.append(
+            or_(
+                m.Utterance.start_ms < before_ms,
+                and_(m.Utterance.start_ms == before_ms, m.Utterance.id < str(before_id)),
+            )
+        )
+    rows = list(
+        (
+            await db.scalars(
+                select(m.Utterance)
+                .where(*filters)
+                .order_by(m.Utterance.start_ms.desc(), m.Utterance.id.desc())
+                .limit(limit + 1)
+            )
+        ).all()
+    )
+    has_older = len(rows) > limit
+    rows = rows[:limit]
+    sources = (
+        (
+            await db.scalars(
+                select(m.UtteranceSource).where(m.UtteranceSource.utterance_id.in_([row.id for row in rows]))
+            )
+        ).all()
+        if rows
+        else []
+    )
+    by_utterance: dict[str, list[m.UtteranceSource]] = {}
+    for source in sources:
+        by_utterance.setdefault(source.utterance_id, []).append(source)
+    cursor = {"start_ms": rows[-1].start_ms, "utterance_id": rows[-1].id} if has_older else None
+    result = {
+        "session_id": session.id,
+        "session_seq": session.event_seq,
+        "total_visible": count,
+        "older_cursor": cursor,
+        "utterances": [await utterance_json(db, row, by_utterance.get(row.id, [])) for row in reversed(rows)],
+    }
+    await db.commit()
+    return result
 
 
 @router.get("/sessions/{session_id}/utterances", response_model=list[UtteranceProjection])

@@ -1,4 +1,5 @@
 from typing import Any
+from uuid import UUID
 
 from dungeonbot_contracts import WorkerEvent
 from fastapi import HTTPException
@@ -92,7 +93,7 @@ async def lock_session(db, session_id):
     result = await db.execute(
         update(Session)
         .where(Session.id == session_id)
-        .values(event_seq=Session.event_seq)
+        .values(event_seq=Session.event_seq, updated_at=Session.updated_at)
         .returning(Session.id)
     )
     if result.scalar_one_or_none() is None:
@@ -153,10 +154,11 @@ def event_json(event):
     }
 
 
-async def utterance_json(db, utterance):
-    sources = (
-        await db.scalars(select(UtteranceSource).where(UtteranceSource.utterance_id == utterance.id))
-    ).all()
+async def utterance_json(db, utterance, sources=None):
+    if sources is None:
+        sources = (
+            await db.scalars(select(UtteranceSource).where(UtteranceSource.utterance_id == utterance.id))
+        ).all()
     return {
         "utterance_id": utterance.id,
         "session_id": utterance.session_id,
@@ -244,6 +246,17 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent):
             message.needs_review = True
             if message.event_type == "speaker.identified":
                 message.event_type = "speaker.uncertain"
+    if person_id and character_id is None and message.event_type.startswith("utterance."):
+        character_id = await db.scalar(
+            select(SessionParticipant.character_id).where(
+                SessionParticipant.session_id == session_id,
+                SessionParticipant.person_id == person_id,
+                SessionParticipant.left_at.is_(None),
+            )
+        )
+        if character_id:
+            message.character_id = UUID(character_id)
+            message.metadata["character_source"] = "participant_declaration"
     for source in message.sources:
         device = await db.get(CaptureDevice, str(source.stream_id))
         if not device or device.session_id != session_id:

@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { QRCodeSVG } from "qrcode.react";
 import {
   api,
@@ -15,10 +16,9 @@ import {
   type Me,
   type Session,
   type Utterance,
-  type Event,
 } from "./api";
 import { Microphone, type CaptureState } from "./audio";
-import { applyEvent } from "./timeline";
+import { useTimeline } from "./useTimeline";
 import "./style.css";
 
 const queryClient = new QueryClient({
@@ -69,6 +69,17 @@ function App() {
   const path = useRoute();
   const client = useQueryClient();
   const [error, setError] = useState("");
+  useEffect(() => {
+    const reset = () => {
+      client.cancelQueries();
+      client.removeQueries({
+        predicate: (query) => query.queryKey[0] !== "me",
+      });
+      client.resetQueries({ queryKey: ["me"] });
+    };
+    window.addEventListener("dungeonbot-auth-changed", reset);
+    return () => window.removeEventListener("dungeonbot-auth-changed", reset);
+  }, [client]);
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/me") });
   async function action(fn: () => Promise<unknown>) {
     setError("");
@@ -872,16 +883,12 @@ function SessionPage({
     queryFn: () => api<Health>("/health/gpu"),
     refetchInterval: 5000,
   });
-  const transcript = useQuery({
-    queryKey: ["timeline", id],
-    queryFn: () => api<Utterance[]>(`/sessions/${id}/utterances`),
-  });
+  const transcript = useTimeline(id);
+  const { connection, gap } = transcript;
   const [filter, setFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [speaker, setSpeaker] = useState("ALL");
   const [inviteURL, setInviteURL] = useState("");
-  const [connection, setConnection] = useState("Connexion…");
-  const [gap, setGap] = useState("");
   const [capture, setCapture] = useState<CaptureState>({
     status: "Microphone arrêté",
     level: 0,
@@ -897,77 +904,38 @@ function SessionPage({
       m.dispose();
     };
   }, [id]);
-  useEffect(() => {
-    let cancelled = false;
-    let socket: WebSocket | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    let lastSeq = 0;
-    async function connect() {
-      try {
-        const { ticket } = await api<{ ticket: string }>(
-          `/sessions/${id}/tickets`,
-          "POST",
-          { purpose: "events" },
-        );
-        if (cancelled) return;
-        socket = new WebSocket(
-          `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1/sessions/${id}/events?ticket=${ticket}&after_seq=${lastSeq}`,
-        );
-        socket.onopen = () => setConnection("Chronique connectée");
-        socket.onmessage = ({ data }) => {
-          const event = JSON.parse(data);
-          if (event.type === "heartbeat") return;
-          if (event.type === "resync_required") {
-            lastSeq = 0;
-            client.invalidateQueries({ queryKey: ["timeline", id] });
-            return;
-          }
-          const e = event as Event;
-          if (e.session_seq <= lastSeq) return;
-          if (lastSeq && e.session_seq !== lastSeq + 1) {
-            client.invalidateQueries({ queryKey: ["timeline", id] });
-            setConnection("Relecture du journal…");
-          }
-          lastSeq = e.session_seq;
-          client.setQueryData<Utterance[]>(["timeline", id], (rows) =>
-            applyEvent(rows || [], e),
-          );
-          if (e.event_type === "audio.gap")
-            setGap(
-              "Trou audio connu : " +
-                (e.payload.reason || "interruption du worker"),
-            );
-          if (!e.event_type.startsWith("utterance"))
-            client.invalidateQueries({ queryKey: ["session", id] });
-        };
-        socket.onclose = (e) => {
-          if (cancelled) return;
-          setConnection("Déconnecté · relecture à la reconnexion");
-          if (e.code === 4403 || e.code === 4401) {
-            setConnection("Accès révoqué ou connexion expirée");
-            return;
-          }
-          retry = setTimeout(connect, 1000);
-        };
-      } catch (e) {
-        setConnection((e as Error).message);
-        if (!cancelled) retry = setTimeout(connect, 2000);
-      }
-    }
-    connect();
-    return () => {
-      cancelled = true;
-      socket?.close();
-      if (retry) clearTimeout(retry);
-    };
-  }, [id, client]);
   const s = session.data;
+  const restoredDevice = useRef(false);
   useEffect(() => {
+    if (!restoredDevice.current && s?.own_participant_id) {
+      restoredDevice.current = true;
+      const saved = localStorage.getItem(
+        `dungeonbot.device:${id}:${me.person.id}`,
+      );
+      const existing = s.devices.find(
+        (d) =>
+          d.id === saved && d.owner_participant_id === s.own_participant_id,
+      );
+      if (existing)
+        setGroup(
+          existing.participant_ids.filter(
+            (pid) => pid !== s.own_participant_id,
+          ),
+        );
+    }
+  }, [s, id, me.person.id]);
+  useEffect(() => {
+    if (session.isError) {
+      mic.current?.pause();
+      return;
+    }
     if (s?.status === "LIVE" && deviceId && !mic.current?.enabled)
       mic.current?.connect(id, deviceId);
-    else if (s && s.status !== "LIVE" && mic.current?.enabled)
-      mic.current.pause();
-  }, [s?.status, deviceId, id]);
+    else if (s && s.status !== "LIVE" && mic.current?.enabled) {
+      if (s.status === "PAUSED") mic.current.suspendSession();
+      else mic.current.pause();
+    }
+  }, [s?.status, deviceId, id, session.isError]);
   if (session.error) return <p role="alert">{session.error.message}</p>;
   if (!s) return <p>Chargement de la table…</p>;
   const rows = (transcript.data || []).filter(
@@ -983,12 +951,27 @@ function SessionPage({
     const device = await api<{ id: string }>(
       `/sessions/${id}/devices`,
       "POST",
-      { name: "Micro de " + me.person.display_name, participant_ids: ids },
+      {
+        name: "Micro de " + me.person.display_name,
+        participant_ids: ids,
+        device_id:
+          s!.devices.find(
+            (d) =>
+              d.id ===
+                (deviceId ||
+                  localStorage.getItem(
+                    `dungeonbot.device:${id}:${me.person.id}`,
+                  )) && d.owner_participant_id === s!.own_participant_id,
+          )?.id || null,
+      },
     );
     await api(`/sessions/${id}/devices/${device.id}`, "PATCH", {
       status: "READY",
     });
+    localStorage.setItem(`dungeonbot.device:${id}:${me.person.id}`, device.id);
     setDeviceId(device.id);
+    if (s!.status === "LIVE" && !mic.current!.enabled)
+      await mic.current!.connect(id, device.id);
   }
   return (
     <>
@@ -1080,7 +1063,7 @@ function SessionPage({
                   <input
                     type="checkbox"
                     checked={group.includes(p.participant_id)}
-                    disabled={!!deviceId}
+                    disabled={!!deviceId && !!mic.current?.enabled}
                     onChange={(e) =>
                       setGroup(
                         e.target.checked
@@ -1148,11 +1131,31 @@ function SessionPage({
           {s.status !== "ENDED" && (
             <>
               <button
-                disabled={!s.own_participant_id || !!deviceId}
+                disabled={
+                  !s.own_participant_id ||
+                  (!!deviceId && !!mic.current?.enabled)
+                }
                 onClick={() => action(prepare)}
               >
                 Autoriser et tester mon microphone
               </button>
+              {deviceId && (
+                <button
+                  className="subtle"
+                  onClick={() =>
+                    action(async () => {
+                      mic.current?.pause();
+                      await api(
+                        `/sessions/${id}/devices/${deviceId}`,
+                        "PATCH",
+                        { status: "REGISTERED" },
+                      );
+                    })
+                  }
+                >
+                  Arrêter ce microphone
+                </button>
+              )}
               {deviceId && (
                 <button
                   className="subtle"
@@ -1313,22 +1316,28 @@ function SessionPage({
             />
           </label>
         </div>
+        <p className="muted">
+          {transcript.data?.length || 0} réplique(s) chargée(s). Les filtres
+          portent sur cette sélection.
+        </p>
+        {transcript.hasOlder && (
+          <button
+            disabled={transcript.loadingOlder}
+            className="subtle"
+            onClick={() => action(transcript.loadOlder)}
+          >
+            {transcript.loadingOlder
+              ? "Chargement…"
+              : "Charger les répliques antérieures"}
+          </button>
+        )}
         {!rows.length && (
           <p className="empty">
             Les premières répliques apparaîtront ici. Aucune transcription
             inventée lorsque le GPU est indisponible.
           </p>
         )}
-        <div aria-live="polite" aria-relevant="additions text">
-          {rows.map((u) => (
-            <UtteranceRow
-              key={u.utterance_id}
-              u={u}
-              session={s}
-              action={action}
-            />
-          ))}
-        </div>
+        <TranscriptRows rows={rows} session={s} action={action} />
       </section>
       {s.can_manage && s.status === "ENDED" && (
         <section className="panel">
@@ -1389,14 +1398,15 @@ function UtteranceRow({
   u,
   session,
   action,
+  onEdit,
 }: {
   u: Utterance;
   session: Session;
   action: Action;
+  onEdit: (u: Utterance) => void;
 }) {
   const p = session.participants.find((p) => p.person.id === u.person_id);
   const character = session.characters.find((c) => c.id === u.character_id);
-  const [editing, setEditing] = useState(false);
   const [audit, setAudit] = useState<
     { revision: number; text: string; source_type: string }[] | null
   >(null);
@@ -1405,7 +1415,15 @@ function UtteranceRow({
       className={"utterance " + (u.status === "PARTIAL" ? "partial" : "")}
     >
       <div className="utterance-meta">
-        <time>{new Date(u.start_ms).toISOString().slice(14, 19)}</time>
+        <time>
+          {[
+            Math.floor(u.start_ms / 3600000),
+            Math.floor(u.start_ms / 60000) % 60,
+            Math.floor(u.start_ms / 1000) % 60,
+          ]
+            .map((part) => String(part).padStart(2, "0"))
+            .join(":")}
+        </time>
         <strong>{p?.person.display_name || "Inconnu"}</strong>
         {character && <span>{character.name}</span>}
         <span className="badge">{labels[u.category]}</span>
@@ -1443,7 +1461,7 @@ function UtteranceRow({
           Voir les révisions
         </button>
         {session.can_manage && (
-          <button className="subtle" onClick={() => setEditing(true)}>
+          <button className="subtle" onClick={() => onEdit(u)}>
             Corriger
           </button>
         )}
@@ -1458,92 +1476,6 @@ function UtteranceRow({
           ))}
         </details>
       )}
-      <Dialog.Root open={editing} onOpenChange={setEditing}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog-content">
-            <Dialog.Title>Corriger la réplique</Dialog.Title>
-            <Dialog.Description>
-              La correction humaine sera conservée face aux révisions
-              automatiques.
-            </Dialog.Description>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const f = new FormData(e.currentTarget);
-                action(async () => {
-                  await api(
-                    `/sessions/${session.id}/utterances/${u.utterance_id}`,
-                    "PATCH",
-                    {
-                      expected_revision: u.revision,
-                      text: f.get("text"),
-                      person_id: f.get("person") || null,
-                      character_id: f.get("character") || null,
-                      category: f.get("category"),
-                      reason: f.get("reason"),
-                    },
-                  );
-                  setEditing(false);
-                });
-              }}
-            >
-              <label>
-                Texte
-                <textarea
-                  aria-label="Texte"
-                  name="text"
-                  defaultValue={u.text}
-                  required
-                  maxLength={12000}
-                />
-              </label>
-              <label>
-                Personne physique
-                <select name="person" defaultValue={u.person_id || ""}>
-                  <option value="">Inconnu</option>
-                  {session.participants.map((p) => (
-                    <option key={p.person.id} value={p.person.id}>
-                      {p.person.display_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Personnage narratif
-                <select name="character" defaultValue={u.character_id || ""}>
-                  <option value="">Aucun</option>
-                  {session.characters.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Catégorie
-                <select name="category" defaultValue={u.category}>
-                  {Object.entries(labels).map(([v, l]) => (
-                    <option key={v} value={v}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Motif (facultatif)
-                <input name="reason" maxLength={500} />
-              </label>
-              <button>Enregistrer la correction</button>
-              <Dialog.Close asChild>
-                <button className="subtle" type="button">
-                  Annuler
-                </button>
-              </Dialog.Close>
-            </form>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
     </article>
   );
 }
@@ -1581,3 +1513,255 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </QueryClientProvider>,
 );
+
+function CorrectionDialog({
+  u,
+  session,
+  action,
+  onClose,
+}: {
+  u: Utterance;
+  session: Session;
+  action: Action;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog.Root
+      open={!!u}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="dialog-content">
+          <Dialog.Title>Corriger la réplique</Dialog.Title>
+          <Dialog.Description>
+            La correction humaine sera conservée face aux révisions
+            automatiques.
+          </Dialog.Description>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              action(async () => {
+                await api(
+                  `/sessions/${session.id}/utterances/${u.utterance_id}`,
+                  "PATCH",
+                  {
+                    expected_revision: u.revision,
+                    text: f.get("text"),
+                    person_id: f.get("person") || null,
+                    character_id: f.get("character") || null,
+                    category: f.get("category"),
+                    reason: f.get("reason"),
+                  },
+                );
+                onClose();
+              });
+            }}
+          >
+            <label>
+              Texte
+              <textarea
+                aria-label="Texte"
+                name="text"
+                defaultValue={u.text}
+                required
+                maxLength={12000}
+              />
+            </label>
+            <label>
+              Personne physique
+              <select name="person" defaultValue={u.person_id || ""}>
+                <option value="">Inconnu</option>
+                {session.participants.map((p) => (
+                  <option key={p.person.id} value={p.person.id}>
+                    {p.person.display_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Personnage narratif
+              <select name="character" defaultValue={u.character_id || ""}>
+                <option value="">Aucun</option>
+                {session.characters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Catégorie
+              <select name="category" defaultValue={u.category}>
+                {Object.entries(labels).map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Motif (facultatif)
+              <input name="reason" maxLength={500} />
+            </label>
+            <button>Enregistrer la correction</button>
+            <Dialog.Close asChild>
+              <button className="subtle" type="button">
+                Annuler
+              </button>
+            </Dialog.Close>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function TranscriptRows({
+  rows,
+  session,
+  action,
+}: {
+  rows: Utterance[];
+  session: Session;
+  action: Action;
+}) {
+  const parent = useRef<HTMLDivElement>(null);
+  const [follow, setFollow] = useState(session.status === "LIVE");
+  const [readingPage, setReadingPage] = useState<number | null>(null);
+  const [editing, setEditing] = useState<Utterance | null>(null);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => parent.current,
+    estimateSize: () => 180,
+    overscan: 4,
+    getItemKey: (index) => rows[index].utterance_id,
+  });
+  const last = rows[rows.length - 1];
+  useEffect(() => {
+    if (follow && rows.length)
+      virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+  }, [follow, rows.length, last?.revision, virtualizer]);
+  const readRows =
+    readingPage !== null
+      ? rows.slice(readingPage * 50, (readingPage + 1) * 50)
+      : [];
+  return (
+    <>
+      <div className="chips">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={follow}
+            onChange={(event) => {
+              setFollow(event.target.checked);
+              setReadingPage(null);
+            }}
+          />
+          Suivre le direct
+        </label>
+        <button
+          className="subtle"
+          onClick={() => {
+            setReadingPage(readingPage === null ? 0 : null);
+            setFollow(false);
+          }}
+        >
+          {readingPage === null
+            ? "Lecture par pages (accessible)"
+            : "Revenir au défilement"}
+        </button>
+      </div>
+      {readingPage !== null ? (
+        <>
+          <p>
+            Page {readingPage + 1} sur{" "}
+            {Math.max(1, Math.ceil(rows.length / 50))}
+          </p>
+          <button
+            disabled={readingPage === 0}
+            onClick={() => setReadingPage(readingPage - 1)}
+          >
+            Page précédente
+          </button>
+          <button
+            disabled={(readingPage + 1) * 50 >= rows.length}
+            onClick={() => setReadingPage(readingPage + 1)}
+          >
+            Page suivante
+          </button>
+          <div>
+            {readRows.map((row) => (
+              <UtteranceRow
+                key={row.utterance_id}
+                u={row}
+                session={session}
+                action={action}
+                onEdit={setEditing}
+              />
+            ))}
+          </div>
+        </>
+      ) : (
+        <div
+          ref={parent}
+          className="transcript-scroll"
+          tabIndex={0}
+          role="log"
+          aria-label="Répliques de la chronique"
+          aria-live={follow ? "polite" : "off"}
+          onScroll={() => {
+            const element = parent.current;
+            if (
+              element &&
+              element.scrollHeight - element.scrollTop - element.clientHeight >
+                200
+            )
+              setFollow(false);
+          }}
+        >
+          <div
+            style={{
+              height: virtualizer.getTotalSize(),
+              position: "relative",
+              width: "100%",
+            }}
+          >
+            {virtualizer.getVirtualItems().map((item) => (
+              <div
+                key={item.key}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${item.start}px)`,
+                }}
+              >
+                <UtteranceRow
+                  u={rows[item.index]}
+                  session={session}
+                  action={action}
+                  onEdit={setEditing}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {editing && (
+        <CorrectionDialog
+          u={editing}
+          session={session}
+          action={action}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </>
+  );
+}

@@ -26,7 +26,7 @@ class SessionStatus(StrEnum):
 
 
 class Source(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     stream_id: UUID
     local_speaker_id: str | None = Field(None, max_length=100)
     source_start_sample: int = Field(ge=0)
@@ -45,7 +45,7 @@ class Source(BaseModel):
 
 
 class Interpretation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     clean_text: str = Field(max_length=12000)
     category: Category = Category.UNKNOWN
     category_confidence: float = Field(0, ge=0, le=1)
@@ -55,7 +55,7 @@ class Interpretation(BaseModel):
 
 
 class WorkerEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     schema_version: Literal[1] = 1
     session_id: UUID
     idempotency_key: str = Field(min_length=10, max_length=200)
@@ -139,3 +139,16 @@ class LedgerEvent(BaseModel):
     occurred_at: str
     received_at: str
     payload: LedgerPayload
+
+
+class TimelineCursor(BaseModel):
+    start_ms: float
+    utterance_id: UUID
+
+
+class TimelineSnapshot(BaseModel):
+    session_id: UUID
+    session_seq: int
+    utterances: list[UtteranceProjection]
+    older_cursor: TimelineCursor | None
+    total_visible: int

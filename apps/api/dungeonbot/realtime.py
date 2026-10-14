@@ -6,7 +6,7 @@ from time import monotonic, time
 from uuid import UUID
 
 import websockets
-from dungeonbot_contracts.audio import AudioPacket, ClockSync, PacketTracker
+from dungeonbot_contracts.audio import AudioPacket, AudioTimeline, ClockSync, PacketTracker
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
@@ -61,6 +61,8 @@ async def ws_auth(ws, session_id, purpose):
                 )
                 if not participant or participant.person_id != person.id or participant.left_at:
                     raise HTTPException(403, "Appareil interdit")
+                if device.status not in {"READY", "CONNECTED", "MUTED"}:
+                    raise HTTPException(409, "Microphone non préparé")
                 await check_device_consents(db, device)
         except HTTPException:
             await ws.close(4403)
@@ -206,6 +208,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     tracker, clock = PacketTracker(), ClockSync()
     pending_sync: dict[str, tuple[float, float, float]] = {}
     anchor_ms, anchor_sample = None, None
+    timeline = None
     started_epoch_ms = None
     connected = False
     gpu_ws: websockets.ClientConnection | None = None
@@ -214,6 +217,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     last_check = 0.0
     first_received, first_sample = None, None
     muted = False
+    device_muted = False
     capture_state = "READY"
     retained = bytearray()
     retained_start_sample = None
@@ -321,7 +325,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                             "uncertainty_ms": clock.uncertainty_ms,
                         }
                     )
-                elif kind == "start":
+                elif kind in {"start", "align"}:
                     if not clock.reliable:
                         raise ValueError("clock not synchronized")
                     async with ws.app.state.db.sessions() as db:
@@ -332,18 +336,56 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     mapped = clock.server_time(float(control["client_time"]))
                     if abs(mapped - time() * 1000) > 2000:
                         raise ValueError("capture anchor too old")
-                    anchor_ms = max(0, mapped - started_epoch_ms)
-                    anchor_sample = int(control["sample_index"])
-                    if anchor_sample < 0:
-                        raise ValueError("negative sample index")
-                    await ws.send_json({"type": "start_ack", "anchor_ms": anchor_ms})
+                    sample_index = control["sample_index"]
+                    if not isinstance(sample_index, int) or not 0 <= sample_index <= 2**53:
+                        raise ValueError("invalid capture anchor")
+                    if tracker.expected_sample is not None and sample_index < tracker.expected_sample:
+                        raise ValueError("anchor precedes received audio")
+                    session_ms = max(0, mapped - started_epoch_ms)
+                    if timeline is None:
+                        timeline = AudioTimeline(sample_index, session_ms)
+                    else:
+                        await save_retained_audio()
+                        update = timeline.update(sample_index, session_ms)
+                        if connected and gpu_ws:
+                            await asyncio.wait_for(queue.join(), 2)
+                            await gpu_ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "alignment",
+                                        **update,
+                                        "alignment_uncertainty_ms": clock.uncertainty_ms,
+                                    }
+                                )
+                            )
+                        if update["discontinuity"]:
+                            tracker = PacketTracker()
+                            await audio_gap(
+                                ws,
+                                session_id,
+                                device_id,
+                                "capture_clock_jump",
+                                min(session_ms, session_ms - update["clock_delta_ms"]),
+                                max(session_ms, session_ms - update["clock_delta_ms"]),
+                            )
+                    anchor_ms, anchor_sample = timeline.anchor_ms, timeline.anchor_sample
+                    await ws.send_json(
+                        {
+                            "type": "start_ack" if kind == "start" else "alignment_ack",
+                            "anchor_ms": anchor_ms,
+                            "drift_ppm": (timeline.sample_period_ms * 16 - 1) * 1e6,
+                        }
+                    )
                 elif kind in {"mute", "unmute", "pause", "resume", "device_change"}:
                     muted = kind in {"mute", "pause", "device_change"}
                     tracker = PacketTracker()
                     async with ws.app.state.db.sessions() as db:
                         device = await db.get(m.CaptureDevice, device_id)
                         await check_device_consents(db, device)
+                        if device.status not in {"READY", "CONNECTED", "MUTED"}:
+                            raise HTTPException(409, "Microphone non préparé")
                         device.status = "MUTED" if muted else "CONNECTED"
+                        device_muted = muted
                         await append_event(
                             db,
                             session_id,
@@ -378,7 +420,8 @@ async def audio_socket(ws: WebSocket, session_id: str):
             elapsed_audio = (packet.sample_index - first_sample) / 16000
             if elapsed_audio > monotonic() - first_received + 2:
                 raise ValueError("audio faster than capture clock")
-            frame_ms = anchor_ms + (packet.sample_index - anchor_sample) / 16
+            assert timeline is not None
+            frame_ms = timeline.at(packet.sample_index)
             if missing:
                 await audio_gap(
                     ws, session_id, device_id, "dropped_packets", frame_ms - missing / 16, frame_ms
@@ -390,13 +433,14 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     await check_device_consents(db, device)
                     capture_state = session.status
                     retain_audio = session.settings_json.get("retain_audio", False)
-                    if device.status == "SUSPENDED":
-                        raise HTTPException(409, "Appareil suspendu")
+                    if device.status not in {"READY", "CONNECTED", "MUTED"}:
+                        raise HTTPException(409, "Appareil suspendu ou non préparé")
+                    device_muted = device.status == "MUTED"
                     if session.status in {"ENDED", "STOPPING"}:
                         break
                 last_check = monotonic()
             capture_state = ws.app.state.session_states.get(session_id, capture_state)
-            if capture_state != "LIVE" or muted:
+            if capture_state != "LIVE" or muted or device_muted:
                 continue
             if sender_task and sender_task.done():
                 await disconnect_gpu()
@@ -419,6 +463,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                         additional_headers={"Authorization": "Bearer " + config.service_secret},
                         ssl=ws.app.state.gpu.ssl_context if url.startswith("wss://") else None,
                         open_timeout=2,
+                        proxy=None,
                         max_size=1024 * 1024,
                         max_queue=8,
                     )
@@ -428,6 +473,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                             "anchor_ms": frame_ms,
                             "anchor_sample": packet.sample_index,
                             "alignment_uncertainty_ms": clock.uncertainty_ms,
+                            "sample_period_ms": timeline.sample_period_ms,
                         }
                     )
                     await gpu_ws.send(json.dumps(hello))
@@ -507,7 +553,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
         async with ws.app.state.db.sessions() as db:
             device = await db.get(m.CaptureDevice, device_id)
             if device:
-                if device.status != "SUSPENDED":
+                if device.status not in {"SUSPENDED", "REGISTERED"}:
                     device.status = "DISCONNECTED"
                 await append_event(
                     db,

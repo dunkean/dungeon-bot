@@ -99,3 +99,34 @@ def test_uvicorn_websocket_tickets_are_redacted_in_error_logs():
     assert RedactSocketTickets().filter(record)
     assert "private-test-value" not in record.getMessage()
     assert "ticket=[REDACTED]&after_seq=10" in record.getMessage()
+
+
+def test_sample_timeline_corrects_suspension_without_reusing_old_timebase():
+    from dungeonbot_contracts.audio import AudioTimeline
+
+    timeline = AudioTimeline(0, 1000)
+    assert timeline.at(16000) == 2000
+    update = timeline.update(16000, 7000)  # AudioContext stopped while server clock advanced.
+    assert update["discontinuity"]
+    assert timeline.at(16320) == 7020
+    assert update["clock_delta_ms"] == 5000
+
+
+def test_sample_timeline_follows_clock_drift_without_abrupt_reordering():
+    from dungeonbot_contracts.audio import AudioTimeline
+
+    timeline = AudioTimeline(0, 1000)
+    # A device clock is 100ppm slow, observed independently through sync probes.
+    for seconds in range(10, 181, 10):
+        index = seconds * 16000
+        previous_prediction = timeline.at(index)
+        update = timeline.update(index, 1000 + seconds * 1000 * 1.0001)
+        assert not update["discontinuity"]
+        assert abs(timeline.at(index) - previous_prediction) <= 2.001
+        assert timeline.at(index + 320) > timeline.at(index)
+    assert abs(timeline.at(180 * 16000) - (1000 + 180000 * 1.0001)) < 2
+    assert timeline.sample_period_ms > 1 / 16
+    with pytest.raises(ValueError):
+        timeline.update(100, 2000)
+    with pytest.raises(ValueError):
+        timeline.update(181 * 16000, float("nan"))

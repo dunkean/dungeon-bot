@@ -97,3 +97,55 @@ class ClockSync:
         if not self.reliable or not math.isfinite(client_ms):
             raise ValueError("clock alignment unreliable")
         return client_ms + self.offset_ms
+
+
+class AudioTimeline:
+    """Map capture sample positions onto session time, including suspension and drift.
+
+    Probes use the independently synchronized browser clock. Normal corrections
+    slew at most 2ms per probe; large clock jumps start a new logical segment.
+    A 30s baseline and median slope avoid estimating drift from one noisy RTT.
+    """
+
+    def __init__(self, sample_index: int, session_ms: float):
+        self.anchor_sample = sample_index
+        self.anchor_ms = session_ms
+        self.sample_period_ms = 1 / 16
+        self.probes: deque[tuple[int, float]] = deque([(sample_index, session_ms)], maxlen=12)
+        self.last_probe_sample = sample_index
+
+    def at(self, sample_index):
+        return self.anchor_ms + (sample_index - self.anchor_sample) * self.sample_period_ms
+
+    def update(self, sample_index: int, session_ms: float):
+        if not isinstance(sample_index, int) or not 0 <= sample_index <= 2**53:
+            raise ValueError("invalid anchor sample position")
+        if not math.isfinite(session_ms) or session_ms < 0 or sample_index < self.last_probe_sample:
+            raise ValueError("invalid or reordered capture anchor")
+        predicted = self.at(sample_index)
+        delta = session_ms - predicted
+        discontinuity = abs(delta) > 250
+        self.last_probe_sample = sample_index
+        if discontinuity:
+            self.anchor_ms, self.anchor_sample = session_ms, sample_index
+            self.sample_period_ms = 1 / 16
+            self.probes.clear()
+        else:
+            slopes = [
+                (session_ms - previous_ms) / (sample_index - previous_sample)
+                for previous_sample, previous_ms in self.probes
+                if sample_index - previous_sample >= 30 * SAMPLE_RATE
+            ]
+            if slopes:
+                target = min(1.0005 / 16, max(0.9995 / 16, statistics.median(slopes)))
+                self.sample_period_ms += 0.2 * (target - self.sample_period_ms)
+            self.anchor_ms = predicted + max(-2, min(2, delta))
+            self.anchor_sample = sample_index
+        self.probes.append((sample_index, session_ms))
+        return {
+            "anchor_sample": self.anchor_sample,
+            "anchor_ms": self.anchor_ms,
+            "sample_period_ms": self.sample_period_ms,
+            "discontinuity": discontinuity,
+            "clock_delta_ms": delta,
+        }
