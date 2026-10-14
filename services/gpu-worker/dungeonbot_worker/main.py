@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import contextlib
 import secrets
 from contextlib import asynccontextmanager
@@ -17,14 +19,20 @@ from .adapters.voice import MockEmbedding, MockVAD, SileroBackend, TitaNetEmbedd
 from .classification import Classifier
 from .config import WorkerSettings
 from .events import EventDelivery
-from .pipeline import SessionPipeline, enroll
+from .pipeline import SessionPipeline, enroll, probe_voice
 
 
 class Candidate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     person_id: UUID
     model_id: str = Field(max_length=200)
     embeddings: list[list[float]] = Field(max_length=20)
+
+
+class VoiceProbe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pcm: str = Field(max_length=426668)
+    candidate: Candidate
 
 
 class Hello(BaseModel):
@@ -238,6 +246,21 @@ def create_app(config=None):
         if not result["accepted"]:
             return JSONResponse(result, status_code=422)
         return result
+
+    @app.post("/internal/voice-test", dependencies=[Depends(authenticate)])
+    async def voice_test(data: VoiceProbe):
+        if not app.state.ready:
+            raise HTTPException(503, "Moteurs indisponibles")
+        try:
+            pcm = base64.b64decode(data.pcm, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(422, "PCM invalide") from None
+        if not 3 * 32000 <= len(pcm) <= 10 * 32000 or len(pcm) % 2:
+            raise HTTPException(422, "Échantillon PCM16 de 3 à 10 secondes requis")
+        if data.candidate.model_id != app.state.engine.embedding.model_id:
+            raise HTTPException(409, "Modèle d’empreinte incompatible ; refaites l’enrôlement")
+        async with app.state.enrollment_lock:
+            return await probe_voice(app.state.engine, pcm, data.candidate.model_dump(mode="json"))
 
     @app.websocket("/internal/audio")
     async def audio(ws: WebSocket):

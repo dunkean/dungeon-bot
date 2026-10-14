@@ -54,3 +54,9 @@ class GPUClient:
 
     async def close(self):
         await self.http.aclose()
+
+    async def probe_voice(self, pcm, candidate):
+        import base64
+        response = await self.http.post("/internal/voice-test", json={"pcm": base64.b64encode(pcm).decode(), "candidate": candidate})
+        response.raise_for_status()
+        return response.json()

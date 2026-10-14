@@ -115,3 +115,15 @@ class Correction(Input):
 
 class EnrollStart(Input):
     keep_reference_audio: bool = False
+
+
+class AttributionReport(Input):
+    expected_revision: int = Field(ge=1)
+
+
+class VoiceTestResult(Input):
+    status: Literal["matched", "unknown", "insufficient_speech", "insufficient_quality", "mixed_speech"]
+    model_id: str = Field(max_length=200)
+    speech_seconds: float = Field(ge=0, le=10)
+    score: float = Field(ge=0, le=1)
+    quality: dict

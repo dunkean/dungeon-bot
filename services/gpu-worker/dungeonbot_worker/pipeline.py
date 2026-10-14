@@ -538,3 +538,27 @@ async def enroll(engine, pcm):
         "quality": {**q, "embedding_dispersion": dispersion},
         "mode": engine.config.app_mode,
     }
+
+
+async def probe_voice(engine, pcm, candidate):
+    """Compare a transient sample only to its owner's consented profile."""
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    vad = engine.vad_factory()
+    blocks = [audio[offset:offset + 512] for offset in range(0, len(audio) - 511, 512)]
+    speech = [block for block in blocks if vad.probability(block) >= engine.config.vad_threshold]
+    speech_audio = np.concatenate(speech) if speech else np.empty(0, dtype=np.float32)
+    q = quality(audio)
+    result = {"mode": engine.config.app_mode, "model_id": engine.embedding.model_id,
+              "speech_seconds": len(speech_audio) / 16000, "quality": q, "score": 0.0}
+    if len(speech_audio) < engine.config.minimum_embedding_seconds * 16000:
+        return {**result, "status": "insufficient_speech"}
+    if q["clipping"] > engine.config.max_clipping or q["rms"] < 0.005 or q["snr_estimate"] < engine.config.min_snr_db:
+        return {**result, "status": "insufficient_quality"}
+    chunks = await asyncio.to_thread(engine.diar.open().feed, pcm, True)
+    mixed = sum(int(np.sum(np.sum(chunk.probabilities >= engine.config.diar_activity_threshold, axis=1) > 1)) for chunk in chunks)
+    frames = sum(len(chunk.probabilities) for chunk in chunks)
+    if frames and mixed / frames > 0.05:
+        return {**result, "status": "mixed_speech"}
+    vector = await asyncio.to_thread(engine.embedding.extract, speech_audio)
+    person_id, score, _ = match_speaker(vector, [candidate], engine.config.speaker_min_cosine, engine.config.speaker_min_margin)
+    return {**result, "status": "matched" if person_id else "unknown", "score": min(1.0, score)}

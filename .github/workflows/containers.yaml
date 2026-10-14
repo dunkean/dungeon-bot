@@ -1,9 +1,9 @@
 name: Optional deployment containers
 on:
   push:
-    paths: [deploy/**, services/**/uv.lock, .github/workflows/containers.yaml, scripts/setup_deploy.py, scripts/check_deploy.py, scripts/validate_caddy.py]
+    paths: [deploy/**, apps/**, packages/**, services/**, uv.lock, pyproject.toml, .github/workflows/containers.yaml, scripts/setup_deploy.py, scripts/check_deploy.py, scripts/validate_caddy.py]
   pull_request:
-    paths: [deploy/**, services/**/uv.lock, .github/workflows/containers.yaml]
+    paths: [deploy/**, apps/**, packages/**, services/**, uv.lock, pyproject.toml, .github/workflows/containers.yaml]
   workflow_dispatch:
 permissions:
   contents: read

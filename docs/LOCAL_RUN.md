@@ -105,7 +105,7 @@ Pour une voix humaine consentie, utiliser `DUNGEONBOT_TEST_AUDIO_SOURCE=consente
 
 Depuis « Ma voix », télécharger ses données ou consulter la portée d’un effacement définitif. Un compte propriétaire doit transférer ou supprimer ses campagnes auparavant, depuis leur écran. L’effacement purge aussi les fragments de microphones partagés ; il est propagé aux autres vues et au worker via une commande durable. Voir [PRIVACY.md](PRIVACY.md) pour les limites de sauvegardes/copies et les durées exactes. Quitter l’enrôlement annule la prise en cours sans l’envoyer.
 
-Les scénarios E2E créent des comptes et respectent le rate-limit d’inscription : les exécuter sur des services/base de test dédiés. Une série complète compte quatre scénarios sans GPU ; l’inférence matérielle exige l’activation séparée documentée plus haut.
+Les scénarios E2E créent des comptes et respectent le rate-limit d’inscription : les exécuter sur des services/base de test dédiés. Une série complète compte cinq scénarios sans GPU ; l’inférence matérielle exige l’activation séparée documentée plus haut.
 
 ## Sauvegardes et opérations locales
 
@@ -122,3 +122,17 @@ Les liens JSON/Markdown/TXT lancent des exports progressifs depuis une vue cohé
 Purger l’audio efface les extraits et désactive sa conservation. La capture ASR peut continuer sans stockage audio ; une modification de confidentialité arrête le microphone local et exige de le préparer à nouveau. Un effacement/retrait est propagé aux autres onglets sans transmettre d’identité ou de secret. Pour supprimer une partie entière, arrêter sa capture puis saisir `SUPPRIMER`. Le serveur vérifie le rôle et refuse une suppression en cours de capture.
 
 Les journaux HTTP sont des lignes JSON contenant `request_id`, méthode, route modèle, statut et délai jusqu’aux en-têtes. Le header `X-Request-ID` sert à corréler une erreur, y compris une réponse 500 générique. Queries, corps, identités et secrets sont omis. Ce délai décrit la préparation des en-têtes ; les latences audio se mesurent avec le harness BENCHMARK.md.
+
+## Test personnel d’empreinte et signalement
+
+Depuis « Ma voix », une empreinte enregistrée peut être testée avec 3–10 secondes de parole. Le worker compare uniquement cette empreinte personnelle ; l’échantillon de test n’est pas stocké. Un résultat compatible n’est pas une garantie d’identification humaine. Si votre pseudo apparaît à tort sur une réplique finale, « Ce n’est pas moi » retire votre attribution et laisse le texte à vérifier par le MJ ; l’audit conserve le signalement.
+
+Smoke réel reproductible, après lancement des services réels :
+
+```bash
+uv run python scripts/smoke_voice_identity.py --url http://localhost:5174 \
+  --source synthetic --takes /chemin/prise1.wav /chemin/prise2.wav /chemin/prise3.wav \
+  --wav /chemin/verification.wav --report data/bench/voice-identity.json
+```
+
+WAV mono PCM16 16 kHz, 1–6 prises de 1–20 s et 60 s maximum au total, avec au moins 20 s de parole effective ; vérification de 3–10 s. Utiliser `--source consented_recording` pour des voix humaines expressément consenties. Le script refuse les moteurs de démonstration, crée deux comptes et une campagne temporaires, puis les supprime. Le rapport privé omet identités, texte, credentials et embeddings. Il respecte le rate-limit d’inscription. Pour HTTPS privé, ajouter `--ca-file /chemin/ca.pem`.

@@ -1,8 +1,8 @@
 # DungeonBot
 
-Transcription en direct de parties de jeu de rôle, en français. Implémentation en cours depuis les deux documents de spécification à la racine. L'objectif complet reste actif ; voir [le suivi de réalisation](docs/IMPLEMENTATION_STATUS.md).
+Transcription en direct de parties de jeu de rôle, en français. Application livrée à partir des deux spécifications à la racine ; voir [le suivi de réalisation](docs/IMPLEMENTATION_STATUS.md) et [l’audit des exigences](docs/ACCEPTANCE_AUDIT.md).
 
-Le développement et le lancement local ont priorité. Les deux stacks Docker seront proposées comme une option de déploiement indépendante.
+Le développement et le lancement local ont priorité. Les deux stacks Docker sont disponibles comme option de déploiement indépendante ; voir [DEPLOY.md](DEPLOY.md).
 
 ## Démarrage local
 
@@ -27,14 +27,14 @@ Ouvrir **http://localhost:5173**. La configuration générée est une démonstra
 - Interface française responsive, permission micro et AudioWorklet PCM16 16kHz avec filtre anti-repliement, synchronisation horloges, relais authentifié, signaux de perte, WS de relecture.
 - Journal durable et idempotent, provenance, révisions ASR conservées, corrections humaines prioritaires, snapshots/replay paginés et timeline virtualisée. Recherche dans toute la chronique, sur le texte affiché et le brut ASR, avec filtres de catégorie/personne. Exports JSON/Markdown/TXT progressifs depuis une vue cohérente, mémoire bornée et droits revérifiés pendant l'envoi.
 - Export personnel, effacement de compte/invité et des dérivés partagés, tombstones de replay, commandes GPU durables, invalidation du spool/caches, transfert de campagne. Sauvegardes chiffrées et restaurations locales avec registre d’effacement testées sur PostgreSQL et SQLite ; réplication hors machine à organiser.
-- **111 tests Python** sur PostgreSQL ; **110 réussis et 1 test PostgreSQL sauté** dans la série SQLite, **6 tests Vitest**, typage Python/TypeScript et build web réussis. Scénarios Playwright : capture partagée/revisions/replay/effacement invité, historique long, recherche, lecture/purge audio, conservation, suppression de partie, export/effacement de compte, annulation d’enrôlement. Le scénario GPU réel est séparé et sauté sans activation explicite.
+- **128 tests Python** sur PostgreSQL ; **127 réussis et 1 test PostgreSQL sauté** dans la série SQLite, **6 tests Vitest**, typage Python/TypeScript et build web réussis. Scénarios Playwright : capture partagée/revisions/replay/effacement invité, historique long, recherche, lecture/purge audio, conservation, suppression de partie, export/effacement de compte, annulation d’enrôlement. Le scénario GPU réel est séparé et sauté sans activation explicite.
 - Extraction réelle WeSpeaker ONNX CPU ; forwards réels Nemotron streaming **RTX 4090** sur signal synthétique. Cela ne constitue pas un benchmark d'identification humaine.
 
-## Travail restant — objectif toujours actif
+## Validations terrain encore ouvertes
 
 Voxtral/vLLM et le pipeline Silero/Nemotron/WeSpeaker sont exécutés réellement ; Chromium → VM → worker réel → PostgreSQL → replay/export a été vérifié sur une voix française TTS. Des replays courts à 3, 8 et 12 flux réels conservent une seule réplique par passage et toutes les sources. Leurs latences dépassent plusieurs cibles ; ce test contrôlé ne qualifie pas une session longue ni des téléphones physiques. Qwen ASR isolé et faster-whisper CUDA ont aussi transcrit ce WAV et traversé le pipeline réel avec un sink mémoire ; leur trajet navigateur/PostgreSQL spécifique reste non testé. Le LLM local a produit des réponses JSON sûres et des replis explicites, mais sa précision de catégorisation n'est pas qualifiée. Aucun taux biométrique humain n'est revendiqué.
 
-Le harness multi-mic, huit fixtures de composants et l'évaluateur WER/CER/DER/JER sont livrés ; il reste le corpus humain annoté, la calibration et les essais prolongés. Restent aussi les deux stacks optionnelles/runbook box et l’audit final. La CI vérifie PostgreSQL, SQLite, Python, web, E2E démo et replay WS multi-mic de démonstration. Pas de SMTP configuré : pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
+Le harness multi-mic, huit fixtures de composants et l'évaluateur WER/CER/DER/JER sont livrés ; il reste le corpus humain annoté, la calibration et les essais prolongés. Les deux stacks optionnelles et le runbook box sont livrés : CI avec démarrage séparé, TLS privé et PCM public HTTPS/WSS passée, trois images GPU construites sans inférence CUDA dans les conteneurs. L’[audit des exigences](docs/ACCEPTANCE_AUDIT.md) distingue les fonctions livrées des validations matérielles ouvertes. Le test personnel d’empreinte et le signalement « ce n’est pas moi » sont disponibles ; le smoke réel d’enrôlement/identification depuis un autre propriétaire de micro passe sur voix TTS. [CI locale/applicative](https://github.com/dunkean/dungeon-bot/actions/runs/38524887716) et [CI conteneurs](https://github.com/dunkean/dungeon-bot/actions/runs/38524887743) du commit `93b51b5` réussies. La CI vérifie PostgreSQL, SQLite, Python, web, E2E démo et replay WS multi-mic de démonstration. Pas de SMTP configuré : pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
 
 ## Sécurité et architecture
 

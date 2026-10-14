@@ -720,6 +720,11 @@ function Enrollment({ action }: { action: Action }) {
   const [recording, setRecording] = useState(false);
   const [keep, setKeep] = useState(false);
   const [playback, setPlayback] = useState<string | null>(null);
+  const [voiceTest, setVoiceTest] = useState<{
+    status: string;
+    score: number;
+    speech_seconds: number;
+  } | null>(null);
   const stopRef = useRef<((discard?: boolean) => void) | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -735,8 +740,9 @@ function Enrollment({ action }: { action: Action }) {
     },
     [playback],
   );
-  async function take() {
-    if (!attempt) return;
+  async function take(testProfile?: string) {
+    if ((!attempt && !testProfile) || recording) return;
+    setVoiceTest(null);
     const media = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1 },
       video: false,
@@ -790,15 +796,30 @@ function Enrollment({ action }: { action: Action }) {
       for (const chunk of chunks) {
         pcm.set(new Uint8Array(chunk), offset);
         offset += chunk.byteLength;
+        new Uint8Array(chunk).fill(0);
       }
-      setPlayback(URL.createObjectURL(pcmWav(pcm.buffer)));
+      chunks.length = 0;
+      if (!testProfile) setPlayback(URL.createObjectURL(pcmWav(pcm.buffer)));
       action(async () => {
-        const result = await api<{ takes: number }>(
-          `/voice-profiles/enroll/${attempt}/takes`,
-          "POST",
-          pcm.buffer,
-        );
-        setTakes(result.takes);
+        try {
+          if (testProfile) {
+            const result = await api<{
+              status: string;
+              score: number;
+              speech_seconds: number;
+            }>(`/voice-profiles/${testProfile}/test`, "POST", pcm.buffer);
+            if (mounted.current) setVoiceTest(result);
+            return;
+          }
+          const result = await api<{ takes: number }>(
+            `/voice-profiles/enroll/${attempt}/takes`,
+            "POST",
+            pcm.buffer,
+          );
+          setTakes(result.takes);
+        } finally {
+          pcm.fill(0);
+        }
       });
     };
     stopRef.current = finish;
@@ -827,6 +848,12 @@ function Enrollment({ action }: { action: Action }) {
         <div key={p.id}>
           <span className="badge">Profil enregistré</span>
           <p className="muted">{p.model_id}</p>
+          <button
+            disabled={recording || !!attempt}
+            onClick={() => action(() => take(p.id))}
+          >
+            Tester ma voix pendant 10 s
+          </button>
           {p.samples.map((sample, index) => (
             <AudioPlayback
               key={sample.id}
@@ -845,6 +872,28 @@ function Enrollment({ action }: { action: Action }) {
           </button>
         </div>
       ))}
+      {!attempt && recording && (
+        <>
+          <p role="status">Test vocal en cours · {seconds.toFixed(1)} s</p>
+          <button onClick={() => stopRef.current?.()}>
+            Terminer le test vocal
+          </button>
+        </>
+      )}
+      {voiceTest && (
+        <p role="status">
+          {voiceTest.status === "matched"
+            ? "Échantillon compatible avec votre empreinte"
+            : voiceTest.status === "unknown"
+              ? "Correspondance insuffisante — identité inconnue"
+              : voiceTest.status === "mixed_speech"
+                ? "Plusieurs voix détectées — recommencez seul"
+                : "Parole ou qualité insuffisante — recommencez dans un lieu calme"}
+          . {voiceTest.speech_seconds.toFixed(1)} s de parole effective ·
+          similarité {voiceTest.score.toFixed(3)}. Ce test compare uniquement
+          votre propre profil et ne mesure pas la précision sur une partie.
+        </p>
+      )}
       {!attempt ? (
         <>
           <label className="check">
@@ -856,6 +905,7 @@ function Enrollment({ action }: { action: Action }) {
             Conserver les extraits après extraction (consentement séparé requis)
           </label>
           <button
+            disabled={recording}
             onClick={() =>
               action(async () => {
                 const result = await api<{ attempt_id: string }>(
@@ -883,7 +933,7 @@ function Enrollment({ action }: { action: Action }) {
               Terminer la prise
             </button>
           ) : (
-            <button disabled={takes >= 6} onClick={() => action(take)}>
+            <button disabled={takes >= 6} onClick={() => action(() => take())}>
               Enregistrer une prise de 10 s
             </button>
           )}
@@ -896,6 +946,7 @@ function Enrollment({ action }: { action: Action }) {
                   attempt_id: attempt,
                 });
                 setAttempt(null);
+                setPlayback(null);
               })
             }
           >
@@ -1517,7 +1568,9 @@ function UtteranceRow({
         <span className="badge">{labels[u.category]}</span>
         <span>
           {u.status === "HUMAN_CORRECTED"
-            ? "Corrigée"
+            ? u.needs_review
+              ? "Attribution contestée"
+              : "Corrigée"
             : u.status === "PARTIAL"
               ? "Provisoire"
               : "Finale"}
@@ -1553,6 +1606,27 @@ function UtteranceRow({
             Corriger
           </button>
         )}
+        {u.status !== "PARTIAL" &&
+          session.participants.some(
+            (person) =>
+              person.participant_id === session.own_participant_id &&
+              person.person.id === u.person_id,
+          ) && (
+            <button
+              className="subtle"
+              onClick={() =>
+                action(() =>
+                  api(
+                    `/sessions/${session.id}/utterances/${u.utterance_id}/attribution-report`,
+                    "POST",
+                    { expected_revision: u.revision },
+                  ),
+                )
+              }
+            >
+              Ce n’est pas moi
+            </button>
+          )}
       </div>
       {audit && (
         <details open>

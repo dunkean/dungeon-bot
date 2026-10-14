@@ -1146,6 +1146,47 @@ async def voice_profiles(db: DB, actor: Actor):
     return result
 
 
+@router.post("/voice-profiles/{profile_id}/test", response_model=s.VoiceTestResult)
+async def test_voice_profile(profile_id: UUID, request: Request, db: DB, actor: Actor):
+    request.app.state.limiter.check(f"voice-test:{actor.person.id}", 20, 3600)
+    profile = await db.get(m.VoiceProfile, str(profile_id))
+    if not profile or profile.person_id != actor.person.id:
+        raise HTTPException(404, "Empreinte introuvable")
+    consent = await db.get(m.Consent, profile.consent_id)
+    if profile.revoked_at or (profile.expires_at and aware(profile.expires_at) <= now()) or not consent or consent.withdrawn_at:
+        raise HTTPException(410, "Empreinte expirée ou consentement retiré")
+    pcm = bytearray()
+    async for chunk in request.stream():
+        pcm.extend(chunk)
+        if len(pcm) > 10 * 32000:
+            raise HTTPException(413, "Test limité à 10 secondes")
+    if len(pcm) < 3 * 32000 or len(pcm) % 2:
+        raise HTTPException(422, "PCM16 mono 16 kHz de 3 à 10 secondes requis")
+    candidate = {"person_id": actor.person.id, "model_id": profile.model_id,
+                 "embeddings": json.loads(cipher(request).decrypt(profile.embedding_ciphertext))}
+    await db.commit()
+    try:
+        result = await request.app.state.gpu.probe_voice(bytes(pcm), candidate)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == 409:
+            raise HTTPException(409, "Modèle d’empreinte incompatible ; refaites l’enrôlement") from None
+        raise HTTPException(503, "Test vocal indisponible") from None
+    except httpx.HTTPError:
+        raise HTTPException(503, "Test vocal indisponible") from None
+    finally:
+        pcm.clear()
+        candidate.clear()
+    # Do not reveal a result if withdrawal/deletion raced the inference RPC.
+    await lock_person(db, actor.person.id)
+    profile = await db.get(m.VoiceProfile, str(profile_id), populate_existing=True)
+    consent = await db.get(m.Consent, profile.consent_id, populate_existing=True) if profile else None
+    if not profile or not consent or consent.withdrawn_at or profile.revoked_at or (profile.expires_at and aware(profile.expires_at) <= now()):
+        raise HTTPException(410, "Empreinte retirée pendant le test")
+    if not worker_compatible(request.app.state.config, result.get("mode")):
+        raise HTTPException(503, "Worker de production requis")
+    return s.VoiceTestResult.model_validate({key: value for key, value in result.items() if key != "mode"})
+
+
 @router.get("/voice-samples/{sample_id}")
 async def voice_sample(sample_id: UUID, request: Request, db: DB, actor: Actor):
     sample = await db.get(m.VoiceSample, str(sample_id))
@@ -1361,6 +1402,39 @@ async def correct(session_id: UUID, utterance_id: UUID, data: s.Correction, db: 
         {"utterance": projection},
         f"human:{utterance.id}:{utterance.revision}",
     )
+    await db.commit()
+    return projection
+
+
+@router.post("/sessions/{session_id}/utterances/{utterance_id}/attribution-report")
+async def report_attribution(session_id: UUID, utterance_id: UUID, data: s.AttributionReport,
+                             request: Request, db: DB, actor: Actor):
+    request.app.state.limiter.check(f"attribution-report:{actor.person.id}", 30, 3600)
+    session, _, _ = await session_access(db, str(session_id), actor)
+    await lock_session(db, session.id)
+    utterance = await db.get(m.Utterance, str(utterance_id), populate_existing=True)
+    if not utterance or utterance.session_id != session.id:
+        raise HTTPException(404, "Réplique introuvable")
+    if utterance.person_id != actor.person.id:
+        raise HTTPException(403, "Vous pouvez contester uniquement une attribution à votre personne")
+    if utterance.revision != data.expected_revision or utterance.status == "PARTIAL":
+        raise HTTPException(409, "Attendez la finale ou rechargez cette réplique")
+    previous = await utterance_json(db, utterance)
+    utterance.revision += 1
+    # A participant can reject their own identity, never rewrite text or assign
+    # another person. Freeze the finalized projection until a manager reviews it.
+    utterance.person_id, utterance.character_id = None, None
+    utterance.status, utterance.needs_review = "HUMAN_CORRECTED", True
+    utterance.human_locked_at = now()
+    db.add(m.UtteranceRevision(
+        utterance_id=utterance.id, source_type="participant_report", text=utterance.text,
+        editor_id=actor.user_id, revision_index=utterance.revision,
+        metadata_json={"previous": previous, "reason": "Ce n’est pas moi", "editor_person_id": actor.person.id},
+    ))
+    await db.flush()
+    projection = await utterance_json(db, utterance)
+    await append_event(db, session.id, "utterance.corrected", {"utterance": projection, "attribution_disputed": True},
+                       f"participant-report:{utterance.id}:{utterance.revision}")
     await db.commit()
     return projection
 

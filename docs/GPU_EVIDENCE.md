@@ -81,3 +81,11 @@ Chaque alternatif a ensuite passé `scripts/gpu_pipeline_smoke.py`, avec **Siler
 - Whisper : 2 partiels, 1 finale, 1 `speaker.uncertain`, 1 classification de repli ; boucle de 17,65 s.
 
 Les temps de boucle incluent l'envoi et les inférences. Une seule réplique finale par essai, UNKNOWN faute de candidats. Ce sink ne valide pas le trajet navigateur/PostgreSQL des alternatifs ; seul le trajet Voxtral dispose actuellement de cet E2E. TitaNet/NeMo optionnel et pyannote post-session restent non exécutés. Les tests sur humains et les débits multi-mic des alternatives restent ouverts.
+
+## Enrôlement, test personnel et micro d’un autre propriétaire
+
+`smoke_voice_identity.py` a passé le parcours API réelle → Silero/Nemotron/WeSpeaker → profil chiffré → test personnel → micro public WS d’un autre compte → Voxtral → PostgreSQL. Six répétitions du même WAV eSpeak (36,362 s capturées), sans conservation de référence audio. Dispersion des embeddings : 0,01199 ; test personnel avec 4,224 s de parole effective et similarité cosinus 0,9883. Ces valeurs portent sur un signal synthétique identique, pas des voix/prises humaines indépendantes ni une probabilité biométrique.
+
+Une réplique finale est attribuée au compte enrôlé ; aucune au propriétaire du microphone, qui n’a pas de profil. Une source et aucun gap. La campagne et les deux comptes sont effacés en fin de smoke ; rapport privé `data/bench/voice-identity-synthetic.json`, sans transcript, identifiants ou vecteurs. Ce test complète les composants de matching sans remplacer la calibration humaine/française et les essais sur téléphones.
+
+Après actualisation FastAPI/Starlette/cryptography, l’E2E réel navigateur/PostgreSQL a aussi été réexécuté avec succès. La construction des trois images GPU et le trajet des deux stacks en démonstration TLS ont passé la CI ; aucune inférence CUDA en conteneur n’a été exécutée faute de daemon local intégré.
