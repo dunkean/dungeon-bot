@@ -9,6 +9,7 @@ import httpx
 from argon2.exceptions import VerificationError
 from cryptography.fernet import Fernet
 from dungeonbot_contracts import LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent
+from dungeonbot_contracts.telemetry import process_metrics
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -91,8 +92,8 @@ def session_json(session):
         "settings": session.settings_json,
         "version": session.version,
         "last_seq": session.event_seq,
-        "started_at": session.started_at.isoformat() if session.started_at else None,
-        "ended_at": session.ended_at.isoformat() if session.ended_at else None,
+        "started_at": aware(session.started_at).isoformat() if session.started_at else None,
+        "ended_at": aware(session.ended_at).isoformat() if session.ended_at else None,
     }
 
 
@@ -880,7 +881,8 @@ async def transition(
     if action == "stop":
         try:
             await asyncio.wait_for(
-                request.app.state.gpu.control({"session_id": session.id, "action": "stop"}), 10
+                request.app.state.gpu.control({"session_id": session.id, "action": "stop"}),
+                request.app.state.config.worker_flush_timeout_seconds + 5,
             )
         except (TimeoutError, httpx.HTTPError):
             await append_event(
@@ -1507,7 +1509,9 @@ async def worker_events(data: WorkerEvent, db: DB):
 
 @router.get("/health/gpu")
 async def gpu_health(request: Request, actor: Actor):
-    return await request.app.state.gpu.health()
+    health = await request.app.state.gpu.health()
+    health["vm_metrics"] = {**process_metrics(), "active_audio_devices": len(request.app.state.audio_devices)}
+    return health
 
 
 @router.get("/admin/status")

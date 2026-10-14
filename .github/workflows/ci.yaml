@@ -70,3 +70,7 @@ jobs:
           done
           cd apps/web
           npm run e2e
+      - name: Public WS multi-mic demo replay (no GPU inference)
+        run: |
+          uv run python scripts/generate_multimic_fixtures.py
+          uv run python scripts/benchmark.py --url http://localhost:5173 --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion --report data/bench/ci-demo.json

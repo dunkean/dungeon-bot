@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     voice_sample_days: int = 7
     retention_interval_seconds: int = 3600
     erasure_journal_dir: str = "data/erasure-journal"
+    worker_flush_timeout_seconds: float = Field(35, ge=10, le=90)
 
     @model_validator(mode="after")
     def safe_production(self):

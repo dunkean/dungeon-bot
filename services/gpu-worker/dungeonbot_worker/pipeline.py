@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -38,6 +39,20 @@ class SessionPipeline:
         self.gaps = 0
         self.tasks = set()
         self.task_devices = {}
+        self.task_utterances = {}
+
+    def prune(self):
+        active_sessions = {stream.session_id for stream in self.streams.values()}
+        retained = {turn.utterance_id for stream in self.streams.values() for turn in [*stream.turns.values(), *stream.closing_turns.values()]}
+        retained.update(self.task_utterances.values())
+        for session_id, fusion in list(self.fusions.items()):
+            fusion.prune()
+            for turn in fusion.recent:
+                retained.add(turn.utterance_id)
+                retained.update(turn.merged_ids)
+            if not fusion.recent and session_id not in active_sessions:
+                self.fusions.pop(session_id, None)
+        self.revisions = {key: value for key, value in self.revisions.items() if key in retained}
 
     def next_revision(self, utterance_id):
         revision = self.revisions.get(utterance_id, 0) + 1
@@ -69,6 +84,10 @@ class SessionPipeline:
     async def stop(self, session_id):
         streams = [stream for stream in self.streams.values() if stream.session_id == session_id]
         await asyncio.gather(*(stream.finish() for stream in streams))
+        classification_tasks = [task for task, device in list(self.task_devices.items()) if device.session_id == session_id]
+        if classification_tasks:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.gather(*classification_tasks), self.config.llm_timeout_seconds + 1)
         await self.delivery.drain(8)
         return {"flushed": True}
 
@@ -188,8 +207,10 @@ class SessionPipeline:
             task = asyncio.create_task(self.interpret(device, canonical, expected_text))
             self.tasks.add(task)
             self.task_devices[task] = device
+            self.task_utterances[task] = canonical.utterance_id
             task.add_done_callback(self.tasks.discard)
             task.add_done_callback(lambda done: self.task_devices.pop(done, None))
+            task.add_done_callback(lambda done: self.task_utterances.pop(done, None))
 
     def values(self, evidence):
         return {
@@ -201,7 +222,7 @@ class SessionPipeline:
             "primary_stream_id": evidence.stream_id,
             "speaker_confidence": evidence.speaker_confidence,
             "overlap": evidence.overlap,
-            "needs_review": evidence.person_id is None or evidence.overlap,
+            "needs_review": True,  # Classification is still pending.
             "model_id": evidence.model_id,
             "timing_precision": "segment",
         }
@@ -245,6 +266,7 @@ class DevicePipeline:
         self.diar = engine.diar.open()
         self.vad = engine.vad_factory()
         self.turns: dict[int, Turn] = {}
+        self.closing_turns: dict[str, Turn] = {}
         self.offset = hello["anchor_sample"]
         self.lock = asyncio.Lock()
         self.closed = False
@@ -390,6 +412,7 @@ class DevicePipeline:
 
     async def finish_turn(self, local):
         turn = self.turns.pop(local)
+        self.closing_turns[turn.utterance_id] = turn
         try:
             if turn.stream:
                 await turn.stream.finish()
@@ -402,6 +425,7 @@ class DevicePipeline:
             if turn.stream:
                 await turn.stream.close()
             turn.audio.clear()
+            self.closing_turns.pop(turn.utterance_id, None)
 
     async def flush_turns(self):
         for local in list(self.turns):
@@ -458,7 +482,7 @@ class DevicePipeline:
         self.erased = True
         async with self.lock:
             self.closed = True
-            for turn in list(self.turns.values()):
+            for turn in [*self.turns.values(), *self.closing_turns.values()]:
                 if turn.stream:
                     await turn.stream.close()
                 turn.audio.clear()
@@ -466,6 +490,7 @@ class DevicePipeline:
                 turn.text = ""
                 self.engine.revisions.pop(turn.utterance_id, None)
             self.turns.clear()
+            self.closing_turns.clear()
             self.preroll.clear()
             self.candidates.clear()
             self.diar, self.vad = None, None

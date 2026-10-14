@@ -26,7 +26,7 @@ La dernière sortie flushe les frames restantes. Les 32 000 échantillons sont c
 
 ## Pas encore validé
 
-Qwen ASR isolé, faster-whisper CUDA, Silero sur voix humaines, identification biométrique française, fusion de véritables micros, latence p50/p95 et charge 8–12 micros, Safari/iPhone/Android physiques. Le LLM local a depuis été exécuté : voir ci-dessous.
+Qwen ASR isolé, faster-whisper CUDA, Silero sur voix humaines, identification biométrique française, fusion de véritables micros, charge prolongée, Safari/iPhone/Android physiques. Les premiers replays contrôlés à 3/8/12 flux réels et leurs latences p50/p95 sont maintenant mesurés : voir [BENCHMARK.md](BENCHMARK.md). Le LLM local a depuis été exécuté : voir ci-dessous.
 
 ## Références d'intégration
 
@@ -57,3 +57,5 @@ vLLM 0.31.0 charge `Qwen/Qwen2.5-1.5B-Instruct` sur RTX 4090, loopback 8002, uti
 Playwright réel : **1 scénario passé en 12,7 s** (durée totale du scénario, pas latence d'inférence). Le WAV eSpeak français synthétique est injecté dans le microphone Chromium natif, puis traverse getUserMedia, AudioWorklet, WS public, API indépendante, WS privé, Silero/Nemotron/WeSpeaker/Voxtral réels et callback ACK PostgreSQL 14.24. La base `dungeonbot_real_smoke` est isolée des données applicatives. Le test vérifie modèles sans mocks, finalisation/classification, sources audio, plusieurs révisions ASR avec modèle Voxtral, personne UNKNOWN faute d'enrôlement, relecture après reload et export. Le LLM de cette exécution est local ; la qualification sémantique reste ouverte.
 
 Le test GPU `apps/web/e2e/real-inference.spec.ts` est désactivé dans la CI sans matériel et exige une activation ainsi qu'un WAV explicitement synthétique ou consenti. L'E2E démo reste distinct ; aucun succès de démonstration ne prouve l'inférence réelle. Un premier essai GPU a échoué sur une assertion de test qui confondait le modèle de la dernière classification avec le modèle ASR ; l'assertion vérifie désormais la provenance des révisions ASR séparément.
+
+Après les corrections de flush/révisions/corrélation du harness, ce scénario a été réexécuté : 1 test passé, 12,9 s de scénario (13,8 s de runner). Les replays WS réels courts à trois, huit et douze flux conservent toutes les sources. Les événements finaux ont une médiane respective de 3,44 / 9,98 / 13,49 s après la fin du segment ; les limites et le petit nombre d'observations sont détaillés dans BENCHMARK.md. Plusieurs cibles de latence restent dépassées.

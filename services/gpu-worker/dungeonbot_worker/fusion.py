@@ -43,23 +43,35 @@ def correlation(a, b, max_lag_ms=80):
     start_a = round((origin - a.start_ms) * 16)
     start_b = round((origin - b.start_ms) * 16)
     count = round(duration * 16)
-    x = a.audio[start_a : start_a + count : 8].astype(np.float64)
-    y = b.audio[start_b : start_b + count : 8].astype(np.float64)
+    # Anti-alias before feature decimation. Without this, a fractional millisecond
+    # anchor difference can destroy correlation even for identical recordings.
+    positions = np.arange(-31, 32)
+    kernel = np.sinc(2 * (800 / 16000) * positions) * np.hamming(63)
+    kernel /= kernel.sum()
+    x = np.convolve(a.audio[start_a:start_a + count].astype(np.float64), kernel, mode="valid")[::8]
+    y = np.convolve(b.audio[start_b:start_b + count].astype(np.float64), kernel, mode="valid")[::8]
     count = min(len(x), len(y))
     x, y = x[:count], y[:count]
     if count < 100:
         return 0.0
     x -= x.mean()
     y -= y.mean()
-    best = 0.0
     max_lag = min(count // 4, int(max_lag_ms * 2))
-    for lag in range(-max_lag, max_lag + 1, 2):
-        left = x[max(0, lag) : count + min(0, lag)]
-        right = y[max(0, -lag) : count - max(0, lag)]
-        denominator = np.linalg.norm(left) * np.linalg.norm(right)
-        if denominator > 1e-8:
-            best = max(best, abs(float(left @ right / denominator)))
-    return best
+    # FFT correlation and cumulative energies avoid hundreds of BLAS calls per
+    # pair. Small dot/norm calls can spawn large thread pools and block capture.
+    size = 1 << (2 * count - 1).bit_length()
+    numerators = np.fft.irfft(np.fft.rfft(x, size) * np.conj(np.fft.rfft(y, size)), size)
+    lags = np.arange(-max_lag, max_lag + 1)
+    energy_x = np.concatenate(([0.0], np.cumsum(x * x)))
+    energy_y = np.concatenate(([0.0], np.cumsum(y * y)))
+    norm_x = energy_x[count + np.minimum(0, lags)] - energy_x[np.maximum(0, lags)]
+    norm_y = energy_y[count - np.maximum(0, lags)] - energy_y[np.maximum(0, -lags)]
+    denominator = np.sqrt(np.maximum(0, norm_x * norm_y))
+    usable = denominator > 1e-8
+    if not usable.any():
+        return 0.0
+    scores = np.abs(numerators[lags % size][usable] / denominator[usable])
+    return min(1.0, float(scores.max()))
 
 
 def source_quality(turn):
@@ -81,7 +93,7 @@ class Fusion:
         self.recent = [
             turn
             for turn in self.recent
-            if monotonic() - turn.retained_at < self.config.fusion_window_ms / 1000
+            if monotonic() - turn.retained_at < self.config.fusion_finalize_retention_seconds
         ]
 
     def fuse(self, incoming):

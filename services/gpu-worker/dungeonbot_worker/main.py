@@ -6,6 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 from dungeonbot_contracts.privacy import configure_private_logging
+from dungeonbot_contracts.telemetry import process_metrics
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -123,8 +124,7 @@ def create_app(config=None):
             while True:
                 await asyncio.sleep(1)
                 if app.state.engine:
-                    for fusion in app.state.engine.fusions.values():
-                        fusion.prune()
+                    app.state.engine.prune()
 
         cleanup_task = asyncio.create_task(cleanup_audio())
         yield
@@ -152,6 +152,7 @@ def create_app(config=None):
     app.state.models = {}
     app.state.delivery = None
     app.state.enrollment_lock = asyncio.Lock()
+    app.state.audio_queues = {}
 
     def health():
         delivery = app.state.delivery
@@ -174,6 +175,10 @@ def create_app(config=None):
                 "pending_events": delivery.inflight if delivery else 0,
                 "event_acks": delivery.acknowledged if delivery else 0,
                 "event_retries": delivery.retries if delivery else 0,
+                "event_queue_size": delivery.queue.qsize() if delivery else 0,
+                "audio_queue_frames": sum(queue.qsize() for queue in app.state.audio_queues.values()),
+                "audio_queue_capacity_frames": config.queue_frames,
+                **process_metrics(),
             },
             "inference_type": "pseudo-streaming fallback"
             if config.asr_backend == "faster_whisper"
@@ -254,6 +259,7 @@ def create_app(config=None):
             if hello.mode == "production" and config.app_mode != "production":
                 raise ValueError("Production VM cannot use demo worker")
             stream = await app.state.engine.open(hello.model_dump(mode="json"))
+            app.state.audio_queues[stream.stream_id] = queue
             await ws.send_json({"type": "hello_ack", "mode": config.app_mode, "models": app.state.models})
 
             async def reader():
@@ -303,7 +309,7 @@ def create_app(config=None):
             for task in done:
                 task.result()
             if reader_task in done and consumer_task not in done:
-                await asyncio.wait_for(consumer_task, 10)
+                await asyncio.wait_for(consumer_task, config.stream_flush_timeout_seconds)
         except (WebSocketDisconnect, TimeoutError, ValueError, RuntimeError):
             if stream:
                 app.state.engine.gaps += 1
@@ -322,6 +328,7 @@ def create_app(config=None):
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await task
             if stream:
+                app.state.audio_queues.pop(stream.stream_id, None)
                 with contextlib.suppress(Exception):
                     await stream.finish()
             with contextlib.suppress(Exception):

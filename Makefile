@@ -2,7 +2,7 @@ SHELL := /bin/bash
 PYTHONPATH := apps/api:packages/contracts:services/gpu-worker
 export PYTHONPATH
 
-.PHONY: setup api worker web test check contracts fixture gpu-install
+.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install
 setup:
 	uv sync
 	uv run python scripts/setup_local.py --mode demo
@@ -26,6 +26,8 @@ contracts:
 	uv run python scripts/generate_contracts.py
 fixture:
 	uv run python scripts/generate_fixture.py
+multimic-fixtures:
+	uv run python scripts/generate_multimic_fixtures.py
 gpu-install:
 	uv sync --project services/gpu-worker --extra ml --python 3.12
 	uv sync --project services/voxtral --python 3.12

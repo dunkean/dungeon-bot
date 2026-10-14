@@ -21,6 +21,7 @@ class VoxtralBackend:
         self.model_id = config.asr_model
         self.url = config.voxtral_url
         self.headers = {"Authorization": "Bearer " + config.voxtral_api_key} if config.voxtral_api_key else {}
+        self.finalize_timeout = config.asr_finalize_timeout_seconds
 
     async def warmup(self):
         stream = await self.open(lambda _: asyncio.sleep(0))
@@ -96,10 +97,10 @@ class VoxtralStream:
             2,
         )
 
-    async def finish(self, timeout=8):
+    async def finish(self, timeout=None):
         try:
             await self.ws.send(json.dumps({"type": "input_audio_buffer.commit", "final": True}))
-            await asyncio.wait_for(self.done.wait(), timeout)
+            await asyncio.wait_for(self.done.wait(), timeout or self.backend.finalize_timeout)
             if self.error:
                 raise self.error
         finally:
@@ -182,6 +183,7 @@ class QwenBackend(VoxtralBackend):
         self.model_id = config.asr_model if config.asr_model.startswith("Qwen/") else "Qwen/Qwen3-ASR-0.6B"
         self.url = config.qwen_url
         self.headers = {"Authorization": "Bearer " + config.service_secret}
+        self.finalize_timeout = config.asr_finalize_timeout_seconds
 
 
 class MockBackend:

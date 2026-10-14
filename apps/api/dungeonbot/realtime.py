@@ -551,7 +551,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(queue.join(), 3)
                 await gpu_ws.send(json.dumps({"type": "close"}))
-                await asyncio.wait_for(gpu_ws.recv(), 5)
+                await asyncio.wait_for(gpu_ws.recv(), config.worker_flush_timeout_seconds)
         await disconnect_gpu()
         ws.app.state.audio_devices.discard(device_id)
         async with ws.app.state.db.sessions() as db:
@@ -567,3 +567,5 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     f"disconnected:{secret()}",
                 )
                 await db.commit()
+        with contextlib.suppress(Exception):
+            await ws.close()

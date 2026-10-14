@@ -38,6 +38,9 @@ class WorkerSettings(BaseSettings):
     fusion_min_correlation: float = Field(0.60, ge=0, le=1)
     fusion_min_time_overlap: float = Field(0.50, ge=0, le=1)
     fusion_window_ms: float = 2000
+    fusion_finalize_retention_seconds: float = Field(15, ge=2, le=30)
+    asr_finalize_timeout_seconds: float = Field(20, ge=2, le=60)
+    stream_flush_timeout_seconds: float = Field(35, ge=10, le=90)
     vad_threshold: float = Field(0.5, gt=0, lt=1)
     speech_padding_ms: int = Field(160, ge=0, le=1000)
     silence_ms: int = Field(600, ge=200, le=2000)

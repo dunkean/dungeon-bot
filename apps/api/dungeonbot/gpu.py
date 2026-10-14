@@ -13,7 +13,7 @@ class GPUClient:
             base_url=config.gpu_url,
             headers={"Authorization": "Bearer " + config.service_secret},
             verify=self.ssl_context,
-            timeout=30,
+            timeout=config.worker_flush_timeout_seconds + 5,
             trust_env=False,
         )
 
