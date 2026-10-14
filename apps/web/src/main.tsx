@@ -19,7 +19,11 @@ import {
 } from "./api";
 import { Microphone, type CaptureState } from "./audio";
 import { useTimeline } from "./useTimeline";
+import { matchesFilters } from "./timeline";
 import { PersonalData, OwnershipActions } from "./Privacy";
+import { pcmWav } from "./pcm";
+import { AudioPlayback } from "./AudioPlayback";
+import { SessionData } from "./SessionData";
 import "./style.css";
 
 const queryClient = new QueryClient({
@@ -70,6 +74,7 @@ function App() {
   const path = useRoute();
   const client = useQueryClient();
   const [error, setError] = useState("");
+  const [privacyScope, setPrivacyScope] = useState(0);
   useEffect(() => {
     const reset = () => {
       client.cancelQueries();
@@ -79,12 +84,22 @@ function App() {
       client.resetQueries({ queryKey: ["me"] });
     };
     window.addEventListener("dungeonbot-auth-changed", reset);
+    const privacyReset = () => {
+      client.cancelQueries();
+      client.removeQueries({
+        predicate: (query) => query.queryKey[0] !== "me",
+      });
+      setPrivacyScope((epoch) => epoch + 1);
+    };
+    window.addEventListener("dungeonbot-privacy-changed", privacyReset);
     const otherTab = (event: StorageEvent) => {
       if (event.key === "dungeonbot.auth-epoch") reset();
+      if (event.key === "dungeonbot.privacy-epoch") privacyReset();
     };
     window.addEventListener("storage", otherTab);
     return () => {
       window.removeEventListener("dungeonbot-auth-changed", reset);
+      window.removeEventListener("dungeonbot-privacy-changed", privacyReset);
       window.removeEventListener("storage", otherTab);
     };
   }, [client]);
@@ -147,12 +162,16 @@ function App() {
         ) : !me.data ? (
           <Auth action={action} />
         ) : path === "/profile" ? (
-          <Profile me={me.data} action={action} />
+          <Profile
+            key={`${me.data.person.id}:${privacyScope}`}
+            me={me.data}
+            action={action}
+          />
         ) : path === "/admin" ? (
           <Admin />
         ) : sessionId ? (
           <SessionPage
-            key={`${sessionId}:${me.data.person.id}`}
+            key={`${sessionId}:${me.data.person.id}:${privacyScope}`}
             id={sessionId}
             me={me.data}
             action={action}
@@ -682,29 +701,6 @@ function Profile({ me, action }: { me: Me; action: Action }) {
     </>
   );
 }
-function wav(pcm: ArrayBuffer) {
-  const raw = new ArrayBuffer(44 + pcm.byteLength);
-  const v = new DataView(raw);
-  const u = new Uint8Array(raw);
-  const text = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) v.setUint8(offset + i, s.charCodeAt(i));
-  };
-  text(0, "RIFF");
-  v.setUint32(4, 36 + pcm.byteLength, true);
-  text(8, "WAVE");
-  text(12, "fmt ");
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, 16000, true);
-  v.setUint32(28, 32000, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  text(36, "data");
-  v.setUint32(40, pcm.byteLength, true);
-  u.set(new Uint8Array(pcm), 44);
-  return new Blob([raw], { type: "audio/wav" });
-}
 function Enrollment({ action }: { action: Action }) {
   const profiles = useQuery({
     queryKey: ["voice"],
@@ -714,7 +710,7 @@ function Enrollment({ action }: { action: Action }) {
           id: string;
           model_id: string;
           quality: Record<string, unknown>;
-          samples: { id: string }[];
+          samples: { id: string; retention_until: string }[];
         }[]
       >("/voice-profiles/me"),
   });
@@ -795,7 +791,7 @@ function Enrollment({ action }: { action: Action }) {
         pcm.set(new Uint8Array(chunk), offset);
         offset += chunk.byteLength;
       }
-      setPlayback(URL.createObjectURL(wav(pcm.buffer)));
+      setPlayback(URL.createObjectURL(pcmWav(pcm.buffer)));
       action(async () => {
         const result = await api<{ takes: number }>(
           `/voice-profiles/enroll/${attempt}/takes`,
@@ -831,6 +827,14 @@ function Enrollment({ action }: { action: Action }) {
         <div key={p.id}>
           <span className="badge">Profil enregistré</span>
           <p className="muted">{p.model_id}</p>
+          {p.samples.map((sample, index) => (
+            <AudioPlayback
+              key={sample.id}
+              path={`/voice-samples/${sample.id}`}
+              label={`Charger mon extrait de référence ${index + 1}`}
+              expiresAt={sample.retention_until}
+            />
+          ))}
           <button
             className="danger"
             onClick={() =>
@@ -929,11 +933,17 @@ function SessionPage({
     queryFn: () => api<Health>("/health/gpu"),
     refetchInterval: 5000,
   });
-  const transcript = useTimeline(id);
-  const { connection, gap } = transcript;
   const [filter, setFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [speaker, setSpeaker] = useState("ALL");
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const filters = { query, category: filter, person: speaker };
+  const transcript = useTimeline(id, filters);
+  const { connection, gap } = transcript;
   const [inviteURL, setInviteURL] = useState("");
   const [capture, setCapture] = useState<CaptureState>({
     status: "Microphone arrêté",
@@ -1017,12 +1027,8 @@ function SessionPage({
   }, [s?.status, deviceId, id, session.isError]);
   if (session.error) return <p role="alert">{session.error.message}</p>;
   if (!s) return <p>Chargement de la table…</p>;
-  const rows = (transcript.data || []).filter(
-    (u) =>
-      !u.superseded_by &&
-      (filter === "ALL" || u.category === filter) &&
-      (speaker === "ALL" || u.person_id === speaker) &&
-      u.text.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+  const rows = (transcript.data || []).filter((u) =>
+    matchesFilters(u, filters),
   );
   async function prepare() {
     await mic.current!.prepare();
@@ -1379,6 +1385,7 @@ function SessionPage({
               onChange={(e) => setSpeaker(e.target.value)}
             >
               <option value="ALL">Tout le monde</option>
+              <option value="UNKNOWN">Inconnu</option>
               {s.participants.map((p) => (
                 <option key={p.person.id} value={p.person.id}>
                   {p.person.display_name}
@@ -1390,14 +1397,15 @@ function SessionPage({
             Rechercher
             <input
               value={search}
+              maxLength={200}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Un lieu, une réplique…"
             />
           </label>
         </div>
         <p className="muted">
-          {transcript.data?.length || 0} réplique(s) chargée(s). Les filtres
-          portent sur cette sélection.
+          {transcript.data?.length || 0} réplique(s) chargée(s). Recherche et
+          filtres sur toute la chronique.
         </p>
         {transcript.hasOlder && (
           <button
@@ -1412,30 +1420,26 @@ function SessionPage({
         )}
         {!rows.length && (
           <p className="empty">
-            Les premières répliques apparaîtront ici. Aucune transcription
-            inventée lorsque le GPU est indisponible.
+            {query.trim() || filter !== "ALL" || speaker !== "ALL"
+              ? "Aucune réplique ne correspond à cette recherche."
+              : "Les premières répliques apparaîtront ici. Aucune transcription inventée lorsque le GPU est indisponible."}
           </p>
         )}
         <TranscriptRows
-          key={`${id}:${transcript.privacyEpoch}`}
+          key={`${id}:${transcript.privacyEpoch}:${filter}:${speaker}:${query}`}
           rows={rows}
           session={s}
           action={action}
         />
       </section>
-      {s.can_manage && s.status === "ENDED" && (
-        <section className="panel">
-          <h2>Confidentialité de la partie</h2>
-          <button
-            className="danger"
-            onClick={() =>
-              action(() => api(`/sessions/${id}/retained-audio`, "DELETE"))
-            }
-          >
-            Purger l’audio conservé
-          </button>
-        </section>
-      )}
+      <SessionData
+        key={`${id}:${s.version}:${transcript.privacyEpoch}`}
+        session={s}
+        action={action}
+        onDeleted={() =>
+          navigate(me.user_id ? `/campaigns/${s.campaign_id}` : "/profile")
+        }
+      />
     </>
   );
 }

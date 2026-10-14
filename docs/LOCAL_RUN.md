@@ -110,3 +110,15 @@ Les scénarios E2E créent des comptes et respectent le rate-limit d’inscripti
 ## Sauvegardes et opérations locales
 
 Les scripts `scripts/database_backup.py` et `scripts/manage.py` fonctionnent sans Docker. Voir [BACKUP_RESTORE.md](BACKUP_RESTORE.md) pour générer la clé séparée, sauvegarder, restaurer dans une cible neuve avec le registre d’effacement courant et réattribuer les droits. `grant-admin` ouvre les diagnostics uniquement ; il ne donne aucun accès implicite aux chroniques. Une base PostgreSQL doit disposer de clients PG compatibles pour ces opérations.
+
+## Chronique et confidentialité de la partie
+
+La recherche et les filtres interrogent toute la chronique, y compris les répliques antérieures au premier écran chargé. La recherche compare le texte affiché et le brut ASR ; `%` et `_` sont des caractères littéraux. Les pages gardent les mêmes critères. Le direct applique ces critères aussi aux nouvelles révisions et classifications. Les snapshots sont limités à 1 000 lignes et 60 appels par personne/minute.
+
+Les liens JSON/Markdown/TXT lancent des exports progressifs depuis une vue cohérente de la base. Les sources et les révisions sont incluses dans JSON, avec auteur/modèle/date. Les modifications live continuent pendant la lecture ; un retrait de droits ou un effacement interrompt l’envoi entre lots. Recommencer un téléchargement interrompu avec les droits courants. Deux exports peuvent s’exécuter simultanément ; un troisième reçoit 429. Le hash et le curseur de snapshot sont enregistrés lorsque l’export est complet. Aucun fichier temporaire de transcript n’est créé. Le test HTTP de plus de 8 Mo mesure un pic d’allocations Python de moins de 8 Mo avec tracemalloc.
+
+« Conservation et confidentialité » permet au MJ de régler titre, audio, durée de chronique et opt-in distant avant le démarrage. Chaque personne garde ses consentements séparés. Les paramètres sont figés pendant et après la capture. Les extraits audio autorisés sont paginés par 50 ; un seul lecteur de partie est chargé à la fois. Ses données sont conservées en mémoire et vidées à la fermeture, à l’expiration déclarée ou à un événement de purge. Les extraits de référence personnels sont aussi relisibles depuis « Ma voix ».
+
+Purger l’audio efface les extraits et désactive sa conservation. La capture ASR peut continuer sans stockage audio ; une modification de confidentialité arrête le microphone local et exige de le préparer à nouveau. Un effacement/retrait est propagé aux autres onglets sans transmettre d’identité ou de secret. Pour supprimer une partie entière, arrêter sa capture puis saisir `SUPPRIMER`. Le serveur vérifie le rôle et refuse une suppression en cours de capture.
+
+Les journaux HTTP sont des lignes JSON contenant `request_id`, méthode, route modèle, statut et délai jusqu’aux en-têtes. Le header `X-Request-ID` sert à corréler une erreur, y compris une réponse 500 générique. Queries, corps, identités et secrets sont omis. Ce délai décrit la préparation des en-têtes ; les latences audio se mesurent avec le harness BENCHMARK.md.

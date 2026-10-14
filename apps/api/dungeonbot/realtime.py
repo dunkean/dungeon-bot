@@ -11,7 +11,8 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from . import models as m
-from .domain import append_event, event_json, session_access
+from .domain import append_event, event_json, lock_session, session_access
+from .gpu import worker_compatible
 from .routes import check_device_consents, cipher
 from .security import Principal, aware, digest, now, secret
 
@@ -231,7 +232,11 @@ async def audio_socket(ws: WebSocket, session_id: str):
             return
         assert retained_start_sample is not None and retained_start_ms is not None
         async with ws.app.state.db.sessions() as db:
-            session = await db.get(m.Session, session_id)
+            try:
+                session = await lock_session(db, session_id)
+            except HTTPException:
+                retained.clear()
+                return
             device = await db.get(m.CaptureDevice, device_id)
             if not session or not device or not session.settings_json.get("retain_audio"):
                 retained.clear()
@@ -484,8 +489,8 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     ack = json.loads(await asyncio.wait_for(gpu_ws.recv(), 5))
                     if ack.get("type") != "hello_ack":
                         raise ValueError("worker rejected stream")
-                    if ack.get("mode") in {"demo", "mock"} and config.app_mode == "production":
-                        raise ValueError("mock forbidden in production")
+                    if not worker_compatible(config, ack.get("mode")):
+                        raise ValueError("production worker required")
                     connected = True
                     sender_task = asyncio.create_task(sender())
                     async with ws.app.state.db.sessions() as db:

@@ -9,10 +9,12 @@ from sqlalchemy import text
 
 from .config import Settings, settings
 from .db import Database
-from .gpu import GPUClient
+from .exports import export_slots
+from .gpu import GPUClient, worker_compatible
 from .personal import router as personal_router
 from .privacy import command_loop
 from .realtime import router as websocket_router
+from .request_audit import audit_request, configure_request_audit
 from .retention import retention_loop
 from .routes import internal, router
 from .security import RateLimiter
@@ -20,6 +22,7 @@ from .security import RateLimiter
 
 def create_app(config: Settings | None = None, gpu=None):
     configure_private_logging()
+    configure_request_audit()
     config = config or settings()
 
     @asynccontextmanager
@@ -50,6 +53,7 @@ def create_app(config: Settings | None = None, gpu=None):
     app.state.gpu = gpu or GPUClient(config)
     app.state.limiter = RateLimiter()
     app.state.audio_devices = set()
+    app.state.export_slots = export_slots()
     app.state.session_states = {}
     app.state.privacy_failure = None
 
@@ -77,6 +81,14 @@ def create_app(config: Settings | None = None, gpu=None):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    app.middleware("http")(audit_request)
+
+    @app.exception_handler(Exception)
+    async def internal_error(request: Request, error: Exception):
+        request_id = getattr(request.state, "request_id", "unavailable")
+        return JSONResponse({"detail": "Erreur interne ; transmettez la référence à l’opérateur", "request_id": request_id},
+                            status_code=500, headers={"X-Request-ID": request_id, "Cache-Control": "no-store"})
+
     app.include_router(router)
     app.include_router(personal_router)
     app.include_router(internal)
@@ -97,9 +109,7 @@ def create_app(config: Settings | None = None, gpu=None):
         except Exception:
             db_ready = False
         health = await app.state.gpu.health()
-        gpu_ready = health.get("ready", False) and not (
-            config.app_mode == "production" and health.get("mode") in {"demo", "mock"}
-        )
+        gpu_ready = health.get("ready", False) and worker_compatible(config, health.get("mode"))
         okay = db_ready and gpu_ready
         return JSONResponse(
             {"ready": okay, "database": db_ready, "gpu": gpu_ready, "mode": config.app_mode},

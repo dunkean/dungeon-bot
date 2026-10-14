@@ -5,6 +5,16 @@ import httpx
 from .config import Settings
 
 
+def worker_compatible(config: Settings, mode: str | None) -> bool:
+    return config.app_mode != "production" or mode == "production"
+
+
+def effective_health(config: Settings, health: dict) -> dict:
+    if not worker_compatible(config, health.get("mode")):
+        return {**health, "ready": False, "detail": "Un worker de production est requis"}
+    return health
+
+
 class GPUClient:
     def __init__(self, config: Settings):
         self.config = config
@@ -21,7 +31,10 @@ class GPUClient:
         try:
             response = await self.http.get("/internal/health")
             response.raise_for_status()
-            return response.json()
+            health = response.json()
+            if not isinstance(health, dict):
+                raise ValueError("Invalid worker health")
+            return effective_health(self.config, health)
         except (httpx.HTTPError, ValueError):
             return {"ready": False, "detail": "Service GPU inaccessible", "mode": "unavailable"}
 

@@ -43,6 +43,23 @@ export async function api<T>(
   const result =
     response.status === 204 ? (undefined as T) : await response.json();
   if (
+    (method === "POST" &&
+      path === "/consents" &&
+      typeof data === "object" &&
+      data !== null &&
+      "granted" in data &&
+      data.granted === false) ||
+    (method === "DELETE" &&
+      (path.startsWith("/voice-profiles/") ||
+        path.endsWith("/retained-audio") ||
+        /^\/(sessions|campaigns)\/[^/]+$/.test(path)))
+  ) {
+    window.dispatchEvent(new Event("dungeonbot-privacy-changed"));
+    try {
+      localStorage.setItem("dungeonbot.privacy-epoch", crypto.randomUUID());
+    } catch {}
+  }
+  if (
     (method === "DELETE" && path === "/me") ||
     (method === "POST" &&
       [
@@ -99,7 +116,12 @@ export type Session = {
   status: string;
   last_seq: number;
   version: number;
-  settings: { retain_audio: boolean; remote_llm_opt_in: boolean };
+  settings: {
+    retain_audio: boolean;
+    remote_llm_opt_in: boolean;
+    audio_retention_days: number;
+    transcript_retention_days: number | null;
+  };
   participants: Participant[];
   devices: Device[];
   characters: { id: string; name: string }[];

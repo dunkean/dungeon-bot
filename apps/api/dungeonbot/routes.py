@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from argon2.exceptions import VerificationError
 from cryptography.fernet import Fernet
-from dungeonbot_contracts import LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent
+from dungeonbot_contracts import Category, LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent
 from dungeonbot_contracts.telemetry import process_metrics
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, delete, func, or_, select
@@ -29,6 +29,8 @@ from .domain import (
     utterance_json,
     validate_attribution,
 )
+from .exports import ExportResponse, export_access, export_chunks
+from .gpu import effective_health, worker_compatible
 from .privacy import erase_session, lock_person, remember_erasure, was_erased
 from .security import (
     DUMMY_HASH,
@@ -866,8 +868,8 @@ async def transition(
         health = await request.app.state.gpu.health()
         if not health.get("ready"):
             raise HTTPException(503, "Service GPU indisponible : aucune capture démarrée")
-        if health.get("mode") in {"demo", "mock"} and request.app.state.config.app_mode == "production":
-            raise HTTPException(503, "Un worker simulé est interdit en production")
+        if not worker_compatible(request.app.state.config, health.get("mode")):
+            raise HTTPException(503, "Un worker de production est requis")
     session.status = after
     session.version += 1
     if action == "start":
@@ -934,6 +936,11 @@ async def policy():
 @router.post("/consents")
 async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
     await lock_person(db, actor.person.id)
+    sessions = (await db.scalars(select(m.SessionParticipant.session_id).where(
+        m.SessionParticipant.person_id == actor.person.id,
+    ))).all()
+    for session_id in sorted(set(sessions)):
+        await lock_session(db, session_id)
     active = await consent_active(db, actor.person.id, data.scope)
     if data.granted:
         if not active:
@@ -1066,8 +1073,8 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
         raise HTTPException(503, "Validation GPU indisponible") from None
     except httpx.HTTPError:
         raise HTTPException(503, "Validation GPU indisponible") from None
-    if result.get("mode") == "demo" and request.app.state.config.app_mode == "production":
-        raise HTTPException(503, "Empreinte simulée interdite en production")
+    if not worker_compatible(request.app.state.config, result.get("mode")):
+        raise HTTPException(503, "Enrôlement par un worker de production requis")
     if not result.get("accepted") or result.get("speech_seconds", 0) < 20 or not result.get("embeddings"):
         raise HTTPException(422, "Parole claire insuffisante ; recommencez")
     await lock_person(db, actor.person.id)
@@ -1130,7 +1137,7 @@ async def voice_profiles(db: DB, actor: Actor):
                     {
                         "id": sample.id,
                         "duration_ms": sample.duration_ms,
-                        "retention_until": sample.retention_until.isoformat(),
+                        "retention_until": aware(sample.retention_until).isoformat(),
                     }
                     for sample in samples
                 ],
@@ -1197,16 +1204,32 @@ async def events(
 @router.get("/sessions/{session_id}/snapshot", response_model=TimelineSnapshot)
 async def timeline_snapshot(
     session_id: UUID,
+    request: Request,
     db: DB,
     actor: Actor,
     limit: int = Query(500, ge=1, le=1000),
     before_ms: float | None = Query(None, ge=0),
     before_id: UUID | None = None,
+    q: str = Query("", max_length=200),
+    category: Category | None = None,
+    person_id: UUID | None = None,
+    unknown_person: bool = False,
 ):
     await session_access(db, str(session_id), actor)
+    request.app.state.limiter.check(f"history:{actor.person.id}", 60, 60)
     session = await lock_session(db, str(session_id))
     # Holding the ledger lock makes the snapshot and its replay cursor atomic.
     filters = [m.Utterance.session_id == session.id, m.Utterance.superseded_by.is_(None)]
+    if q.strip():
+        filters.append(or_(m.Utterance.text.icontains(q.strip(), autoescape=True), m.Utterance.raw_text.icontains(q.strip(), autoescape=True)))
+    if category is not None:
+        filters.append(m.Utterance.category == category.value)
+    if unknown_person:
+        if person_id is not None:
+            raise HTTPException(422, "Choisissez une personne ou les répliques sans attribution")
+        filters.append(m.Utterance.person_id.is_(None))
+    elif person_id is not None:
+        filters.append(m.Utterance.person_id == str(person_id))
     count = await db.scalar(select(func.count()).select_from(m.Utterance).where(*filters))
     if (before_ms is None) != (before_id is None):
         raise HTTPException(422, "Curseur historique incomplet")
@@ -1343,101 +1366,22 @@ async def correct(session_id: UUID, utterance_id: UUID, data: s.Correction, db: 
 
 
 @router.get("/sessions/{session_id}/export")
-async def export(session_id: UUID, db: DB, actor: Actor, format: Literal["json", "md", "txt"] = "json"):
-    session, _, manager = await session_access(db, str(session_id), actor)
-    campaign = await db.get(m.Campaign, session.campaign_id)
-    assert campaign is not None
-    member = (
-        await db.scalar(
-            select(m.CampaignMembership).where(
-                m.CampaignMembership.campaign_id == campaign.id, m.CampaignMembership.user_id == actor.user_id
-            )
-        )
-        if actor.user_id
-        else None
-    )
-    if not manager and (
-        not member
-        or not (
-            campaign.settings_json.get("players_can_export", True)
-            or member.permissions_json.get("can_export")
-        )
-    ):
-        raise HTTPException(403, "Export interdit")
-    rows = (
-        await db.scalars(
-            select(m.Utterance)
-            .where(m.Utterance.session_id == session.id)
-            .order_by(m.Utterance.start_ms, m.Utterance.id)
-        )
-    ).all()
-    projections = [await utterance_json(db, row) for row in rows]
-    ledger = (
-        await db.scalars(
-            select(m.SessionEvent).where(m.SessionEvent.session_id == session.id).order_by(m.SessionEvent.seq)
-        )
-    ).all()
-    all_revisions = (
-        await db.scalars(
-            select(m.UtteranceRevision).join(m.Utterance).where(m.Utterance.session_id == session.id)
-        )
-    ).all()
-    if format == "json":
-        content = json.dumps(
-            {
-                "schema_version": 1,
-                "session": session_json(session),
-                "utterances": projections,
-                "events": [event_json(e) for e in ledger],
-                "revisions": [
-                    {
-                        "utterance_id": r.utterance_id,
-                        "revision": r.revision_index,
-                        "text": r.text,
-                        "source_type": r.source_type,
-                        "metadata": r.metadata_json,
-                    }
-                    for r in all_revisions
-                ],
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    else:
-        lines = [f"# {session.title}" if format == "md" else session.title, ""]
-        for row in rows:
-            if row.superseded_by:
-                continue
-            person = await db.get(m.Person, row.person_id) if row.person_id else None
-            character = await db.get(m.Character, row.character_id) if row.character_id else None
-            label = person.display_name if person else "Inconnu"
-            if character:
-                label += f" ({character.name})"
-            lines.append(f"[{row.start_ms / 1000:.1f}s] {label} · {row.category} : {row.text}")
-        content = "\n".join(lines)
-    db.add(
-        m.Export(
-            session_id=session.id,
-            format=format,
-            created_by=actor.user_id,
-            snapshot_seq=session.event_seq,
-            content_hash=digest(content),
-        )
-    )
-    await db.commit()
-    return Response(
-        content,
-        media_type="application/json" if format == "json" else "text/plain",
-        headers={
-            "Content-Disposition": f'attachment; filename="dungeonbot-{session.id}.{format}"',
-            "Cache-Control": "no-store",
-        },
-    )
+async def export(session_id: UUID, request: Request, db: DB, actor: Actor, format: Literal["json", "md", "txt"] = "json"):
+    await export_access(db, str(session_id), actor)
+    request.app.state.limiter.check(f"exports:{actor.person.id}", 6, 60)
+    slots = request.app.state.export_slots
+    if slots.locked():
+        raise HTTPException(429, "Deux exports sont déjà en cours ; réessayez", headers={"Retry-After": "3"})
+    await slots.acquire()
+    return ExportResponse(export_chunks(request.app, str(session_id), actor, format, session_json), slots, session_id, format)
 
 
 @router.delete("/sessions/{session_id}/retained-audio", status_code=204)
 async def purge_audio(session_id: UUID, db: DB, actor: Actor):
     await session_access(db, str(session_id), actor, True)
+    session = await lock_session(db, str(session_id))
+    session.settings_json = {**session.settings_json, "retain_audio": False}
+    session.version += 1
     ids = list((await db.scalars(select(m.RetainedAudio.id).where(m.RetainedAudio.session_id == str(session_id)))).all())
     await remember_erasure(db, "audio", ids)
     await db.execute(delete(m.RetainedAudio).where(m.RetainedAudio.session_id == str(session_id)))
@@ -1446,13 +1390,22 @@ async def purge_audio(session_id: UUID, db: DB, actor: Actor):
 
 
 @router.get("/sessions/{session_id}/retained-audio")
-async def audio_chunks(session_id: UUID, db: DB, actor: Actor):
+async def audio_chunks(session_id: UUID, db: DB, actor: Actor,
+                       limit: int = Query(100, ge=1, le=200),
+                       after_ms: float | None = Query(None, ge=0), after_id: UUID | None = None):
     await session_access(db, str(session_id), actor)
+    if (after_ms is None) != (after_id is None):
+        raise HTTPException(422, "Curseur audio incomplet")
+    filters = [m.RetainedAudio.session_id == str(session_id), m.RetainedAudio.retention_until > now()]
+    if after_ms is not None:
+        filters.append(or_(m.RetainedAudio.start_ms > after_ms,
+                           and_(m.RetainedAudio.start_ms == after_ms, m.RetainedAudio.id > str(after_id))))
     rows = (
         await db.scalars(
             select(m.RetainedAudio)
-            .where(m.RetainedAudio.session_id == str(session_id), m.RetainedAudio.retention_until > now())
-            .order_by(m.RetainedAudio.start_ms)
+            .where(*filters)
+            .order_by(m.RetainedAudio.start_ms, m.RetainedAudio.id)
+            .limit(limit)
         )
     ).all()
     return [
@@ -1461,7 +1414,7 @@ async def audio_chunks(session_id: UUID, db: DB, actor: Actor):
             "device_id": row.device_id,
             "start_ms": row.start_ms,
             "end_ms": row.end_ms,
-            "expires_at": row.retention_until.isoformat(),
+            "expires_at": aware(row.retention_until).isoformat(),
         }
         for row in rows
     ]
@@ -1509,7 +1462,7 @@ async def worker_events(data: WorkerEvent, db: DB):
 
 @router.get("/health/gpu")
 async def gpu_health(request: Request, actor: Actor):
-    health = await request.app.state.gpu.health()
+    health = effective_health(request.app.state.config, await request.app.state.gpu.health())
     health["vm_metrics"] = {**process_metrics(), "active_audio_devices": len(request.app.state.audio_devices)}
     return health
 

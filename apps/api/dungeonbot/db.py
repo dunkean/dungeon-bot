@@ -11,6 +11,9 @@ class Database:
 
             @event.listens_for(self.engine.sync_engine, "connect")
             def sqlite_fk(connection, _):
+                # SQLite's built-in lower() only handles ASCII. Match French
+                # transcript casing consistently with PostgreSQL UTF-8.
+                connection.create_function("lower", 1, lambda value: value.lower() if value is not None else None, deterministic=True)
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA busy_timeout=10000")

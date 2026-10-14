@@ -255,6 +255,7 @@ class SessionEvent(Entity, Base):
     __table_args__ = (
         UniqueConstraint("session_id", "seq"),
         UniqueConstraint("session_id", "idempotency_key"),
+        Index("ix_session_events_kind_seq", "session_id", "type", "seq"),
     )
     session_id: Mapped[str] = fk("sessions")
     seq: Mapped[int] = mapped_column(BigInteger)

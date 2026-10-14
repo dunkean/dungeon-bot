@@ -5,16 +5,24 @@ import type {
   TimelineCursor,
   TimelineSnapshot,
 } from "../../../packages/contracts/generated";
-import { applyEvent } from "./timeline";
+import {
+  applyEvent,
+  matchesFilters,
+  snapshotParameters,
+  type TimelineFilters,
+} from "./timeline";
 
 /** Atomic snapshot then sequenced replay; never rebuild a long session from event zero. */
-export function useTimeline(id: string) {
+export function useTimeline(id: string, filters: TimelineFilters) {
   const client = useQueryClient();
+  const parameters = snapshotParameters(filters);
+  const queryKey = ["timeline", id, parameters];
   const scope = useRef(0);
   const query = useQuery<Utterance[]>({
-    queryKey: ["timeline", id],
+    queryKey,
     queryFn: async () =>
-      (await api<TimelineSnapshot>(`/sessions/${id}/snapshot`)).utterances,
+      (await api<TimelineSnapshot>(`/sessions/${id}/snapshot?${parameters}`))
+        .utterances,
     enabled: false,
   });
   const [connection, setConnection] = useState("Connexion…");
@@ -26,6 +34,8 @@ export function useTimeline(id: string) {
   const [privacySeq, setPrivacySeq] = useState(0);
   useEffect(() => {
     scope.current++;
+    setCursor(null);
+    setLoadingOlder(false);
     let cancelled = false;
     let socket: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
@@ -35,10 +45,10 @@ export function useTimeline(id: string) {
       try {
         if (needSnapshot) {
           const snapshot = await api<TimelineSnapshot>(
-            `/sessions/${id}/snapshot`,
+            `/sessions/${id}/snapshot?${parameters}`,
           );
           if (cancelled) return;
-          client.setQueryData(["timeline", id], snapshot.utterances);
+          client.setQueryData(queryKey, snapshot.utterances);
           setCursor(snapshot.older_cursor);
           setTotal(snapshot.total_visible);
           lastSeq = snapshot.session_seq;
@@ -81,22 +91,35 @@ export function useTimeline(id: string) {
               return;
             }
             lastSeq = event.session_seq;
+            if (
+              event.event_type === "audio.deleted" ||
+              (event.event_type === "consent.withdrawn" &&
+                ["capture", "session_audio"].includes(
+                  String(event.payload.scope),
+                ))
+            ) {
+              client.removeQueries({ queryKey: ["retained-audio", id] });
+              setPrivacySeq(event.session_seq);
+              setPrivacyEpoch((epoch) => epoch + 1);
+            }
             if (event.event_type === "privacy.erased") {
               needSnapshot = true;
               scope.current++;
               setCursor(null);
               setLoadingOlder(false);
               setPrivacySeq(event.session_seq);
-              client.setQueryData(["timeline", id], []);
+              client.setQueryData(queryKey, []);
               client.removeQueries({ queryKey: ["revisions", id] });
               client.invalidateQueries({ queryKey: ["session", id] });
               setPrivacyEpoch((epoch) => epoch + 1);
               ws.close();
               return;
             }
-            client.setQueryData<Utterance[]>(["timeline", id], (rows) => {
+            client.setQueryData<Utterance[]>(queryKey, (rows) => {
               const before = rows || [];
-              return applyEvent(before, event);
+              return applyEvent(before, event).filter((row) =>
+                matchesFilters(row, filters),
+              );
             });
             if (event.event_type === "audio.gap")
               setGap(
@@ -140,18 +163,23 @@ export function useTimeline(id: string) {
       scope.current++;
       socket?.close();
       if (retry) clearTimeout(retry);
+      client.removeQueries({
+        queryKey,
+        exact: true,
+        predicate: (entry) => entry.getObserversCount() === 0,
+      });
     };
-  }, [id, client]);
+  }, [id, client, parameters]);
   async function loadOlder() {
     if (!cursor || loadingOlder) return;
     setLoadingOlder(true);
     const epoch = scope.current;
     try {
       const page = await api<TimelineSnapshot>(
-        `/sessions/${id}/snapshot?before_ms=${cursor.start_ms}&before_id=${cursor.utterance_id}`,
+        `/sessions/${id}/snapshot?${parameters}&before_ms=${cursor.start_ms}&before_id=${cursor.utterance_id}`,
       );
       if (epoch !== scope.current) return;
-      client.setQueryData<Utterance[]>(["timeline", id], (rows) => {
+      client.setQueryData<Utterance[]>(queryKey, (rows) => {
         const merged = new Map(
           (rows || []).map((row) => [row.utterance_id, row]),
         );
