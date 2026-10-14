@@ -4,10 +4,10 @@ version = "0.1.0"
 description = "Live tabletop session ingestion and revisioned transcripts"
 requires-python = ">=3.12,<3.13"
 dependencies = [
- "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "sqlalchemy[asyncio]==2.0.40",
+ "fastapi==0.143.0", "starlette==1.8.0", "uvicorn[standard]==0.34.2", "sqlalchemy[asyncio]==2.0.40",
  "asyncpg==0.30.0", "alembic==1.15.2", "pydantic-settings==2.9.1",
- "argon2-cffi==23.1.0", "cryptography==44.0.3", "httpx==0.28.1",
- "websockets==15.0.1", "python-multipart==0.0.20", "email-validator==2.2.0",
+ "argon2-cffi==23.1.0", "cryptography==50.0.2", "httpx==0.28.1",
+ "websockets==15.0.1", "python-multipart==0.0.32", "email-validator==2.2.0",
 ]
 [dependency-groups]
 dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0", "aiosqlite==0.21.0", "ruff==0.11.8", "mypy==1.15.0", "numpy==2.2.5"]

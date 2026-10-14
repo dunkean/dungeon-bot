@@ -28,7 +28,8 @@ jobs:
           printf '#!/bin/sh\nexec docker compose "$@"\n' > /tmp/compose-client
           chmod 700 /tmp/compose-client
           uv run python scripts/check_deploy.py --compose /tmp/compose-client --demo
-          uv run python scripts/check_deploy.py --compose /tmp/compose-client
+          uv run python scripts/setup_deploy.py --output /tmp/production-config --domain dungeonbot.example.org --vm-ip 192.168.1.20 --gpu-ip 192.168.1.30
+          uv run python scripts/check_deploy.py --compose /tmp/compose-client --root /tmp/production-config
       - name: Build and launch independent no-GPU stacks
         run: |
           docker compose -f deploy/gpu/compose.yaml -f deploy/gpu/compose.demo.yaml --env-file deploy/gpu/.env up -d --build

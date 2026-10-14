@@ -3,8 +3,8 @@ name = "dungeonbot-worker"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
- "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "httpx==0.28.1", "websockets==15.0.1",
- "pydantic-settings==2.9.1", "numpy==2.2.5", "cryptography==44.0.3",
+ "fastapi==0.143.0", "starlette==1.8.0", "uvicorn[standard]==0.34.2", "httpx==0.28.1", "websockets==15.0.1",
+ "pydantic-settings==2.9.1", "numpy==2.2.5", "cryptography==50.0.2",
 ]
 [project.optional-dependencies]
 ml = ["torch>=2.8,<3", "torchaudio>=2.8,<3", "transformers>=5.2,<6", "accelerate>=1.5,<2",
