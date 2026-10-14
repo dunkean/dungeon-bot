@@ -381,6 +381,8 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     tracker = PacketTracker()
                     async with ws.app.state.db.sessions() as db:
                         device = await db.get(m.CaptureDevice, device_id)
+                        if not device:
+                            raise HTTPException(410, "Microphone effacé")
                         await check_device_consents(db, device)
                         if device.status not in {"READY", "CONNECTED", "MUTED"}:
                             raise HTTPException(409, "Microphone non préparé")
@@ -430,6 +432,8 @@ async def audio_socket(ws: WebSocket, session_id: str):
                 async with ws.app.state.db.sessions() as db:
                     session, _, _ = await revalidate(ws, db, session_id, actor.auth.id)
                     device = await db.get(m.CaptureDevice, device_id)
+                    if not device:
+                        raise HTTPException(410, "Microphone effacé")
                     await check_device_consents(db, device)
                     capture_state = session.status
                     retain_audio = session.settings_json.get("retain_audio", False)

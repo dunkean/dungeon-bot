@@ -10,6 +10,8 @@ from sqlalchemy import text
 from .config import Settings, settings
 from .db import Database
 from .gpu import GPUClient
+from .personal import router as personal_router
+from .privacy import command_loop
 from .realtime import router as websocket_router
 from .retention import retention_loop
 from .routes import internal, router
@@ -23,10 +25,14 @@ def create_app(config: Settings | None = None, gpu=None):
     @asynccontextmanager
     async def lifespan(app):
         task = asyncio.create_task(retention_loop(app))
+        privacy_task = asyncio.create_task(command_loop(app))
         yield
         task.cancel()
+        privacy_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        with contextlib.suppress(asyncio.CancelledError):
+            await privacy_task
         await app.state.gpu.close()
         await app.state.db.engine.dispose()
 
@@ -37,6 +43,7 @@ def create_app(config: Settings | None = None, gpu=None):
     app.state.limiter = RateLimiter()
     app.state.audio_devices = set()
     app.state.session_states = {}
+    app.state.privacy_failure = None
 
     @app.middleware("http")
     async def perimeter(request: Request, call_next):
@@ -63,6 +70,7 @@ def create_app(config: Settings | None = None, gpu=None):
         return response
 
     app.include_router(router)
+    app.include_router(personal_router)
     app.include_router(internal)
     app.include_router(websocket_router)
 

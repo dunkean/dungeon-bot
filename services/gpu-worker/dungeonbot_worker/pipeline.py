@@ -37,6 +37,7 @@ class SessionPipeline:
         self.frames = 0
         self.gaps = 0
         self.tasks = set()
+        self.task_devices = {}
 
     def next_revision(self, utterance_id):
         revision = self.revisions.get(utterance_id, 0) + 1
@@ -80,7 +81,44 @@ class SessionPipeline:
         for fusion in self.fusions.values():
             fusion.revoke(person_id)
 
+    def refresh_person(self, person_id, candidate, session_ids):
+        self.revoke(person_id)
+        if candidate:
+            for stream in self.streams.values():
+                if stream.session_id in session_ids:
+                    stream.candidates.append(candidate)
+
+    async def erase(self, person_ids=(), stream_ids=(), session_ids=()):
+        streams = set(stream_ids)
+        sessions = set(session_ids)
+        for person in person_ids:
+            self.revoke(person)
+        devices = [d for d in self.streams.values() if d.stream_id in streams or d.session_id in sessions]
+        for device in devices:
+            device.erased = True  # Block callbacks before awaiting inference/socket teardown.
+        cancelled = []
+        for task, device in list(self.task_devices.items()):
+            if device.erased or device.session_id in sessions:
+                task.cancel()
+                cancelled.append(task)
+        if cancelled:
+            await asyncio.gather(*cancelled, return_exceptions=True)
+        for device in devices:
+            await device.abort()
+        for session_id, fusion in list(self.fusions.items()):
+            affected = session_id in sessions or any(
+                any(str(source["stream_id"]) in streams for source in turn.sources)
+                for turn in fusion.recent
+            )
+            if affected:
+                for turn in fusion.recent:
+                    self.revisions.pop(turn.utterance_id, None)
+                self.fusions.pop(session_id, None)
+        return {"erased": True}
+
     async def finalize(self, device, turn, update):
+        if device.erased:
+            return
         audio = np.frombuffer(turn.audio, dtype="<i2").astype(np.float32) / 32768
         if turn.speech_samples >= self.config.minimum_embedding_seconds * 16000 and not turn.overlap:
             turn.embedding = await asyncio.to_thread(self.embedding.extract, audio)
@@ -104,6 +142,8 @@ class SessionPipeline:
             turn.overlap,
         )
         async with self.lock:
+            if device.erased:
+                return
             fusion = self.fusions.setdefault(device.session_id, Fusion(self.config))
             canonical, superseded = fusion.fuse(evidence)
             values = self.values(canonical)
@@ -147,7 +187,9 @@ class SessionPipeline:
             expected_text = canonical.text
             task = asyncio.create_task(self.interpret(device, canonical, expected_text))
             self.tasks.add(task)
+            self.task_devices[task] = device
             task.add_done_callback(self.tasks.discard)
+            task.add_done_callback(lambda done: self.task_devices.pop(done, None))
 
     def values(self, evidence):
         return {
@@ -169,7 +211,7 @@ class SessionPipeline:
             expected_text, device.dictionary, device.remote_opt_in
         )
         async with self.lock:
-            if evidence.text != expected_text:
+            if device.erased or evidence.text != expected_text:
                 return
             interpretation.needs_review = (
                 interpretation.needs_review or evidence.person_id is None or evidence.overlap
@@ -206,6 +248,7 @@ class DevicePipeline:
         self.offset = hello["anchor_sample"]
         self.lock = asyncio.Lock()
         self.closed = False
+        self.erased = False
         self.muted = False
         self.preroll = bytearray()
         self.anchor_reset = False
@@ -229,6 +272,8 @@ class DevicePipeline:
         }
 
     async def callback(self, turn, update):
+        if self.erased:
+            return
         turn.text = update.text
         if update.final:
             await self.engine.finalize(self, turn, update)
@@ -280,6 +325,8 @@ class DevicePipeline:
         config = self.engine.config
         # Traverse scored 10ms diarization frames. VAD is independent and stateful per stream.
         for index, probabilities in enumerate(chunk.probabilities):
+            if self.erased:
+                return
             audio = chunk.audio[index * 160 : (index + 1) * 160]
             if not len(audio):
                 continue
@@ -404,6 +451,24 @@ class DevicePipeline:
                 await self.process_chunk(chunk)
             await self.flush_turns()
             self.closed = True
+            self.engine.streams.pop(self.stream_id, None)
+
+    async def abort(self):
+        """Erase buffered material without finalizing another transcript."""
+        self.erased = True
+        async with self.lock:
+            self.closed = True
+            for turn in list(self.turns.values()):
+                if turn.stream:
+                    await turn.stream.close()
+                turn.audio.clear()
+                turn.embedding = None
+                turn.text = ""
+                self.engine.revisions.pop(turn.utterance_id, None)
+            self.turns.clear()
+            self.preroll.clear()
+            self.candidates.clear()
+            self.diar, self.vad = None, None
             self.engine.streams.pop(self.stream_id, None)
 
 

@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { Microphone, type CaptureState } from "./audio";
 import { useTimeline } from "./useTimeline";
+import { PersonalData, OwnershipActions } from "./Privacy";
 import "./style.css";
 
 const queryClient = new QueryClient({
@@ -78,7 +79,14 @@ function App() {
       client.resetQueries({ queryKey: ["me"] });
     };
     window.addEventListener("dungeonbot-auth-changed", reset);
-    return () => window.removeEventListener("dungeonbot-auth-changed", reset);
+    const otherTab = (event: StorageEvent) => {
+      if (event.key === "dungeonbot.auth-epoch") reset();
+    };
+    window.addEventListener("storage", otherTab);
+    return () => {
+      window.removeEventListener("dungeonbot-auth-changed", reset);
+      window.removeEventListener("storage", otherTab);
+    };
   }, [client]);
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/me") });
   async function action(fn: () => Promise<unknown>) {
@@ -324,6 +332,14 @@ function CampaignPage({ id, action }: { id: string; action: Action }) {
     <>
       <Link to="/">← Campagnes</Link>
       <h1>{c?.name || "Campagne"}</h1>
+      {c?.role === "owner" && (
+        <OwnershipActions
+          id={id}
+          name={c.name}
+          action={action}
+          onDeleted={() => navigate("/")}
+        />
+      )}
       <div className="grid">
         {sessions.data?.map((s) => (
           <Link key={s.id} to={"/sessions/" + s.id}>
@@ -657,6 +673,7 @@ function Profile({ me, action }: { me: Me; action: Action }) {
         </section>
         <Enrollment action={action} />
       </div>
+      <PersonalData me={me} action={action} onDeleted={() => navigate("/")} />
     </>
   );
 }
@@ -702,13 +719,15 @@ function Enrollment({ action }: { action: Action }) {
   const [recording, setRecording] = useState(false);
   const [keep, setKeep] = useState(false);
   const [playback, setPlayback] = useState<string | null>(null);
-  const stopRef = useRef<(() => void) | null>(null);
-  useEffect(
-    () => () => {
-      stopRef.current?.();
-    },
-    [],
-  );
+  const stopRef = useRef<((discard?: boolean) => void) | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopRef.current?.(true);
+    };
+  }, []);
   useEffect(
     () => () => {
       if (playback) URL.revokeObjectURL(playback);
@@ -721,8 +740,25 @@ function Enrollment({ action }: { action: Action }) {
       audio: { channelCount: 1 },
       video: false,
     });
+    if (!mounted.current) {
+      media.getTracks().forEach((track) => track.stop());
+      return;
+    }
     const ctx = new AudioContext();
-    await ctx.audioWorklet.addModule("/audio/pcm-worklet.js");
+    stopRef.current = () => {
+      media.getTracks().forEach((track) => track.stop());
+      ctx.close();
+    };
+    try {
+      await ctx.audioWorklet.addModule("/audio/pcm-worklet.js");
+    } catch (error) {
+      stopRef.current();
+      throw error;
+    }
+    if (!mounted.current) {
+      stopRef.current();
+      return;
+    }
     const source = ctx.createMediaStreamSource(media);
     const node = new AudioWorkletNode(ctx, "dungeonbot-pcm");
     const gain = ctx.createGain();
@@ -736,12 +772,17 @@ function Enrollment({ action }: { action: Action }) {
     const chunks: ArrayBuffer[] = [];
     let count = 0;
     let stopped = false;
-    const finish = () => {
+    const finish = (discard = false) => {
       if (stopped) return;
       stopped = true;
       media.getTracks().forEach((t) => t.stop());
       node.disconnect();
       ctx.close();
+      if (discard || !mounted.current) {
+        for (const chunk of chunks) new Uint8Array(chunk).fill(0);
+        chunks.length = 0;
+        return;
+      }
       setRecording(false);
       const pcm = new Uint8Array(count * 2);
       let offset = 0;
@@ -1337,7 +1378,12 @@ function SessionPage({
             inventée lorsque le GPU est indisponible.
           </p>
         )}
-        <TranscriptRows rows={rows} session={s} action={action} />
+        <TranscriptRows
+          key={`${id}:${transcript.privacyEpoch}`}
+          rows={rows}
+          session={s}
+          action={action}
+        />
       </section>
       {s.can_manage && s.status === "ENDED" && (
         <section className="panel">
@@ -1482,7 +1528,12 @@ function UtteranceRow({
 function Admin() {
   const status = useQuery({
     queryKey: ["admin"],
-    queryFn: () => api<{ app_mode: string; gpu: Health }>("/admin/status"),
+    queryFn: () =>
+      api<{
+        app_mode: string;
+        gpu: Health;
+        privacy: { pending_worker_commands: number; failure: string | null };
+      }>("/admin/status"),
     refetchInterval: 5000,
   });
   return (
@@ -1503,6 +1554,26 @@ function Admin() {
           </p>
         ))}
         <p>{status.data?.gpu.detail}</p>
+        {status.data?.gpu.classification && (
+          <p>
+            Classification :{" "}
+            {status.data.gpu.classification.provider === "disabled"
+              ? "désactivée"
+              : status.data.gpu.classification.available
+                ? "disponible"
+                : "indisponible · texte brut conservé"}{" "}
+            · {status.data.gpu.classification.configured_model} ·{" "}
+            {status.data.gpu.classification.accepted} réponses acceptées ·{" "}
+            {status.data.gpu.classification.fallbacks} replis
+          </p>
+        )}
+        {status.data?.privacy && (
+          <p>
+            Commandes de confidentialité en attente :{" "}
+            {status.data.privacy.pending_worker_commands}
+            {status.data.privacy.failure && ` · ${status.data.privacy.failure}`}
+          </p>
+        )}
       </section>
     </>
   );

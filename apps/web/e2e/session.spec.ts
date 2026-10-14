@@ -160,5 +160,19 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await expect(
     guest.getByRole("button", { name: "Démarrer la partie", exact: true }),
   ).toHaveCount(0);
+  await guest.goto("/profile");
+  await guest
+    .getByLabel("Pour confirmer l'effacement définitif, tapez SUPPRIMER")
+    .fill("SUPPRIMER");
+  await guest
+    .getByRole("button", { name: "Effacer définitivement mes données" })
+    .click();
+  await expect(
+    guest.getByRole("button", { name: "Créer un compte", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Je crochette la porte de la tour.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".utterance")).toHaveCount(0);
   await guestContext.close();
 });

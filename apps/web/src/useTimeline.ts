@@ -22,6 +22,7 @@ export function useTimeline(id: string) {
   const [cursor, setCursor] = useState<TimelineCursor | null>(null);
   const [total, setTotal] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [privacyEpoch, setPrivacyEpoch] = useState(0);
   useEffect(() => {
     scope.current++;
     let cancelled = false;
@@ -79,6 +80,15 @@ export function useTimeline(id: string) {
               return;
             }
             lastSeq = event.session_seq;
+            if (event.event_type === "privacy.erased") {
+              needSnapshot = true;
+              client.setQueryData(["timeline", id], []);
+              client.removeQueries({ queryKey: ["revisions", id] });
+              client.invalidateQueries({ queryKey: ["session", id] });
+              setPrivacyEpoch((epoch) => epoch + 1);
+              ws.close();
+              return;
+            }
             client.setQueryData<Utterance[]>(["timeline", id], (rows) => {
               const before = rows || [];
               return applyEvent(before, event);
@@ -165,5 +175,6 @@ export function useTimeline(id: string) {
     total,
     loadOlder,
     loadingOlder,
+    privacyEpoch,
   };
 }

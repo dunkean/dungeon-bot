@@ -96,3 +96,9 @@ DUNGEONBOT_REAL_ML=1 DUNGEONBOT_TEST_URL=http://localhost:5174 \
 ```
 
 Pour une voix humaine consentie, utiliser `DUNGEONBOT_TEST_AUDIO_SOURCE=consented_recording`. Le scénario crée un compte/campagne/session de test et conserve leurs données pour inspection : utiliser une base dédiée. Les assertions ciblent Voxtral/Nemotron/WeSpeaker ; aucun modèle mock accepté. Ce test est sauté sans `DUNGEONBOT_REAL_ML=1`. Il prouve la circulation et la persistance de vraie inférence sur le WAV fourni, pas des téléphones physiques ni la précision biométrique ou les SLO.
+
+## Données personnelles
+
+Depuis « Ma voix », télécharger ses données ou consulter la portée d’un effacement définitif. Un compte propriétaire doit transférer ou supprimer ses campagnes auparavant, depuis leur écran. L’effacement purge aussi les fragments de microphones partagés ; il est propagé aux autres vues et au worker via une commande durable. Voir [PRIVACY.md](PRIVACY.md) pour les limites de sauvegardes/copies et les durées exactes. Quitter l’enrôlement annule la prise en cours sans l’envoyer.
+
+Les scénarios E2E créent des comptes et respectent le rate-limit d’inscription : les exécuter sur des services/base de test dédiés. Une série complète compte quatre scénarios sans GPU ; l’inférence matérielle exige l’activation séparée documentée plus haut.

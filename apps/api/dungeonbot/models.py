@@ -303,3 +303,19 @@ class EnrollmentAttempt(Entity, Base):
     keep_reference_audio: Mapped[bool] = mapped_column(Boolean, default=False)
     takes_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ErasureTombstone(Entity, Base):
+    """Only one-way identifier hashes survive deletion to reject stale replay."""
+    __tablename__ = "erasure_tombstones"
+    __table_args__ = (UniqueConstraint("kind", "target_hash"),)
+    kind: Mapped[str] = mapped_column(String(16))
+    target_hash: Mapped[str] = mapped_column(String(64))
+
+
+class WorkerCommand(Entity, Base):
+    """Transactional privacy outbox, independent of deleted session/person rows."""
+    __tablename__ = "worker_commands"
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_failure: Mapped[str | None] = mapped_column(String(80))

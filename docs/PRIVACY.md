@@ -1,0 +1,43 @@
+# Effacement et rétention
+
+## Parcours individuels
+
+`GET /api/v1/me/export` télécharge l'identité, les consentements, les références vocales personnelles (embeddings et éventuels extraits PCM) et les répliques attribuées à cette personne. Aucun mot de passe, jeton, secret de chiffrement ou profil d'autrui n'est exporté. Les enregistrements de micros mélangés ne sont pas inclus. Une réplique UNKNOWN ne peut pas être attribuée personnellement avec certitude.
+
+`GET /api/v1/me/deletion-preview` affiche la portée de l'effacement. `DELETE /api/v1/me` exige la confirmation `SUPPRIMER` ; un compte inscrit doit fournir son mot de passe actuel. CSRF et Origin restent obligatoires. Un invité peut effacer son identité sans compte.
+
+Un microphone partagé contient potentiellement plusieurs personnes : sans séparation acoustique fiable, DungeonBot efface **toutes les répliques provenant des microphones qui incluaient la personne**, et leurs sources/révisions/classifications/audio conservé. L'interface affiche cette règle et les nombres concernés avant l'effacement. Les fragments d'autres micros sans lien avec la personne restent présents.
+
+Le compte, ses sessions de connexion, ses tickets, sa participation, ses consentements, profils, extraits et enrôlements sont effacés. Les événements et l'outbox gardent leur séquence avec les payloads concernés retirés ; leurs anciennes clés d'idempotence sont remplacées par des hashes. Les métadonnées d'exports concernés sont supprimées. Les personnages narratifs restent des éléments de campagne, sans propriétaire personnel. Le texte d'une réplique conservée qui mentionnerait une personne hors de ces liens n'est pas réécrit automatiquement ; le MJ peut la corriger ou supprimer la partie.
+
+Le propriétaire d'une campagne doit d'abord la transférer à un autre membre inscrit actif (`POST /api/v1/campaigns/{id}/transfer`) ou la supprimer. La suppression de compte ne détruit donc pas silencieusement les campagnes de la table. Le transfert garde la campagne et laisse l'ancien propriétaire co-MJ. La suppression de campagne exige que ses captures soient arrêtées.
+
+## Propagation et rejouabilité
+
+L'effacement des données et les tombstones sont commités dans la même transaction. Les tombstones contiennent uniquement la catégorie et un SHA256 d'identifiant, sans voix ni transcription. Ils empêchent un vieux worker, un spool ou une réponse ASR/LLM tardive de recréer un fragment effacé. La vérification se fait également sous le verrou de journal : une arrivée concurrente ne contourne pas l'effacement.
+
+Les commandes privées destinées au worker sont conservées dans `worker_commands`, indépendamment des lignes de personne/session supprimées. Le dispatcher les réessaie toutes les cinq secondes ; il efface la commande après un ACK valide. Le statut opérateur expose le nombre de commandes en attente. Si le GPU est indisponible, la DB est déjà purgée et les anciens événements sont rejetés avec un ACK d'effacement ; la purge mémoire/spool du worker reprend à sa reconnexion.
+
+Le worker ferme les flux concernés sans finaliser une nouvelle réplique, retire audio/embeddings/candidats des buffers et caches, annule les classifications en attente et efface les événements chiffrés correspondants de son spool. Un ACK d'effacement est terminal ; une session inconnue sans tombstone ne justifie pas une perte silencieuse d'événements. Un nouveau profil vocal est rechargé dans les seuls flux des sessions auxquelles la personne participe actuellement.
+
+Un événement `privacy.erased` force les autres navigateurs autorisés à recharger un snapshot, vider l'ancienne timeline et fermer les corrections ouvertes. Les changements de compte/effacements sont propagés aux autres onglets du même navigateur sans transmettre de secret. Quitter l'enrôlement annule une prise inachevée, ferme le microphone et ne l'envoie pas au serveur.
+
+## Durées techniques
+
+- Audio brut de partie : OFF par défaut ; seulement en mémoire pendant la capture.
+- Queue VM : au plus deux secondes de PCM ; queue worker bornée par `QUEUE_FRAMES`.
+- Tour de parole worker : `MAX_TURN_SECONDS` (20 s par défaut) ; waveform de fusion purgé après sa fenêtre courte.
+- Extraits de référence : opt-in séparé ; `VOICE_SAMPLE_DAYS` (7 jours par défaut).
+- Profils invités et connexion invitée : `GUEST_TTL_HOURS` (24 h par défaut). L'expiration invalide aussi les candidats du worker.
+- Audio de partie conservé : durée de session de 1 à 30 jours, avec consentement de chacun ; purge explicite disponible.
+- Chronique : `transcript_retention_days` de la session ; sans durée configurée, conservation jusqu'à suppression explicite.
+- Job de rétention : `RETENTION_INTERVAL_SECONDS` (une heure par défaut). Un matériau expiré peut attendre ce job avant l'effacement physique en base ; l'accès audio vérifie aussi l'expiration.
+- Tombstones : conservés afin d'empêcher les rejouages d'anciens spools et sauvegardes. Aucun transcript/audio n'y est stocké.
+
+## Sauvegardes et copies externes
+
+L'effacement SQL est logique ; PostgreSQL et les anciennes sauvegardes peuvent contenir d'anciennes pages jusqu'à leur rotation. Les clés et sauvegardes doivent être protégées séparément. L'opérateur doit définir une durée de sauvegarde, garder le registre d'effacement récent séparément des snapshots historiques et **réappliquer ce registre avant d'ouvrir une base restaurée**. Ne pas réouvrir une ancienne sauvegarde en se fiant uniquement à ses anciens tombstones.
+
+Les scripts de sauvegarde/restauration et de réapplication du registre restent à livrer dans le chantier de déploiement ; cette garantie opérationnelle n'est pas encore validée. Les exports déjà téléchargés et les copies chez un prestataire distant ne sont pas sous le contrôle de cette base ; leur suppression exige la politique de ces destinataires. Aucun prestataire distant n'est activé par défaut.
+
+Cette description technique ne constitue pas une validation juridique ni une conformité automatique. Les exigences de finalité, information/consentement et analyse d'impact évoquées dans les spécifications doivent être traitées avant une ouverture publique.

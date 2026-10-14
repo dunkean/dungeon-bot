@@ -43,15 +43,20 @@ export async function api<T>(
   const result =
     response.status === 204 ? (undefined as T) : await response.json();
   if (
-    method === "POST" &&
-    [
-      "/auth/register",
-      "/auth/login",
-      "/auth/logout",
-      "/invitations/redeem",
-    ].includes(path)
-  )
+    (method === "DELETE" && path === "/me") ||
+    (method === "POST" &&
+      [
+        "/auth/register",
+        "/auth/login",
+        "/auth/logout",
+        "/invitations/redeem",
+      ].includes(path))
+  ) {
     window.dispatchEvent(new Event("dungeonbot-auth-changed"));
+    try {
+      localStorage.setItem("dungeonbot.auth-epoch", crypto.randomUUID());
+    } catch {}
+  }
   return result;
 }
 export type Person = {
@@ -113,4 +118,12 @@ export type Health = {
   detail?: string;
   remote_llm?: { enabled: boolean; provider: string | null };
   metrics?: Record<string, number>;
+  classification?: {
+    provider: string;
+    configured_model: string;
+    available: boolean;
+    failure: string | null;
+    accepted: number;
+    fallbacks: number;
+  };
 };

@@ -211,9 +211,9 @@ async def validate_attribution(db, session, person_id, character_id):
             raise HTTPException(422, "Personnage hors campagne")
 
 
-async def ingest_worker(db: AsyncSession, message: WorkerEvent):
+async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=None):
     session_id = str(message.session_id)
-    session = await lock_session(db, session_id)
+    session = locked_session or await lock_session(db, session_id)
     existing = await db.scalar(
         select(SessionEvent).where(
             SessionEvent.session_id == session_id, SessionEvent.idempotency_key == message.idempotency_key

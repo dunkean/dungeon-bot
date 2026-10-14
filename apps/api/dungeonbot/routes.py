@@ -28,6 +28,7 @@ from .domain import (
     utterance_json,
     validate_attribution,
 )
+from .privacy import erase_session, lock_person, was_erased
 from .security import (
     DUMMY_HASH,
     Principal,
@@ -242,14 +243,47 @@ async def delete_campaign(campaign_id: UUID, db: DB, actor: Actor):
     campaign, member = await campaign_access(db, str(campaign_id), actor)
     if member.role != "owner":
         raise HTTPException(403, "Propriétaire requis")
+    sessions = list((await db.scalars(select(m.Session).where(m.Session.campaign_id == campaign.id))).all())
     if await db.scalar(
         select(m.Session.id).where(
             m.Session.campaign_id == campaign.id, m.Session.status.in_(["LIVE", "PAUSED", "STOPPING"])
         )
     ):
         raise HTTPException(409, "Arrêtez les sessions actives avant suppression")
+    for session in sorted(sessions, key=lambda row: row.id):
+        await erase_session(db, session.id)
     await db.delete(campaign)
     await db.commit()
+
+
+class TransferOwnership(s.Input):
+    new_owner_user_id: UUID
+
+
+@router.post("/campaigns/{campaign_id}/transfer")
+async def transfer_campaign(campaign_id: UUID, data: TransferOwnership, db: DB, actor: Actor):
+    campaign, own = await campaign_access(db, str(campaign_id), actor)
+    if own.role != "owner":
+        raise HTTPException(403, "Propriétaire requis")
+    target_user = await db.scalar(select(m.User).where(m.User.id == str(data.new_owner_user_id)).with_for_update())
+    if not target_user or not target_user.is_active:
+        raise HTTPException(422, "Choisissez un membre inscrit actif")
+    target = await db.scalar(select(m.CampaignMembership).join(m.User).where(
+        m.CampaignMembership.campaign_id == campaign.id,
+        m.CampaignMembership.user_id == str(data.new_owner_user_id), m.User.is_active.is_(True),
+    ).with_for_update(of=m.CampaignMembership))
+    if not target or target.user_id == actor.user_id:
+        raise HTTPException(422, "Choisissez un autre membre inscrit actif")
+    from sqlalchemy import update
+
+    changed = await db.scalar(update(m.Campaign).where(
+        m.Campaign.id == campaign.id, m.Campaign.owner_user_id == actor.user_id
+    ).values(owner_user_id=target.user_id).returning(m.Campaign.id))
+    if not changed:
+        raise HTTPException(409, "Propriété modifiée simultanément")
+    own.role, target.role = "co_gm", "owner"
+    await db.commit()
+    return {"id": campaign.id, "owner_user_id": target.user_id}
 
 
 @router.get("/campaigns/{campaign_id}/members")
@@ -463,13 +497,7 @@ async def delete_session(session_id: UUID, db: DB, actor: Actor):
     session, _, _ = await session_access(db, str(session_id), actor, True)
     if session.status in {"LIVE", "PAUSED", "STOPPING"}:
         raise HTTPException(409, "Arrêtez la capture avant suppression")
-    # Session-scoped ephemeral identities are deleted explicitly (cycle Person <-> Session).
-    guest_ids = list(
-        (await db.scalars(select(m.Person.id).where(m.Person.owner_session_id == session.id))).all()
-    )
-    if guest_ids:
-        await db.execute(delete(m.Person).where(m.Person.id.in_(guest_ids)))
-    await db.delete(session)
+    await erase_session(db, session.id)
     await db.commit()
 
 
@@ -903,6 +931,7 @@ async def policy():
 
 @router.post("/consents")
 async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
+    await lock_person(db, actor.person.id)
     active = await consent_active(db, actor.person.id, data.scope)
     if data.granted:
         if not active:
@@ -927,6 +956,7 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
         for row in all_active:
             row.withdrawn_at = now()
         if data.scope == "voiceprint":
+            db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
             await db.execute(
                 delete(m.EnrollmentAttempt).where(m.EnrollmentAttempt.person_id == actor.person.id)
             )
@@ -962,6 +992,7 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
 @router.post("/voice-profiles/enroll/start", status_code=201)
 async def enroll_start(data: s.EnrollStart, request: Request, db: DB, actor: Actor):
     request.app.state.limiter.check(f"enroll:{actor.person.id}", 10, 3600)
+    await lock_person(db, actor.person.id)
     active = await consent_active(db, actor.person.id, "voiceprint")
     if not active:
         raise HTTPException(409, "Consentement biométrique individuel requis")
@@ -980,10 +1011,10 @@ async def enroll_start(data: s.EnrollStart, request: Request, db: DB, actor: Act
 
 
 async def get_attempt(db, attempt_id, actor):
-    attempt = await db.get(m.EnrollmentAttempt, str(attempt_id))
+    attempt = await db.get(m.EnrollmentAttempt, str(attempt_id), populate_existing=True)
     if not attempt or attempt.person_id != actor.person.id:
         raise HTTPException(404, "Enrôlement introuvable")
-    consent = await db.get(m.Consent, attempt.consent_id)
+    consent = await db.get(m.Consent, attempt.consent_id, populate_existing=True)
     if aware(attempt.expires_at) <= now() or not consent or consent.withdrawn_at:
         raise HTTPException(410, "Enrôlement expiré ou consentement retiré")
     return attempt
@@ -991,6 +1022,7 @@ async def get_attempt(db, attempt_id, actor):
 
 @router.post("/voice-profiles/enroll/{attempt_id}/takes")
 async def enrollment_take(attempt_id: UUID, request: Request, db: DB, actor: Actor):
+    await lock_person(db, actor.person.id)
     attempt = await get_attempt(db, attempt_id, actor)
     pcm = await request.body()
     if not 16000 * 2 <= len(pcm) <= 20 * 16000 * 2 or len(pcm) % 2:
@@ -1018,6 +1050,9 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
     takes = [base64.b64decode(t) for t in json.loads(cipher(request).decrypt(attempt.takes_ciphertext))]
     if not takes:
         raise HTTPException(422, "Enregistrez au moins une prise")
+    # Inference must not hold database locks. Revalidate the attempt/consent
+    # after the RPC under the same person lock used by withdrawal and deletion.
+    await db.commit()
     try:
         result = await request.app.state.gpu.enroll(b"".join(takes), actor.person.id)
     except httpx.HTTPStatusError as error:
@@ -1028,13 +1063,12 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
         raise HTTPException(503, "Validation GPU indisponible") from None
     except httpx.HTTPError:
         raise HTTPException(503, "Validation GPU indisponible") from None
-    # Revalidate consent after slow inference; withdrawal may have happened concurrently.
-    await db.refresh(attempt)
-    await get_attempt(db, data.attempt_id, actor)
     if result.get("mode") == "demo" and request.app.state.config.app_mode == "production":
         raise HTTPException(503, "Empreinte simulée interdite en production")
     if not result.get("accepted") or result.get("speech_seconds", 0) < 20 or not result.get("embeddings"):
         raise HTTPException(422, "Parole claire insuffisante ; recommencez")
+    await lock_person(db, actor.person.id)
+    attempt = await get_attempt(db, data.attempt_id, actor)
     await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == actor.person.id))
     profile = m.VoiceProfile(
         person_id=actor.person.id,
@@ -1061,6 +1095,7 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
                 )
             )
     await db.delete(attempt)
+    db.add(m.WorkerCommand(payload_json={"action": "refresh_person", "person_id": actor.person.id}))
     await audit_person(
         db, actor.person.id, "profile.enrolled", {"profile_id": profile.id, "model_id": profile.model_id}
     )
@@ -1119,10 +1154,12 @@ async def voice_sample(sample_id: UUID, request: Request, db: DB, actor: Actor):
 
 @router.delete("/voice-profiles/{profile_id}", status_code=204)
 async def delete_profile(profile_id: UUID, request: Request, db: DB, actor: Actor):
+    await lock_person(db, actor.person.id)
     profile = await db.get(m.VoiceProfile, str(profile_id))
     if not profile or profile.person_id != actor.person.id:
         raise HTTPException(404, "Profil introuvable")
     await db.delete(profile)
+    db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
     await audit_person(db, actor.person.id, "profile.deleted", {"profile_id": str(profile_id)})
     await db.commit()
     try:
@@ -1446,7 +1483,18 @@ async def service_auth(request: Request):
 
 @internal.post("/worker-events", dependencies=[Depends(service_auth)])
 async def worker_events(data: WorkerEvent, db: DB):
-    event = await ingest_worker(db, data)
+    if await was_erased(db, data):
+        return {"ack": data.idempotency_key, "disposition": "erased", "session_seq": None}
+    try:
+        session = await lock_session(db, str(data.session_id))
+    except HTTPException as error:
+        if error.status_code == 404 and await was_erased(db, data):
+            return {"ack": data.idempotency_key, "disposition": "erased", "session_seq": None}
+        raise
+    if await was_erased(db, data):
+        await db.commit()
+        return {"ack": data.idempotency_key, "disposition": "erased", "session_seq": None}
+    event = await ingest_worker(db, data, session)
     await db.commit()
     return {"ack": data.idempotency_key, "session_seq": event.seq, "event_id": event.id}
 
@@ -1457,7 +1505,7 @@ async def gpu_health(request: Request, actor: Actor):
 
 
 @router.get("/admin/status")
-async def admin_status(request: Request, actor: Actor):
+async def admin_status(request: Request, db: DB, actor: Actor):
     if not actor.user or not actor.user.is_admin:
         raise HTTPException(403, "Opérateur requis")
     return {
@@ -1465,4 +1513,8 @@ async def admin_status(request: Request, actor: Actor):
         "gpu": await request.app.state.gpu.health(),
         "database": "connected",
         "raw_session_audio_default": False,
+        "privacy": {
+            "pending_worker_commands": await db.scalar(select(func.count()).select_from(m.WorkerCommand)),
+            "failure": request.app.state.privacy_failure,
+        },
     }

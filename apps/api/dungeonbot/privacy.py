@@ -1,0 +1,217 @@
+"""Personal erasure, replay guards and durable worker invalidation.
+
+Mixed microphone material cannot be reliably split without source separation.
+Erasure conservatively removes all utterances derived from affected microphones;
+the preview makes this scope explicit before a user requests deletion.
+"""
+import asyncio
+
+import httpx
+from fastapi import HTTPException
+from sqlalchemy import delete, or_, select, update
+
+from . import models as m
+from .domain import append_event, lock_session
+from .security import digest
+
+
+async def lock_person(db, person_id):
+    found = await db.scalar(
+        update(m.Person).where(m.Person.id == person_id)
+        .values(updated_at=m.Person.updated_at).returning(m.Person.id)
+    )
+    if not found:
+        raise HTTPException(410, "Identité effacée")
+    await db.execute(select(m.Person.id).where(m.Person.id == person_id).with_for_update())
+
+
+async def remember_erasure(db, kind, identifiers):
+    for identifier in sorted(set(identifiers)):
+        hashed = digest(str(identifier))
+        if not await db.scalar(select(m.ErasureTombstone.id).where(
+            m.ErasureTombstone.kind == kind, m.ErasureTombstone.target_hash == hashed
+        )):
+            db.add(m.ErasureTombstone(kind=kind, target_hash=hashed))
+    await db.flush()
+
+
+async def queue_erasure(db, *, person_ids=(), stream_ids=(), session_ids=()):
+    # A command is bounded; large histories become several idempotent commands.
+    groups = [list(sorted(set(ids))) for ids in (person_ids, stream_ids, session_ids)]
+    for offset in range(0, max(1, *(len(ids) for ids in groups)), 500):
+        db.add(m.WorkerCommand(payload_json={
+            "action": "erase", "person_ids": groups[0][offset:offset + 500],
+            "stream_ids": groups[1][offset:offset + 500], "session_ids": groups[2][offset:offset + 500],
+        }))
+
+
+async def was_erased(db, message):
+    identifiers = {
+        "session": [message.session_id],
+        "person": [message.person_id] if message.person_id else [],
+        "utterance": [message.utterance_id] if message.utterance_id else [],
+        "stream": [source.stream_id for source in message.sources],
+    }
+    if message.primary_stream_id:
+        identifiers["stream"].append(message.primary_stream_id)
+    if message.metadata.get("stream_id"):
+        identifiers["stream"].append(message.metadata["stream_id"])
+    if message.metadata.get("superseded_by"):
+        identifiers["utterance"].append(message.metadata["superseded_by"])
+    for kind, ids in identifiers.items():
+        hashes = [digest(str(identifier)) for identifier in ids]
+        if hashes and await db.scalar(select(m.ErasureTombstone.id).where(
+            m.ErasureTombstone.kind == kind, m.ErasureTombstone.target_hash.in_(hashes)
+        ).limit(1)):
+            return True
+    return False
+
+
+async def affected_material(db, person_id):
+    participants = select(m.SessionParticipant.id).where(m.SessionParticipant.person_id == person_id)
+    streams = set((await db.scalars(
+        select(m.CaptureDevicePerson.device_id).where(m.CaptureDevicePerson.participant_id.in_(participants))
+    )).all())
+    streams.update((await db.scalars(select(m.CaptureDevice.id).where(
+        m.CaptureDevice.owner_participant_id.in_(participants)
+    ))).all())
+    sourced = select(m.UtteranceSource.utterance_id).where(m.UtteranceSource.stream_id.in_(streams))
+    utterances = list((await db.scalars(select(m.Utterance).where(or_(
+        m.Utterance.person_id == person_id, m.Utterance.id.in_(sourced)
+    )))).all())
+    sessions = set((await db.scalars(select(m.SessionParticipant.session_id).where(
+        m.SessionParticipant.person_id == person_id
+    ))).all())
+    sessions.update(u.session_id for u in utterances)
+    return sorted(streams), utterances, sorted(sessions)
+
+
+def redact_json(value, targets):
+    """Remove affected records, including text snapshots, from replay and outbox."""
+    if isinstance(value, dict):
+        if any(str(value.get(key, "")) in targets for key in (
+            "id", "user_id", "owner_person_id", "person_id", "utterance_id", "device_id", "stream_id", "editor_id", "profile_id"
+        )):
+            return {"erased": True}
+        return {key: redact_json(item, targets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json(item, targets) for item in value]
+    return None if isinstance(value, str) and value in targets else value
+
+
+async def erase_person(db, person_id, user_id=None):
+    await lock_person(db, person_id)
+    streams, utterances, sessions = await affected_material(db, person_id)
+    for session_id in sessions:
+        await lock_session(db, session_id)
+    # Re-read after acquiring session locks; include concurrent committed ASR.
+    streams, utterances, sessions = await affected_material(db, person_id)
+    utterance_ids = [u.id for u in utterances]
+    profiles = list((await db.scalars(select(m.VoiceProfile.id).where(m.VoiceProfile.person_id == person_id))).all())
+    targets = {person_id, *streams, *utterance_ids, *profiles}
+    if user_id:
+        targets.add(user_id)
+    await remember_erasure(db, "person", [person_id])
+    await remember_erasure(db, "stream", streams)
+    await remember_erasure(db, "utterance", utterance_ids)
+    await queue_erasure(db, person_ids=[person_id], stream_ids=streams)
+    if utterance_ids:
+        await db.execute(delete(m.Utterance).where(m.Utterance.id.in_(utterance_ids)))
+    if streams:
+        await db.execute(delete(m.CaptureDevice).where(m.CaptureDevice.id.in_(streams)))
+    # Preserve sequence/idempotency, erase payloads which carried these records.
+    events = await db.stream_scalars(select(m.SessionEvent).where(m.SessionEvent.session_id.in_(sessions)))
+    async for row in events:
+        redacted = redact_json(row.payload_json, targets)
+        if redacted != row.payload_json:
+            row.idempotency_key = "erased:" + digest(row.idempotency_key)
+            row.producer_id = "privacy-redacted"
+        row.payload_json = redacted
+    outbox = await db.stream_scalars(select(m.OutboxEvent).where(m.OutboxEvent.aggregate_id.in_(sessions)))
+    async for row in outbox:
+        row.payload_json = redact_json(row.payload_json, targets)
+    await db.execute(delete(m.Export).where(m.Export.session_id.in_(sessions)))
+    # Human edits in other people's utterances retain their text, but remove editor identity/metadata.
+    revisions = await db.stream_scalars(select(m.UtteranceRevision).join(m.Utterance).where(m.Utterance.session_id.in_(sessions)))
+    async for row in revisions:
+        row.metadata_json = redact_json(row.metadata_json, targets)
+    if user_id:
+        revisions = await db.stream_scalars(select(m.UtteranceRevision).where(m.UtteranceRevision.editor_id == user_id))
+        async for row in revisions:
+            row.editor_id = None
+            row.metadata_json = {}
+    await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person_id))
+    # Consent FK is RESTRICT; delete profiles before their owning person.
+    await db.execute(delete(m.Person).where(m.Person.id == person_id))
+    if user_id:
+        await db.execute(delete(m.User).where(m.User.id == user_id))
+    for session_id in sessions:
+        await append_event(db, session_id, "privacy.erased", {"resync_required": True}, f"erasure:{m.uid()}")
+    return {"affected_utterances": len(utterance_ids), "affected_microphones": len(streams)}
+
+
+async def erase_session(db, session_id):
+    session = await lock_session(db, session_id)
+    if session.status in {"LIVE", "PAUSED", "STOPPING"}:
+        raise HTTPException(409, "Arrêtez la capture avant suppression")
+    guests = list((await db.scalars(select(m.Person.id).where(m.Person.owner_session_id == session_id))).all())
+    streams = list((await db.scalars(select(m.CaptureDevice.id).where(m.CaptureDevice.session_id == session_id))).all())
+    await remember_erasure(db, "session", [session_id])
+    await remember_erasure(db, "person", guests)
+    await queue_erasure(db, person_ids=guests, stream_ids=streams, session_ids=[session_id])
+    await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id.in_(guests)))
+    await db.execute(delete(m.Person).where(m.Person.id.in_(guests)))
+    await db.execute(delete(m.Session).where(m.Session.id == session_id))
+
+
+async def dispatch_commands(app):
+    # Separate connection/transaction from erasure: worker callbacks need DB locks.
+    async with app.state.db.sessions() as db:
+        rows = list((await db.scalars(select(m.WorkerCommand).order_by(m.WorkerCommand.created_at).limit(50))).all())
+        for row in rows:
+            try:
+                payload = dict(row.payload_json)
+                if payload["action"] == "refresh_person":
+                    import json
+
+                    from cryptography.fernet import Fernet
+
+                    from .security import now
+
+                    person = payload["person_id"]
+                    profile = await db.scalar(select(m.VoiceProfile).join(m.Consent).where(
+                        m.VoiceProfile.person_id == person, m.VoiceProfile.revoked_at.is_(None),
+                        m.Consent.withdrawn_at.is_(None),
+                        m.VoiceProfile.expires_at.is_(None) | (m.VoiceProfile.expires_at > now()),
+                    ))
+                    payload["candidate"] = {
+                        "person_id": person, "model_id": profile.model_id,
+                        "embeddings": json.loads(Fernet(app.state.config.voice_encryption_key.encode()).decrypt(profile.embedding_ciphertext)),
+                    } if profile else None
+                    payload["session_ids"] = list((await db.scalars(select(m.SessionParticipant.session_id).join(m.Session).where(
+                        m.SessionParticipant.person_id == person, m.SessionParticipant.left_at.is_(None),
+                        m.Session.status.in_(["LIVE", "PAUSED", "STOPPING"]),
+                    ))).all())
+                result = await app.state.gpu.control(payload)
+                expected = {"erase": "erased", "refresh_person": "refreshed", "revoke_person": "revoked"}[payload["action"]]
+                if result.get(expected) is not True:
+                    raise ValueError("Privacy command was not acknowledged")
+                await db.delete(row)
+            except (httpx.HTTPError, ValueError, TimeoutError) as error:
+                row.attempts += 1
+                row.last_failure = type(error).__name__
+                await db.commit()
+                return
+            await db.commit()
+
+
+async def command_loop(app):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    while True:
+        try:
+            await dispatch_commands(app)
+            app.state.privacy_failure = None
+        except SQLAlchemyError as error:
+            app.state.privacy_failure = type(error).__name__
+        await asyncio.sleep(5)

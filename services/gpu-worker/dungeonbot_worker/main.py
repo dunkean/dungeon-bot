@@ -45,9 +45,13 @@ class Hello(BaseModel):
 
 class Control(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["stop", "revoke_person"]
+    action: Literal["stop", "revoke_person", "erase", "refresh_person"]
     session_id: UUID | None = None
     person_id: UUID | None = None
+    person_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    stream_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    session_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    candidate: Candidate | None = None
 
 
 async def authenticate(request: Request):
@@ -201,6 +205,15 @@ def create_app(config=None):
         if data.action == "revoke_person" and data.person_id:
             app.state.engine.revoke(str(data.person_id))
             return {"revoked": True}
+        if data.action == "refresh_person" and data.person_id:
+            if data.candidate and data.candidate.person_id != data.person_id:
+                raise HTTPException(422, "Identité de référence différente")
+            app.state.engine.refresh_person(str(data.person_id), data.candidate.model_dump(mode="json") if data.candidate else None, [str(value) for value in data.session_ids])
+            return {"refreshed": True}
+        if data.action == "erase":
+            targets = {key: [str(value) for value in getattr(data, key)] for key in ("person_ids", "stream_ids", "session_ids")}
+            await app.state.delivery.erase(**targets)
+            return await app.state.engine.erase(**targets)
         raise HTTPException(422, "Identifiant requis")
 
     @app.post("/internal/enroll", dependencies=[Depends(authenticate)])
@@ -261,6 +274,9 @@ def create_app(config=None):
                     item = await queue.get()
                     try:
                         if item is None:
+                            return
+                        if stream.erased:
+                            await ws.close(4403)
                             return
                         if isinstance(item, str):
                             import json
