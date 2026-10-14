@@ -18,3 +18,5 @@ test-results/
 coverage/
 *.egg-info/
 *.tsbuildinfo
+.runtime/
+.runtime-ca/

@@ -2,7 +2,7 @@ SHELL := /bin/bash
 PYTHONPATH := apps/api:packages/contracts:services/gpu-worker
 export PYTHONPATH
 
-.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install qwen-install
+.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install qwen-install deploy-check
 setup:
 	uv sync
 	uv run python scripts/setup_local.py --mode demo
@@ -18,7 +18,7 @@ test:
 	uv run pytest -q
 	cd apps/web && npm test
 check:
-	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr scripts tests
+	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr deploy scripts tests
 	uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
 	uv run python scripts/generate_contracts.py --check
 	cd apps/web && npm run typecheck && npm run build
@@ -34,3 +34,6 @@ gpu-install:
 	uv run python scripts/prepare_voice_model.py
 qwen-install:
 	uv sync --project services/qwen-asr --locked --python 3.12
+deploy-check:
+	uv run python scripts/check_deploy.py
+	uv run python scripts/validate_caddy.py

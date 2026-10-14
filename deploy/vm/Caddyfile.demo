@@ -1,0 +1,20 @@
+{
+    admin off
+    auto_https off
+    servers {
+        max_header_size 16KiB
+        timeouts {
+            read_header 10s
+            read_body 30s
+            idle 2m
+        }
+    }
+}
+import /etc/dungeonbot/routes.caddy
+https://localhost {
+    tls /run/secrets/vm_cert /run/secrets/vm_key
+    import public_routes
+}
+https://vm.internal:8443 {
+    import private_callback
+}

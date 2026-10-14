@@ -1,0 +1,7 @@
+services:
+  api:
+    environment:
+      APP_MODE: demo
+      PUBLIC_ORIGIN: "https://localhost:${PUBLIC_HTTPS_PORT:-14443}"
+  caddy:
+    command: [caddy, run, --config, /etc/dungeonbot/Caddyfile.demo, --adapter, caddyfile]

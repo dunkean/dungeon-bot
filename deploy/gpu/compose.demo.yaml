@@ -1,0 +1,13 @@
+services:
+  worker:
+    build: {target: demo}
+    environment:
+      APP_MODE: demo
+      ASR_BACKEND: mock
+      DIAR_BACKEND: mock
+      EMBEDDING_BACKEND: mock
+      LLM_PROVIDER: disabled
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []

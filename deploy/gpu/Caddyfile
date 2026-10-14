@@ -1,0 +1,34 @@
+{
+    admin off
+    auto_https off
+    servers {
+        max_header_size 16KiB
+        timeouts {
+            read_header 10s
+            read_body 60s
+            idle 2m
+        }
+    }
+}
+https://gpu.internal:8443 {
+    tls /run/secrets/gpu_cert /run/secrets/gpu_key
+    request_body {
+        max_size 2MB
+    }
+    @allowed {
+        remote_ip {$VM_ALLOWED_CIDR}
+        path /internal/* /health/*
+    }
+    handle @allowed {
+        reverse_proxy worker:8091 {
+            flush_interval -1
+            stream_timeout 12h
+            transport http {
+                dial_timeout 5s
+            }
+        }
+    }
+    handle {
+        respond 403
+    }
+}

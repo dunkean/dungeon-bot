@@ -1,0 +1,49 @@
+(public_routes) {
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        Permissions-Policy "microphone=(self), camera=(), geolocation=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' {$PUBLIC_WSS_ORIGIN}; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    }
+    request_body {
+        max_size 2MB
+    }
+    @private path /internal /internal/* /docs /redoc /openapi.json
+    handle @private {
+        respond 404
+    }
+    @api path /api/* /ws/* /health/*
+    handle @api {
+        reverse_proxy api:8090 {
+            flush_interval -1
+            stream_timeout 12h
+            stream_close_delay 10s
+            transport http {
+                dial_timeout 5s
+            }
+        }
+    }
+    handle {
+        root * /srv
+        try_files {path} /index.html
+        file_server
+    }
+}
+(private_callback) {
+    tls /run/secrets/vm_cert /run/secrets/vm_key
+    request_body {
+        max_size 2MB
+    }
+    @allowed {
+        remote_ip {$GPU_ALLOWED_CIDR}
+        path /internal/*
+    }
+    handle @allowed {
+        reverse_proxy api:8090
+    }
+    handle {
+        respond 403
+    }
+}

@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import secrets
+import ssl
 import sys
 import time
 import wave
@@ -30,7 +31,8 @@ class Replay:
     def __init__(self, args):
         self.args = args
         self.origin = args.origin or args.url.rstrip("/")
-        self.http = httpx.AsyncClient(base_url=args.url.rstrip("/") + "/api/v1", headers={"Origin": self.origin}, timeout=60, trust_env=False)
+        self.ssl_context = ssl.create_default_context(cafile=str(args.ca_file) if args.ca_file else None)
+        self.http = httpx.AsyncClient(base_url=args.url.rstrip("/") + "/api/v1", headers={"Origin": self.origin}, timeout=60, trust_env=False, verify=self.ssl_context)
         self.events, self.controls, self.resources = [], [], []
         self.campaign_id = self.session_id = None
         self.started_epoch_ms = None
@@ -72,7 +74,7 @@ class Replay:
 
     async def event_reader(self):
         url = await self.ticket("events")
-        async with websockets.connect(url, origin=self.origin, proxy=None, max_queue=100) as socket:
+        async with websockets.connect(url, origin=self.origin, proxy=None, max_queue=100, **({"ssl": self.ssl_context} if url.startswith("wss://") else {})) as socket:
             async for raw in socket:
                 event = json.loads(raw)
                 if event.get("schema_version") == 1:
@@ -80,7 +82,7 @@ class Replay:
 
     async def audio(self, device, pcm, cycle, start_gate):
         url = await self.ticket("audio", device)
-        async with websockets.connect(url, origin=self.origin, proxy=None, max_queue=16) as socket:
+        async with websockets.connect(url, origin=self.origin, proxy=None, max_queue=16, **({"ssl": self.ssl_context} if url.startswith("wss://") else {})) as socket:
             self.active_audio.append(socket)
             try:
                 hello = json.loads(await socket.recv())
@@ -317,6 +319,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://localhost:5174")
     parser.add_argument("--origin")
+    parser.add_argument("--ca-file", type=Path, help="Trusted custom CA for HTTPS/WSS; certificate verification stays enabled")
     parser.add_argument("--wav", type=Path, required=True)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--streams", type=int, choices=range(1, 13), default=3)

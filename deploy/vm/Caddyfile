@@ -1,0 +1,18 @@
+{
+    admin off
+    servers {
+        max_header_size 16KiB
+        timeouts {
+            read_header 10s
+            read_body 30s
+            idle 2m
+        }
+    }
+}
+import /etc/dungeonbot/routes.caddy
+{$PUBLIC_DOMAIN} {
+    import public_routes
+}
+https://vm.internal:8443 {
+    import private_callback
+}

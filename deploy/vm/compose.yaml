@@ -1,0 +1,80 @@
+name: dungeonbot-vm
+services:
+  postgres:
+    image: postgres:16-bookworm@sha256:0ea6700a3b4f0ae6ce746519073558aed4d88a79d8d07622a9a644946c7319c4
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dungeonbot
+      POSTGRES_USER: dungeonbot
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U dungeonbot -d dungeonbot]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: &logs
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+  api:
+    build: {context: ../.., dockerfile: deploy/vm/Dockerfile}
+    restart: unless-stopped
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    environment:
+      APP_MODE: production
+      PUBLIC_ORIGIN: "https://${PUBLIC_DOMAIN:?Set a public domain}"
+      COOKIE_SECURE: "true"
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      SERVICE_SECRET_FILE: /run/secrets/service_secret
+      VOICE_ENCRYPTION_KEY_FILE: /run/secrets/voice_key
+      GPU_URL: "https://gpu.internal:${GPU_PRIVATE_PORT:-8443}"
+      GPU_PRIVATE_TRANSPORT: tls
+      GPU_CA_FILE: /run/secrets/private_ca
+      ERASURE_JOURNAL_DIR: /app/data/erasure-journal
+    extra_hosts: ["gpu.internal=${GPU_PRIVATE_IP:?Set private GPU host IP}"]
+    secrets: [db_password, service_secret, voice_key, private_ca]
+    volumes: [./.runtime/state:/app/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, deploy/runtime_entry.py, api, --health]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *logs
+  caddy:
+    build: {context: ../.., dockerfile: deploy/vm/Dockerfile.web}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    command: [caddy, run, --config, /etc/dungeonbot/Caddyfile, --adapter, caddyfile]
+    environment:
+      PUBLIC_DOMAIN: "${PUBLIC_DOMAIN:?Set a public domain}"
+      PUBLIC_WSS_ORIGIN: "wss://${PUBLIC_DOMAIN:?Set a public domain}:${PUBLIC_HTTPS_PORT:-443}"
+      GPU_ALLOWED_CIDR: "${GPU_ALLOWED_CIDR:?Set allowed GPU source subnet}"
+    ports:
+      - {target: 80, published: "${PUBLIC_HTTP_PORT:-80}", host_ip: "${PUBLIC_BIND_IP:-0.0.0.0}", protocol: tcp}
+      - {target: 443, published: "${PUBLIC_HTTPS_PORT:-443}", host_ip: "${PUBLIC_BIND_IP:-0.0.0.0}", protocol: tcp}
+      - {target: 8443, published: "${VM_PRIVATE_PORT:-8443}", host_ip: "${VM_PRIVATE_IP:?Set private VM bind IP}", protocol: tcp}
+    secrets: [vm_cert, vm_key]
+    volumes: [caddy_data:/data, caddy_config:/config]
+    depends_on:
+      api: {condition: service_healthy}
+    logging: *logs
+secrets:
+  db_password: {file: ./.runtime/secrets/db_password}
+  service_secret: {file: ./.runtime/secrets/service_secret}
+  voice_key: {file: ./.runtime/secrets/voice_key}
+  private_ca: {file: ./.runtime/secrets/private_ca.pem}
+  vm_cert: {file: ./.runtime/secrets/vm.pem}
+  vm_key: {file: ./.runtime/secrets/vm.key}
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

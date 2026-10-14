@@ -1,0 +1,153 @@
+name: dungeonbot-gpu
+x-security: &security
+  restart: unless-stopped
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+x-model-environment: &model-environment
+  SERVICE_SECRET_FILE: /run/secrets/service_secret
+  VLLM_NO_USAGE_STATS: "1"
+  DO_NOT_TRACK: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  CUDA_VISIBLE_DEVICES: "0"
+x-model-gpu: &model-gpu
+  resources:
+    reservations:
+      devices:
+        - {driver: nvidia, device_ids: ["${ASR_GPU:-1}"], capabilities: [gpu]}
+services:
+  worker:
+    <<: *security
+    build: {context: ../.., dockerfile: deploy/gpu/Dockerfile, target: worker}
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      APP_MODE: production
+      SERVICE_SECRET_FILE: /run/secrets/service_secret
+      WORKER_EVENT_KEY_FILE: /run/secrets/event_key
+      VM_URL: "https://vm.internal:${VM_PRIVATE_PORT:-8443}"
+      VM_PRIVATE_TRANSPORT: tls
+      VM_CA_FILE: /run/secrets/private_ca
+      EVENT_SPOOL_DIR: /app/data/worker-events
+      ASR_BACKEND: "${ASR_BACKEND:-voxtral_realtime}"
+      ASR_MODEL: "${ASR_MODEL:-mistralai/Voxtral-Mini-4B-Realtime-2602}"
+      VOXTRAL_URL: ws://voxtral:8000/v1/realtime
+      VOXTRAL_API_KEY_FILE: /run/secrets/service_secret
+      QWEN_URL: ws://qwen:8001/internal/realtime
+      DIAR_BACKEND: nemotron3
+      DIAR_DEVICE: cuda:0
+      EMBEDDING_BACKEND: wespeaker_onnx
+      EMBEDDING_ONNX_PATH: /app/models/ecapa.onnx
+      EMBEDDING_SHA256: d71b85d9b48058ef68004f04f1b78acebefb9dfcf542e19b976a12a5ad1f10b0
+      LLM_PROVIDER: "${LLM_PROVIDER:-local}"
+      LLM_BASE_URL: http://llm:8002/v1
+      LLM_MODEL: "${LLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
+      LLM_API_KEY_FILE: /run/secrets/service_secret
+      REMOTE_LLM_ENABLED: "false"
+      HF_HOME: /app/model-cache
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: "0"
+      MAX_STREAMS: "12"
+    extra_hosts: ["vm.internal=${VM_PRIVATE_IP:?Set private VM IP}"]
+    secrets: [service_secret, event_key, private_ca]
+    volumes: [./.runtime/state:/app/data, ./.runtime/model-cache:/app/model-cache, ./.runtime/models:/app/models]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, device_ids: ["${DIAR_GPU:-0}"], capabilities: [gpu]}
+    healthcheck:
+      test: [CMD, python, deploy/runtime_entry.py, worker, --health]
+      start_period: 15m
+      interval: 15s
+      timeout: 5s
+      retries: 8
+  proxy:
+    image: caddy:2-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    environment: {VM_ALLOWED_CIDR: "${VM_ALLOWED_CIDR:?Set allowed VM source subnet}"}
+    ports:
+      - {target: 8443, published: "${GPU_PRIVATE_PORT:-8443}", host_ip: "${GPU_PRIVATE_IP:?Set private GPU bind IP}", protocol: tcp}
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro]
+    secrets: [gpu_cert, gpu_key]
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  voxtral:
+    <<: *security
+    profiles: [voxtral]
+    build: {context: ../.., dockerfile: deploy/gpu/Dockerfile.models, target: voxtral}
+    environment:
+      <<: *model-environment
+      ASR_MODEL: "${ASR_MODEL:-mistralai/Voxtral-Mini-4B-Realtime-2602}"
+      MODEL_GPU_MEMORY_UTILIZATION: "${ASR_MEMORY_FRACTION:-0.45}"
+      MODEL_MAX_LEN: "4096"
+      MODEL_MAX_SEQS: "12"
+    secrets: [service_secret]
+    volumes: [./.runtime/model-cache:/app/model-cache]
+    shm_size: 2gb
+    deploy: *model-gpu
+    healthcheck:
+      test: [CMD, python, deploy/runtime_entry.py, voxtral, --health]
+      start_period: 15m
+      interval: 15s
+      timeout: 5s
+      retries: 8
+  llm:
+    <<: *security
+    profiles: [llm]
+    build: {context: ../.., dockerfile: deploy/gpu/Dockerfile.models, target: voxtral}
+    command: [llm]
+    environment:
+      <<: *model-environment
+      LLM_MODEL: "${LLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
+      MODEL_GPU_MEMORY_UTILIZATION: "${LLM_MEMORY_FRACTION:-0.24}"
+      MODEL_MAX_LEN: "4096"
+      MODEL_MAX_SEQS: "2"
+    secrets: [service_secret]
+    volumes: [./.runtime/model-cache:/app/model-cache]
+    shm_size: 1gb
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, device_ids: ["${LLM_GPU:-0}"], capabilities: [gpu]}
+    healthcheck:
+      test: [CMD, python, deploy/runtime_entry.py, llm, --health]
+      start_period: 10m
+      interval: 15s
+      timeout: 5s
+      retries: 8
+  qwen:
+    <<: *security
+    profiles: [qwen]
+    build: {context: ../.., dockerfile: deploy/gpu/Dockerfile.models, target: qwen}
+    environment:
+      <<: *model-environment
+      QWEN_MODEL: "${ASR_MODEL:-Qwen/Qwen3-ASR-0.6B}"
+      QWEN_GPU_MEMORY_UTILIZATION: "${ASR_MEMORY_FRACTION:-0.45}"
+      QWEN_MAX_MODEL_LEN: "4096"
+      QWEN_MAX_NUM_SEQS: "2"
+      QWEN_MAX_STREAMS: "12"
+    secrets: [service_secret]
+    volumes: [./.runtime/model-cache:/app/model-cache]
+    shm_size: 1gb
+    deploy: *model-gpu
+    healthcheck:
+      test: [CMD, python, deploy/runtime_entry.py, qwen, --health]
+      start_period: 15m
+      interval: 15s
+      timeout: 5s
+      retries: 8
+secrets:
+  service_secret: {file: ./.runtime/secrets/service_secret}
+  event_key: {file: ./.runtime/secrets/event_key}
+  private_ca: {file: ./.runtime/secrets/private_ca.pem}
+  gpu_cert: {file: ./.runtime/secrets/gpu.pem}
+  gpu_key: {file: ./.runtime/secrets/gpu.key}

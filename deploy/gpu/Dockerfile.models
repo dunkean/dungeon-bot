@@ -1,0 +1,25 @@
+FROM ghcr.io/astral-sh/uv:0.10.8@sha256:88234bc9e09c2b2f6d176a3daf411419eb0370d450a08129257410de9cfafd2a AS uv
+FROM python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258 AS base
+COPY --from=uv /uv /usr/local/bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libsndfile1 ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY deploy/runtime_entry.py deploy/runtime_entry.py
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HOME=/app/model-cache HOME=/app/model-cache VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0
+RUN useradd --uid 10001 --no-create-home app && mkdir -p model-cache && chown app model-cache
+FROM base AS voxtral
+COPY services/voxtral/pyproject.toml services/voxtral/uv.lock services/voxtral/
+RUN uv sync --project services/voxtral --locked --no-dev --no-cache
+ENV PATH=/app/services/voxtral/.venv/bin:$PATH
+USER 10001
+ENTRYPOINT ["python", "deploy/runtime_entry.py"]
+CMD ["voxtral"]
+FROM base AS qwen
+COPY services/qwen-asr/pyproject.toml services/qwen-asr/uv.lock services/qwen-asr/
+RUN uv sync --project services/qwen-asr --locked --no-dev --no-cache
+COPY services/qwen-asr/*.py services/qwen-asr/
+COPY services/gpu-worker/dungeonbot_worker/adapters/base.py services/gpu-worker/dungeonbot_worker/adapters/base.py
+COPY packages/contracts packages/contracts
+ENV PATH=/app/services/qwen-asr/.venv/bin:$PATH PYTHONPATH=services/gpu-worker:packages/contracts
+USER 10001
+ENTRYPOINT ["python", "deploy/runtime_entry.py"]
+CMD ["qwen"]
