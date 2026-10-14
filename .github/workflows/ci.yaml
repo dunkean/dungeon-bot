@@ -74,5 +74,15 @@ jobs:
           npm run e2e
       - name: Public WS multi-mic demo replay (no GPU inference)
         run: |
+          # Independent scenario/database/processes: preserve the production
+          # registration limit instead of exhausting it after browser accounts.
+          APP_MODE=demo DATABASE_URL=sqlite+aiosqlite:///data/ci-benchmark.db uv run alembic -c apps/api/alembic.ini upgrade head
+          APP_MODE=demo DATABASE_URL=sqlite+aiosqlite:///data/ci-benchmark.db PUBLIC_ORIGIN=http://localhost:8094 GPU_URL=http://127.0.0.1:8095 ERASURE_JOURNAL_DIR=data/ci-benchmark-erasure uv run uvicorn dungeonbot.main:app_factory --factory --host 127.0.0.1 --port 8094 --no-access-log > /tmp/benchmark-api.log 2>&1 &
+          APP_MODE=demo VM_URL=http://127.0.0.1:8094 EVENT_SPOOL_DIR=data/ci-benchmark-events uv run uvicorn dungeonbot_worker.main:app_factory --factory --host 127.0.0.1 --port 8095 --no-access-log > /tmp/benchmark-worker.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8094/health/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8094/health/ready
           uv run python scripts/generate_multimic_fixtures.py
-          uv run python scripts/benchmark.py --url http://localhost:5173 --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion --report data/bench/ci-demo.json
+          uv run python scripts/benchmark.py --url http://localhost:8094 --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion --report data/bench/ci-demo.json
