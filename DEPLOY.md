@@ -38,6 +38,8 @@ Le script écrit `deploy/vm/.env`, `deploy/gpu/.env` et leurs `.runtime/` privé
 
 Transférer **seulement** `deploy/vm/.env` et `deploy/vm/.runtime` vers la VM, et le bundle GPU vers le PC GPU, par un canal sécurisé. Garder les propriétaires/permissions adaptés à l’UID/GID de chaque hôte ; corriger `APP_UID`/`APP_GID` si différents. La clé de CA dans `deploy/.runtime-ca/ca.key` reste hors ligne ; elle n’est montée dans aucun conteneur. Ne pas transmettre la clé de voix au PC GPU ni la clé de spool à la VM. Garder les bundles et backups hors Git ; `.dockerignore` les exclut aussi du contexte de build.
 
+Caddy utilise également `APP_UID`/`APP_GID` pour lire les certificats et clés privés en mode 600. Ses répertoires `.runtime/state/caddy-data` et `caddy-config`, créés par le générateur, doivent appartenir à ce même utilisateur. Garder ces droits privés lors du transfert ; `check_deploy.py` contrôle les propriétaires des clés et de ces répertoires avant lancement.
+
 Les fichiers secrets sont montés en lecture seule. Le bootstrap les charge dans le processus ; aucune valeur sensible dans les arguments ou dans `docker compose config`. Ne pas afficher les environnements de processus. Les clés de voix/spool ne se régénèrent pas lors d’une mise à jour : elles déchiffrent les données persistantes.
 
 ## DNS, box et pare-feu

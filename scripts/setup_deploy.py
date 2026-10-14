@@ -97,6 +97,8 @@ def prepare(args):
         write_private(destination / (name + ".key"), key_bytes(key))
         write_private(destination / (name + ".pem"), cert.public_bytes(serialization.Encoding.PEM))
         (folder / ".runtime/state").mkdir(mode=0o700)
+        for directory in ("caddy-data", "caddy-config"):
+            (folder / ".runtime/state" / directory).mkdir(mode=0o700)
     write_private(vm / ".runtime/secrets/db_password", secrets.token_urlsafe(32))
     write_private(vm / ".runtime/secrets/voice_key", Fernet.generate_key())
     write_private(gpu / ".runtime/secrets/event_key", Fernet.generate_key())

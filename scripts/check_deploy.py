@@ -26,6 +26,15 @@ def check(vm, gpu, demo):
     assert vm["services"]["api"]["environment"]["APP_MODE"] == mode
     assert gpu["services"]["worker"]["environment"]["APP_MODE"] == mode
     for stack, proxy in [(vm, "caddy"), (gpu, "proxy")]:
+        listener = stack["services"][proxy]
+        listener_uid = int(listener["user"].split(":")[0])
+        for secret in listener["secrets"]:
+            path = Path(stack["secrets"][secret["source"]]["file"])
+            assert path.stat().st_uid == listener_uid, "TLS proxy must own its private certificate/key mounts"
+        for volume in listener.get("volumes", []):
+            if volume["target"] in {"/data", "/config"}:
+                path = Path(volume["source"])
+                assert path.is_dir() and path.stat().st_uid == listener_uid and path.stat().st_mode & 0o200, "TLS proxy requires writable state owned by its configured UID"
         for name, service in stack["services"].items():
             if name != proxy:
                 assert not service.get("ports"), "Only the TLS proxy may publish host ports"

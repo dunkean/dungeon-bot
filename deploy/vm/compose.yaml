@@ -50,6 +50,7 @@ services:
   caddy:
     build: {context: ../.., dockerfile: deploy/vm/Dockerfile.web}
     restart: unless-stopped
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: [no-new-privileges:true]
@@ -63,7 +64,7 @@ services:
       - {target: 443, published: "${PUBLIC_HTTPS_PORT:-443}", host_ip: "${PUBLIC_BIND_IP:-0.0.0.0}", protocol: tcp}
       - {target: 8443, published: "${VM_PRIVATE_PORT:-8443}", host_ip: "${VM_PRIVATE_IP:?Set private VM bind IP}", protocol: tcp}
     secrets: [vm_cert, vm_key]
-    volumes: [caddy_data:/data, caddy_config:/config]
+    volumes: [./.runtime/state/caddy-data:/data, ./.runtime/state/caddy-config:/config]
     depends_on:
       api: {condition: service_healthy}
     logging: *logs
@@ -76,5 +77,3 @@ secrets:
   vm_key: {file: ./.runtime/secrets/vm.key}
 volumes:
   postgres_data:
-  caddy_data:
-  caddy_config:
