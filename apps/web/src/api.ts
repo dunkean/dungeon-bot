@@ -147,5 +147,6 @@ export type Health = {
     failure: string | null;
     accepted: number;
     fallbacks: number;
+    services?: Record<string, { available: boolean; failure?: string }>;
   };
 };

@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .text import CorrectionResult, RoutingDecision
+
 
 class Category(StrEnum):
     IN_CHARACTER = "IN_CHARACTER"
@@ -52,6 +54,8 @@ class Interpretation(BaseModel):
     needs_review: bool = True
     edits: list[str] = Field(default_factory=list, max_length=100)
     narrative_character_id: UUID | None = None
+    correction: CorrectionResult | None = None
+    routing: RoutingDecision | None = None
 
 
 class WorkerEvent(BaseModel):

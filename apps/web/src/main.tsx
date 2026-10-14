@@ -1690,6 +1690,17 @@ function Admin() {
             {status.data.privacy.failure && ` · ${status.data.privacy.failure}`}
           </p>
         )}
+        {Object.entries(status.data?.gpu.classification?.services || {}).map(
+          ([name, service]) => (
+            <p key={name}>
+              {name === "correction"
+                ? "Correction des transcriptions"
+                : "Tri des répliques"}{" "}
+              :{" "}
+              {service.available ? "disponible" : "indisponible ou non vérifié"}
+            </p>
+          ),
+        )}
       </section>
     </>
   );

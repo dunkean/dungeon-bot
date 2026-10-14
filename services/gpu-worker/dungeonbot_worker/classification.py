@@ -50,8 +50,14 @@ class Classifier:
         self.last_failure = None
         self.accepted = 0
         self.fallbacks = 0
+        self.text_services = None
+        if config.text_processing_mode == "split":
+            from .text_services import TextServices
+            self.text_services = TextServices(config)
 
     def health(self):
+        if self.text_services:
+            return self.text_services.health()
         return {
             "provider": self.config.llm_provider,
             "configured_model": self.config.llm_model,
@@ -68,6 +74,9 @@ class Classifier:
         Core audio readiness is independent: unavailable classification keeps the
         raw transcript and UNKNOWN instead of stopping audio ingestion.
         """
+        if self.text_services:
+            await self.text_services.probe()
+            return
         if self.config.llm_provider != "local":
             return
         if not await local_destination(self.config.llm_base_url):
@@ -83,7 +92,9 @@ class Classifier:
             self.available = False
             self.last_failure = "model_probe_failed"
 
-    async def classify(self, raw, dictionary, remote_opt_in=False):
+    async def classify(self, raw, dictionary, remote_opt_in=False, context=None):
+        if self.text_services:
+            return await self.text_services.classify(raw, dictionary, remote_opt_in, context)
         fallback = Interpretation(clean_text=raw)
         if self.config.llm_provider == "disabled":
             return fallback
@@ -94,6 +105,10 @@ class Classifier:
             self.fallbacks += 1
             self.last_failure = reason
             return fallback
+        schema = Interpretation.model_json_schema()
+        for field in ("correction", "routing"):
+            schema["properties"].pop(field, None)
+        schema["$defs"] = {"Category": schema["$defs"]["Category"]}
         payload = {
             "model": self.config.llm_model,
             "temperature": 0,
@@ -102,7 +117,7 @@ class Classifier:
                 "type": "json_schema",
                 "json_schema": {
                     "name": "utterance_interpretation",
-                    "schema": Interpretation.model_json_schema(),
+                    "schema": schema,
                 },
             },
             "messages": [
@@ -165,6 +180,7 @@ class Classifier:
                             if interpretation.clean_text != raw
                             else []
                         )
+                        interpretation.correction = interpretation.routing = None
                         return interpretation
                     except (httpx.HTTPError, ValidationError, ValueError, KeyError, IndexError, TypeError):
                         continue
@@ -178,4 +194,6 @@ class Classifier:
             return failed("timeout")
 
     async def close(self):
+        if self.text_services:
+            await self.text_services.close()
         await self.http.aclose()

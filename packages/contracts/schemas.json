@@ -1,4 +1,84 @@
 {
+  "CorrectionResult": {
+    "$defs": {
+      "TranscriptReference": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_revision": {
+            "minimum": 1,
+            "title": "Source Revision",
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "title": "Utterance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "utterance_id",
+          "source_revision"
+        ],
+        "title": "TranscriptReference",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "edits": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Edits",
+        "type": "array"
+      },
+      "model_id": {
+        "maxLength": 200,
+        "title": "Model Id",
+        "type": "string"
+      },
+      "schema_version": {
+        "const": 1,
+        "default": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "source": {
+        "$ref": "#/$defs/TranscriptReference"
+      },
+      "status": {
+        "enum": [
+          "accepted",
+          "unchanged",
+          "rejected",
+          "unavailable"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "text": {
+        "maxLength": 12000,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source",
+      "text",
+      "status",
+      "model_id"
+    ],
+    "title": "CorrectionResult",
+    "type": "object"
+  },
   "LedgerEvent": {
     "$defs": {
       "Category": {
@@ -314,6 +394,260 @@
       "payload"
     ],
     "title": "LedgerEvent",
+    "type": "object"
+  },
+  "RoutingDecision": {
+    "$defs": {
+      "RAGCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "maxLength": 12000,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "requires_access_check": {
+            "const": true,
+            "default": true,
+            "title": "Requires Access Check",
+            "type": "boolean"
+          },
+          "requires_revision_check": {
+            "const": true,
+            "default": true,
+            "title": "Requires Revision Check",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/$defs/TranscriptReference"
+          },
+          "target": {
+            "enum": [
+              "rules",
+              "campaign"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "themes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Themes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "query"
+        ],
+        "title": "RAGCandidate",
+        "type": "object"
+      },
+      "SemanticAxis": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "confidence"
+        ],
+        "title": "SemanticAxis",
+        "type": "object"
+      },
+      "TranscriptReference": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_revision": {
+            "minimum": 1,
+            "title": "Source Revision",
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "title": "Utterance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "utterance_id",
+          "source_revision"
+        ],
+        "title": "TranscriptReference",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "intent": {
+        "$ref": "#/$defs/SemanticAxis"
+      },
+      "model_id": {
+        "maxLength": 200,
+        "title": "Model Id",
+        "type": "string"
+      },
+      "needs_review": {
+        "default": true,
+        "title": "Needs Review",
+        "type": "boolean"
+      },
+      "rag_candidate": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RAGCandidate"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "schema_version": {
+        "const": 1,
+        "default": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "scope": {
+        "$ref": "#/$defs/SemanticAxis"
+      },
+      "source": {
+        "$ref": "#/$defs/TranscriptReference"
+      },
+      "status": {
+        "default": "accepted",
+        "enum": [
+          "accepted",
+          "unavailable"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "themes": {
+        "items": {
+          "$ref": "#/$defs/SemanticAxis"
+        },
+        "maxItems": 24,
+        "title": "Themes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "source",
+      "scope",
+      "intent",
+      "model_id"
+    ],
+    "title": "RoutingDecision",
+    "type": "object"
+  },
+  "TextRequest": {
+    "$defs": {
+      "TranscriptReference": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_revision": {
+            "minimum": 1,
+            "title": "Source Revision",
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "title": "Utterance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "utterance_id",
+          "source_revision"
+        ],
+        "title": "TranscriptReference",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "dictionary": {
+        "items": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Dictionary",
+        "type": "array"
+      },
+      "raw_text": {
+        "maxLength": 12000,
+        "minLength": 1,
+        "title": "Raw Text",
+        "type": "string"
+      },
+      "remote_opt_in": {
+        "default": false,
+        "title": "Remote Opt In",
+        "type": "boolean"
+      },
+      "schema_version": {
+        "const": 1,
+        "default": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "source": {
+        "$ref": "#/$defs/TranscriptReference"
+      },
+      "text": {
+        "maxLength": 12000,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      },
+      "themes": {
+        "items": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 24,
+        "title": "Themes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "source",
+      "raw_text",
+      "text"
+    ],
+    "title": "TextRequest",
     "type": "object"
   },
   "TimelineSnapshot": {
@@ -865,6 +1199,57 @@
         "title": "Category",
         "type": "string"
       },
+      "CorrectionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "edits": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Edits",
+            "type": "array"
+          },
+          "model_id": {
+            "maxLength": 200,
+            "title": "Model Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/$defs/TranscriptReference"
+          },
+          "status": {
+            "enum": [
+              "accepted",
+              "unchanged",
+              "rejected",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 12000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "text",
+          "status",
+          "model_id"
+        ],
+        "title": "CorrectionResult",
+        "type": "object"
+      },
       "Interpretation": {
         "additionalProperties": false,
         "properties": {
@@ -883,6 +1268,17 @@
             "maxLength": 12000,
             "title": "Clean Text",
             "type": "string"
+          },
+          "correction": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CorrectionResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "edits": {
             "items": {
@@ -909,12 +1305,161 @@
             "default": true,
             "title": "Needs Review",
             "type": "boolean"
+          },
+          "routing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RoutingDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
           "clean_text"
         ],
         "title": "Interpretation",
+        "type": "object"
+      },
+      "RAGCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "maxLength": 12000,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "requires_access_check": {
+            "const": true,
+            "default": true,
+            "title": "Requires Access Check",
+            "type": "boolean"
+          },
+          "requires_revision_check": {
+            "const": true,
+            "default": true,
+            "title": "Requires Revision Check",
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/$defs/TranscriptReference"
+          },
+          "target": {
+            "enum": [
+              "rules",
+              "campaign"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "themes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Themes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "query"
+        ],
+        "title": "RAGCandidate",
+        "type": "object"
+      },
+      "RoutingDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "$ref": "#/$defs/SemanticAxis"
+          },
+          "model_id": {
+            "maxLength": 200,
+            "title": "Model Id",
+            "type": "string"
+          },
+          "needs_review": {
+            "default": true,
+            "title": "Needs Review",
+            "type": "boolean"
+          },
+          "rag_candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RAGCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/$defs/SemanticAxis"
+          },
+          "source": {
+            "$ref": "#/$defs/TranscriptReference"
+          },
+          "status": {
+            "default": "accepted",
+            "enum": [
+              "accepted",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "themes": {
+            "items": {
+              "$ref": "#/$defs/SemanticAxis"
+            },
+            "maxItems": 24,
+            "title": "Themes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "scope",
+          "intent",
+          "model_id"
+        ],
+        "title": "RoutingDecision",
+        "type": "object"
+      },
+      "SemanticAxis": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "confidence"
+        ],
+        "title": "SemanticAxis",
         "type": "object"
       },
       "Source": {
@@ -993,6 +1538,33 @@
           "source_end_sample"
         ],
         "title": "Source",
+        "type": "object"
+      },
+      "TranscriptReference": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_revision": {
+            "minimum": 1,
+            "title": "Source Revision",
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "title": "Utterance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "utterance_id",
+          "source_revision"
+        ],
+        "title": "TranscriptReference",
         "type": "object"
       }
     },

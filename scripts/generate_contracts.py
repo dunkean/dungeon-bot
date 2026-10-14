@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from dungeonbot_contracts import LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent
+from dungeonbot_contracts.text import CorrectionResult, RoutingDecision, TextRequest
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--check", action="store_true")
@@ -14,7 +15,7 @@ root = Path(__file__).resolve().parents[1]
 output = root / "packages/contracts"
 schemas = {
     model.__name__: model.model_json_schema()
-    for model in (LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent)
+    for model in (LedgerEvent, TimelineSnapshot, UtteranceProjection, WorkerEvent, TextRequest, CorrectionResult, RoutingDecision)
 }
 
 

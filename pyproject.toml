@@ -14,7 +14,7 @@ dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0", "aiosqlite==0.21.0", "ruff==0.
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-pythonpath = ["apps/api", "packages/contracts", "services/gpu-worker", "scripts"]
+pythonpath = ["apps/api", "packages/contracts", "services/gpu-worker", "services/text-processing", "scripts"]
 testpaths = ["tests"]
 [tool.ruff]
 line-length = 110

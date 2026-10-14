@@ -173,8 +173,8 @@ def create_app(config=None):
             "failure": app.state.failure,
             "detail": app.state.failure_detail,
             "remote_llm": {
-                "enabled": config.remote_llm_enabled and config.llm_provider == "remote",
-                "provider": config.remote_llm_provider_label if config.llm_provider == "remote" else None,
+                "enabled": config.remote_llm_enabled and (config.llm_provider == "remote" or config.text_processing_mode == "split"),
+                "provider": config.remote_llm_provider_label if config.llm_provider == "remote" or config.text_processing_mode == "split" else None,
             },
             "metrics": {
                 "active_streams": len(engine.streams) if engine else 0,

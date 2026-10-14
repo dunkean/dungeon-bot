@@ -55,6 +55,12 @@ class WorkerSettings(BaseSettings):
     remote_llm_enabled: bool = False
     remote_llm_provider_label: str = ""
     llm_timeout_seconds: float = 3
+    text_processing_mode: Literal["legacy", "split"] = "legacy"
+    text_correction_url: str = "http://127.0.0.1:8003"
+    text_routing_url: str = "http://127.0.0.1:8004"
+    text_routing_model: str = "openjev"
+    text_routing_themes: list[str] = Field(default_factory=list, max_length=24)
+    text_service_timeout_seconds: float = Field(3, gt=0, le=30)
     max_clipping: float = Field(0.01, ge=0, le=1)
     min_snr_db: float = 10
 
@@ -71,7 +77,7 @@ class WorkerSettings(BaseSettings):
                 raise ValueError("loopback transport is development only")
             if "mock" in {self.asr_backend, self.diar_backend, self.embedding_backend}:
                 raise ValueError("mock models forbidden in production")
-        if self.llm_provider == "remote" and (
+        if (self.llm_provider == "remote" or (self.text_processing_mode == "split" and self.remote_llm_enabled)) and (
             not self.remote_llm_enabled or not self.remote_llm_provider_label
         ):
             raise ValueError("remote LLM requires explicit opt-in and disclosed provider")

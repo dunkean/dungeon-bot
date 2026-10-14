@@ -1,8 +1,8 @@
 SHELL := /bin/bash
-PYTHONPATH := apps/api:packages/contracts:services/gpu-worker
+PYTHONPATH := apps/api:packages/contracts:services/gpu-worker:services/text-processing
 export PYTHONPATH
 
-.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install qwen-install deploy-check
+.PHONY: setup api worker web text-correction text-routing test check contracts fixture multimic-fixtures gpu-install qwen-install deploy-check
 setup:
 	uv sync
 	uv run python scripts/setup_local.py --mode demo
@@ -14,11 +14,15 @@ worker:
 	uv run uvicorn dungeonbot_worker.main:app_factory --factory --host 127.0.0.1 --port 8091 --no-access-log
 web:
 	cd apps/web && npm run dev
+text-correction:
+	uv run uvicorn dungeonbot_text.apps:correction_app_factory --factory --host 127.0.0.1 --port 8003 --no-access-log
+text-routing:
+	uv run uvicorn dungeonbot_text.apps:routing_app_factory --factory --host 127.0.0.1 --port 8004 --no-access-log
 test:
 	uv run pytest -q
 	cd apps/web && npm test
 check:
-	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr deploy scripts tests
+	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr services/text-processing deploy scripts tests
 	uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
 	uv run python scripts/generate_contracts.py --check
 	cd apps/web && npm run typecheck && npm run build

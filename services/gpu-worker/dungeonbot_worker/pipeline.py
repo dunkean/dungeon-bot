@@ -87,7 +87,8 @@ class SessionPipeline:
         classification_tasks = [task for task, device in list(self.task_devices.items()) if device.session_id == session_id]
         if classification_tasks:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.gather(*classification_tasks), self.config.llm_timeout_seconds + 1)
+                timeout = 2 * self.config.text_service_timeout_seconds if self.config.text_processing_mode == "split" else self.config.llm_timeout_seconds
+                await asyncio.wait_for(asyncio.gather(*classification_tasks), timeout + 1)
         await self.delivery.drain(8)
         return {"flushed": True}
 
@@ -228,8 +229,11 @@ class SessionPipeline:
         }
 
     async def interpret(self, device, evidence, expected_text):
+        context = {"session_id": device.session_id, "utterance_id": evidence.utterance_id,
+                   "source_revision": self.revisions.get(evidence.utterance_id, 1)}
         interpretation = await self.classifier.classify(
-            expected_text, device.dictionary, device.remote_opt_in
+            expected_text, device.dictionary, device.remote_opt_in,
+            **({"context": context} if self.config.text_processing_mode == "split" else {}),
         )
         async with self.lock:
             if device.erased or evidence.text != expected_text:
@@ -239,6 +243,7 @@ class SessionPipeline:
             )
             values = self.values(evidence)
             values["model_id"] = (
+                self.config.text_routing_model if self.config.text_processing_mode == "split" else
                 self.config.llm_model if self.config.llm_provider != "disabled" else "classification-disabled"
             )
             await self.delivery.publish(
@@ -246,7 +251,7 @@ class SessionPipeline:
                     device.session_id,
                     "utterance.classification",
                     evidence.utterance_id,
-                    interpretation=interpretation.model_dump(mode="json"),
+                    interpretation=interpretation.model_dump(mode="json", exclude_none=True),
                     **values,
                 )
             )
