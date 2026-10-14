@@ -161,6 +161,8 @@ async def worker_hello(ws, session_id, device_id, actor):
                     m.SessionParticipant.left_at.is_(None),
                     m.VoiceProfile.revoked_at.is_(None),
                     (m.VoiceProfile.expires_at.is_(None) | (m.VoiceProfile.expires_at > now())),
+                    select(m.Consent.id).where(m.Consent.person_id == m.VoiceProfile.person_id,
+                                              m.Consent.scope == "capture", m.Consent.withdrawn_at.is_(None)).exists(),
                 )
             )
         ).all()

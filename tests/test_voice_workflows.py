@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 from conftest import Browser, lobby, prepare, register
 from dungeonbot import models as m
+from dungeonbot.privacy import dispatch_commands
+from dungeonbot.realtime import worker_hello
 from dungeonbot_worker.config import WorkerSettings
 from dungeonbot_worker.pipeline import probe_voice
 from sqlalchemy import func, select
@@ -70,8 +72,9 @@ async def test_participant_cannot_dispute_partial_or_other_session(client, app):
     assert (await client.post(path.replace(utterance_id, str(uuid4())), json={"expected_revision": 1})).status_code == 404
 
 
-async def enrolled_profile(client):
-    await register(client)
+async def enrolled_profile(client, register_user=True):
+    if register_user:
+        await register(client)
     await client.post("/api/v1/consents", json={"scope": "voiceprint", "granted": True})
     attempt = (await client.post("/api/v1/voice-profiles/enroll/start", json={})).json()["attempt_id"]
     for _ in range(3):
@@ -153,3 +156,38 @@ async def test_voice_probe_never_extracts_biometrics_for_rejected_audio(expected
     assert result["status"] == expected
     assert bool(extracted) == (expected in {"matched", "unknown"})
     assert "embeddings" not in result and "person_id" not in result
+
+
+async def test_capture_withdrawal_removes_global_candidates_and_rejects_late_biometric_attribution(client, app):
+    _, session_id = await lobby(client)
+    profile_id = await enrolled_profile(client, register_user=False)
+    person_id = (await client.get("/api/v1/me")).json()["person"]["id"]
+    ws = SimpleNamespace(app=app)
+    assert (await worker_hello(ws, session_id, str(uuid4()), None))["candidates"] == []
+    await prepare(client, session_id)
+    await client.post(f"/api/v1/sessions/{session_id}/start")
+    assert len((await worker_hello(ws, session_id, str(uuid4()), None))["candidates"]) == 1
+    controls = []
+    async def control(payload):
+        controls.append(dict(payload))
+        return {"revoked": True, "refreshed": True}
+    app.state.gpu.control = control
+    assert (await client.post("/api/v1/consents", json={"scope": "capture", "granted": False})).status_code == 200
+    assert (await worker_hello(ws, session_id, str(uuid4()), None))["candidates"] == []
+    assert (await client.get("/api/v1/voice-profiles/me")).json()[0]["id"] == profile_id
+    await dispatch_commands(app)
+    assert any(command["action"] == "revoke_person" and command["person_id"] == person_id for command in controls)
+    assert all(command.get("candidate") is None for command in controls if command["action"] == "refresh_person")
+    payload = {"session_id": session_id, "utterance_id": str(uuid4()), "person_id": person_id,
+               "start_ms": 0, "end_ms": 1000, "revision": 1, "text": "Pas de nouvelle attribution biométrique",
+               "event_type": "utterance.final", "idempotency_key": "after-capture-consent-withdrawal"}
+    headers = {"Authorization": "Bearer " + app.state.config.service_secret}
+    response = await client.post("/internal/worker-events", json=payload, headers=headers)
+    assert response.status_code == 200
+    row = (await client.get(f"/api/v1/sessions/{session_id}/snapshot")).json()["utterances"][0]
+    assert row["person_id"] is None and row["needs_review"]
+    controls.clear()
+    await client.post("/api/v1/consents", json={"scope": "capture", "granted": True})
+    await dispatch_commands(app)
+    assert any(command.get("candidate", {}).get("person_id") == person_id for command in controls if command.get("candidate"))
+    assert len((await worker_hello(ws, session_id, str(uuid4()), None))["candidates"]) == 1

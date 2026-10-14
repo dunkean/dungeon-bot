@@ -209,6 +209,11 @@ async def dispatch_commands(app):
                         m.Consent.withdrawn_at.is_(None),
                         m.VoiceProfile.expires_at.is_(None) | (m.VoiceProfile.expires_at > now()),
                     ))
+                    capture = await db.scalar(select(m.Consent.id).where(
+                        m.Consent.person_id == person, m.Consent.scope == "capture", m.Consent.withdrawn_at.is_(None),
+                    ))
+                    if not capture:
+                        profile = None
                     payload["candidate"] = {
                         "person_id": person, "model_id": profile.model_id,
                         "embeddings": json.loads(Fernet(app.state.config.voice_encryption_key.encode()).decrypt(profile.embedding_ciphertext)),

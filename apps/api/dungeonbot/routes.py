@@ -952,6 +952,8 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
             )
             db.add(active)
         await audit_person(db, actor.person.id, "consent.granted", {"scope": data.scope})
+        if data.scope == "capture" and await db.scalar(select(m.VoiceProfile.id).where(m.VoiceProfile.person_id == actor.person.id)):
+            db.add(m.WorkerCommand(payload_json={"action": "refresh_person", "person_id": actor.person.id}))
     else:
         all_active = (
             await db.scalars(
@@ -965,6 +967,8 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
         for row in all_active:
             row.withdrawn_at = now()
         await remember_erasure(db, "consent", [row.id for row in all_active])
+        if data.scope == "capture":
+            db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
         if data.scope == "voiceprint":
             db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
             await db.execute(
@@ -991,7 +995,7 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
                     await db.execute(delete(m.RetainedAudio).where(m.RetainedAudio.device_id == device.id))
         await audit_person(db, actor.person.id, "consent.withdrawn", {"scope": data.scope})
     await db.commit()
-    if not data.granted and data.scope == "voiceprint":
+    if not data.granted and data.scope in {"voiceprint", "capture"}:
         try:
             await request.app.state.gpu.control({"action": "revoke_person", "person_id": actor.person.id})
         except httpx.HTTPError:

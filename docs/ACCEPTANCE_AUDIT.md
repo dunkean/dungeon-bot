@@ -37,7 +37,7 @@ Références : les deux documents de spécification à la racine, notamment les 
 | Logs privés, request ID, secrets/ACL/CSRF/rates | Journaux route modèle sans query/body ; tests audit et sécurité | Vérifié. API mono-processus pour rate limits/WS ; déploiement multi-processus nécessiterait coordination. |
 | Deux stacks indépendantes et Caddy | `deploy/vm`, `deploy/gpu`, PKI, secrets fichiers, volumes privés, profils ASR | Test CI des deux stacks CPU/TLS/PCM réussi : run 38524887743. Images GPU construites, pas d’inférence CUDA conteneur ici. |
 | VM/WSL/réseau/pare-feu documentés | `DEPLOY.md`, bind privé, seul proxy VM public | Livré ; aucune modification de box ni publication effective effectuée. |
-| Contrats, migrations, CI, lockfiles | Pydantic→TS généré, Alembic, GitHub Actions | 128 tests PostgreSQL, 127 SQLite + 1 skip, 6 Vitest, 5 E2E démo et 1 E2E GPU local passés. |
+| Contrats, migrations, CI, lockfiles | Pydantic→TS généré, Alembic, GitHub Actions | 129 tests PostgreSQL, 128 SQLite + 1 skip, 6 Vitest, 5 E2E démo et 1 E2E GPU local passés. |
 | Mesures latence/erreurs/ressources et ground truth | Harness WS, WER/CER/DER/JER, annotations, trous/overlaps/dedupe | Livré ; replays TTS peu nombreux. Plusieurs cibles dépassées, pas de SLO qualifié. |
 | Licences et protection biométrique | Notices modèles/runbooks, `PRIVACY.md` | Documenté ; revue juridique et contexte réel à évaluer par l’exploitant. |
 | Futur RAG/wiki/GM | Schémas extensibles et provenance | Hors périmètre explicitement ; aucune plateforme future prétendue implémentée. |

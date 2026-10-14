@@ -237,7 +237,14 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
                 (VoiceProfile.expires_at.is_(None) | (VoiceProfile.expires_at > now())),
             )
         )
-        if not current_profile:
+        capture = await db.scalar(select(Consent.id).where(
+            Consent.person_id == person_id, Consent.scope == "capture", Consent.withdrawn_at.is_(None),
+        ))
+        participant = await db.scalar(select(SessionParticipant.id).where(
+            SessionParticipant.session_id == session_id, SessionParticipant.person_id == person_id,
+            SessionParticipant.left_at.is_(None),
+        ))
+        if not current_profile or not capture or not participant:
             # Reject stale cached biometric attribution after revocation. Human corrections
             # use a separate path and remain possible without voiceprint consent.
             person_id = None
