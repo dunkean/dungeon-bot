@@ -15,7 +15,10 @@ class Database:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA busy_timeout=10000")
 
-        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False, info={
+            "erasure_journal_dir": config.erasure_journal_dir,
+            "voice_encryption_key": config.voice_encryption_key,
+        })
 
 
 async def get_db(request):

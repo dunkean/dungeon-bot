@@ -12,6 +12,7 @@ from sqlalchemy import delete, or_, select, update
 
 from . import models as m
 from .domain import append_event, lock_session
+from .erasure_journal import ErasureJournal
 from .security import digest
 
 
@@ -28,6 +29,10 @@ async def lock_person(db, person_id):
 async def remember_erasure(db, kind, identifiers):
     for identifier in sorted(set(identifiers)):
         hashed = digest(str(identifier))
+        # Write-ahead intent survives a lost DB or a commit failure. Only
+        # authorized erasure paths call this after validating their scope.
+        if db.info.get("erasure_journal_dir"):
+            ErasureJournal(db.info["erasure_journal_dir"], db.info["voice_encryption_key"]).write(kind, hashed)
         if not await db.scalar(select(m.ErasureTombstone.id).where(
             m.ErasureTombstone.kind == kind, m.ErasureTombstone.target_hash == hashed
         )):
@@ -48,6 +53,7 @@ async def queue_erasure(db, *, person_ids=(), stream_ids=(), session_ids=()):
 async def was_erased(db, message):
     identifiers = {
         "session": [message.session_id],
+        "sealed_session": [message.session_id],
         "person": [message.person_id] if message.person_id else [],
         "utterance": [message.utterance_id] if message.utterance_id else [],
         "stream": [source.stream_id for source in message.sources],
@@ -99,7 +105,7 @@ def redact_json(value, targets):
     return None if isinstance(value, str) and value in targets else value
 
 
-async def erase_person(db, person_id, user_id=None):
+async def erase_person(db, person_id, user_id=None, *, restoring=False):
     await lock_person(db, person_id)
     streams, utterances, sessions = await affected_material(db, person_id)
     for session_id in sessions:
@@ -112,9 +118,34 @@ async def erase_person(db, person_id, user_id=None):
     if user_id:
         targets.add(user_id)
     await remember_erasure(db, "person", [person_id])
+    await erase_material(db, streams, utterance_ids, sessions, targets, user_id, person_ids=[person_id])
+    await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person_id))
+    # Consent FK is RESTRICT; delete profiles before their owning person.
+    await db.execute(delete(m.Person).where(m.Person.id == person_id))
+    if user_id:
+        owns = await db.scalar(select(m.Campaign.id).where(m.Campaign.owner_user_id == user_id).limit(1))
+        if restoring and owns:
+            # An old snapshot can predate a transfer. Retain an inactive,
+            # non-personal FK placeholder; the operator assigns a current owner.
+            from .security import DUMMY_HASH
+            await db.execute(delete(m.AuthSession).where(m.AuthSession.user_id == user_id))
+            await db.execute(update(m.User).where(m.User.id == user_id).values(
+                email=f"erased-{user_id.replace('-', '')}@invalid.invalid", password_hash=DUMMY_HASH,
+                is_active=False, is_admin=False, email_verified_at=None,
+            ))
+        else:
+            await db.execute(delete(m.User).where(m.User.id == user_id))
+    return {"affected_utterances": len(utterance_ids), "affected_microphones": len(streams)}
+
+
+async def erase_material(db, streams, utterance_ids, sessions, targets=(), user_id=None, *, person_ids=()):
+    targets = set(targets) | set(streams) | set(utterance_ids)
+    for session_id in sorted(set(sessions)):
+        await lock_session(db, session_id)
     await remember_erasure(db, "stream", streams)
     await remember_erasure(db, "utterance", utterance_ids)
-    await queue_erasure(db, person_ids=[person_id], stream_ids=streams)
+    if streams or person_ids:
+        await queue_erasure(db, person_ids=person_ids, stream_ids=streams)
     if utterance_ids:
         await db.execute(delete(m.Utterance).where(m.Utterance.id.in_(utterance_ids)))
     if streams:
@@ -140,19 +171,13 @@ async def erase_person(db, person_id, user_id=None):
         async for row in revisions:
             row.editor_id = None
             row.metadata_json = {}
-    await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person_id))
-    # Consent FK is RESTRICT; delete profiles before their owning person.
-    await db.execute(delete(m.Person).where(m.Person.id == person_id))
-    if user_id:
-        await db.execute(delete(m.User).where(m.User.id == user_id))
     for session_id in sessions:
         await append_event(db, session_id, "privacy.erased", {"resync_required": True}, f"erasure:{m.uid()}")
-    return {"affected_utterances": len(utterance_ids), "affected_microphones": len(streams)}
 
 
-async def erase_session(db, session_id):
+async def erase_session(db, session_id, *, restoring=False):
     session = await lock_session(db, session_id)
-    if session.status in {"LIVE", "PAUSED", "STOPPING"}:
+    if not restoring and session.status in {"LIVE", "PAUSED", "STOPPING"}:
         raise HTTPException(409, "Arrêtez la capture avant suppression")
     guests = list((await db.scalars(select(m.Person.id).where(m.Person.owner_session_id == session_id))).all())
     streams = list((await db.scalars(select(m.CaptureDevice.id).where(m.CaptureDevice.session_id == session_id))).all())

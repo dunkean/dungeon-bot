@@ -102,3 +102,7 @@ Pour une voix humaine consentie, utiliser `DUNGEONBOT_TEST_AUDIO_SOURCE=consente
 Depuis « Ma voix », télécharger ses données ou consulter la portée d’un effacement définitif. Un compte propriétaire doit transférer ou supprimer ses campagnes auparavant, depuis leur écran. L’effacement purge aussi les fragments de microphones partagés ; il est propagé aux autres vues et au worker via une commande durable. Voir [PRIVACY.md](PRIVACY.md) pour les limites de sauvegardes/copies et les durées exactes. Quitter l’enrôlement annule la prise en cours sans l’envoyer.
 
 Les scénarios E2E créent des comptes et respectent le rate-limit d’inscription : les exécuter sur des services/base de test dédiés. Une série complète compte quatre scénarios sans GPU ; l’inférence matérielle exige l’activation séparée documentée plus haut.
+
+## Sauvegardes et opérations locales
+
+Les scripts `scripts/database_backup.py` et `scripts/manage.py` fonctionnent sans Docker. Voir [BACKUP_RESTORE.md](BACKUP_RESTORE.md) pour générer la clé séparée, sauvegarder, restaurer dans une cible neuve avec le registre d’effacement courant et réattribuer les droits. `grant-admin` ouvre les diagnostics uniquement ; il ne donne aucun accès implicite aux chroniques. Une base PostgreSQL doit disposer de clients PG compatibles pour ces opérations.

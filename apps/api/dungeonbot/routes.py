@@ -28,7 +28,7 @@ from .domain import (
     utterance_json,
     validate_attribution,
 )
-from .privacy import erase_session, lock_person, was_erased
+from .privacy import erase_session, lock_person, remember_erasure, was_erased
 from .security import (
     DUMMY_HASH,
     Principal,
@@ -955,6 +955,7 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
         ).all()
         for row in all_active:
             row.withdrawn_at = now()
+        await remember_erasure(db, "consent", [row.id for row in all_active])
         if data.scope == "voiceprint":
             db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
             await db.execute(
@@ -1069,6 +1070,8 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
         raise HTTPException(422, "Parole claire insuffisante ; recommencez")
     await lock_person(db, actor.person.id)
     attempt = await get_attempt(db, data.attempt_id, actor)
+    prior_profiles = list((await db.scalars(select(m.VoiceProfile.id).where(m.VoiceProfile.person_id == actor.person.id))).all())
+    await remember_erasure(db, "profile", prior_profiles)
     await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == actor.person.id))
     profile = m.VoiceProfile(
         person_id=actor.person.id,
@@ -1158,6 +1161,7 @@ async def delete_profile(profile_id: UUID, request: Request, db: DB, actor: Acto
     profile = await db.get(m.VoiceProfile, str(profile_id))
     if not profile or profile.person_id != actor.person.id:
         raise HTTPException(404, "Profil introuvable")
+    await remember_erasure(db, "profile", [profile.id])
     await db.delete(profile)
     db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": actor.person.id}))
     await audit_person(db, actor.person.id, "profile.deleted", {"profile_id": str(profile_id)})
@@ -1432,6 +1436,8 @@ async def export(session_id: UUID, db: DB, actor: Actor, format: Literal["json",
 @router.delete("/sessions/{session_id}/retained-audio", status_code=204)
 async def purge_audio(session_id: UUID, db: DB, actor: Actor):
     await session_access(db, str(session_id), actor, True)
+    ids = list((await db.scalars(select(m.RetainedAudio.id).where(m.RetainedAudio.session_id == str(session_id)))).all())
+    await remember_erasure(db, "audio", ids)
     await db.execute(delete(m.RetainedAudio).where(m.RetainedAudio.session_id == str(session_id)))
     await append_event(db, str(session_id), "audio.deleted", {}, f"purge:{secret()}")
     await db.commit()

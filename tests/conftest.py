@@ -48,6 +48,7 @@ async def app(tmp_path):
         voice_encryption_key=Fernet.generate_key().decode(),
         gpu_url="http://127.0.0.1:8091",
         gpu_private_transport="loopback",
+        erasure_journal_dir=str(tmp_path / "erasure-journal"),
     )
     app = create_app(config, FakeGPU())
     schema = "test_" + uuid4().hex if config.database_url.startswith("postgresql") else None

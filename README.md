@@ -18,7 +18,7 @@ make web
 
 Ouvrir **http://localhost:5173**. La configuration générée est une démonstration explicite : les vrais octets microphone circulent, les phrases `[DÉMO]` sont synthétiques. Aucune transcription fictive n'est affichée comme une inférence réelle.
 
-[Lancement local et modèles réels](docs/LOCAL_RUN.md) · [preuves matérielles](docs/GPU_EVIDENCE.md) · [suivi des exigences](docs/IMPLEMENTATION_STATUS.md) · [effacement et rétention](docs/PRIVACY.md)
+[Lancement local et modèles réels](docs/LOCAL_RUN.md) · [preuves matérielles](docs/GPU_EVIDENCE.md) · [suivi des exigences](docs/IMPLEMENTATION_STATUS.md) · [effacement et rétention](docs/PRIVACY.md) · [sauvegarde/restauration](docs/BACKUP_RESTORE.md)
 
 ## Ce qui fonctionne et a été vérifié
 
@@ -26,15 +26,15 @@ Ouvrir **http://localhost:5173**. La configuration générée est une démonstra
 - Personnes et personnages séparés, groupes de plusieurs personnes derrière un micro, consentements individuels, enrôlement contrôlé côté GPU, profils/extraits chiffrés et supprimables, rétention.
 - Interface française responsive, permission micro et AudioWorklet PCM16 16kHz avec filtre anti-repliement, synchronisation horloges, relais authentifié, signaux de perte, WS de relecture.
 - Journal durable et idempotent, provenance, révisions ASR conservées, corrections humaines prioritaires, snapshots/replay paginés, timeline virtualisée et exports JSON/Markdown/TXT.
-- Export personnel, effacement de compte/invité et des dérivés partagés, tombstones de replay, commandes GPU durables, invalidation du spool/caches, transfert de campagne. Les sauvegardes restent un chantier opérationnel ouvert.
-- **71 tests Python** sur PostgreSQL et SQLite, **6 tests Vitest**, typage Python/TypeScript et build web réussis. Scénarios Playwright : capture partagée/revisions/replay/effacement invité, historique long, export/effacement de compte, annulation d’enrôlement. Le scénario GPU réel est séparé et sauté sans activation explicite.
+- Export personnel, effacement de compte/invité et des dérivés partagés, tombstones de replay, commandes GPU durables, invalidation du spool/caches, transfert de campagne. Sauvegardes chiffrées et restaurations locales avec registre d’effacement testées sur PostgreSQL et SQLite ; réplication hors machine à organiser.
+- **78 tests Python** sur PostgreSQL ; **77 réussis et 1 test PostgreSQL sauté** dans la série SQLite, **6 tests Vitest**, typage Python/TypeScript et build web réussis. Scénarios Playwright : capture partagée/revisions/replay/effacement invité, historique long, export/effacement de compte, annulation d’enrôlement. Le scénario GPU réel est séparé et sauté sans activation explicite.
 - Extraction réelle WeSpeaker ONNX CPU ; forwards réels Nemotron streaming **RTX 4090** sur signal synthétique. Cela ne constitue pas un benchmark d'identification humaine.
 
 ## Travail restant — objectif toujours actif
 
 Voxtral/vLLM et le pipeline Silero/Nemotron/WeSpeaker sont exécutés réellement ; Chromium → VM → worker réel → PostgreSQL → replay/export a été vérifié sur une voix française TTS. Le LLM local a produit des réponses JSON sûres et des replis explicites, mais sa précision de catégorisation n'est pas qualifiée. Qwen ASR isolé et faster-whisper CUDA restent non validés sur matériel. Aucun taux biométrique humain ni capacité/latence 8–12 micros revendiqués ; les tests actuels de fusion utilisent des données synthétiques.
 
-Restent notamment le harness/benchmark multi-mic, les scripts sauvegarde/restauration avec registre d'effacement, la recherche sur toute la chronique et les deux stacks optionnelles/runbook box. La CI vérifie déjà PostgreSQL, SQLite, Python, web et E2E démo. Pas de SMTP configuré : pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
+Restent notamment le harness/benchmark multi-mic, la recherche sur toute la chronique et les deux stacks optionnelles/runbook box. La CI vérifie déjà PostgreSQL, SQLite, Python, web et E2E démo. Pas de SMTP configuré : pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
 
 ## Sécurité et architecture
 

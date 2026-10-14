@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     max_devices_per_session: int = 12
     voice_sample_days: int = 7
     retention_interval_seconds: int = 3600
+    erasure_journal_dir: str = "data/erasure-journal"
 
     @model_validator(mode="after")
     def safe_production(self):

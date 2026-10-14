@@ -24,6 +24,14 @@ def create_app(config: Settings | None = None, gpu=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        from .erasure_journal import ErasureJournal
+        from .restore_privacy import apply_journal, synchronize_journal
+
+        journal = ErasureJournal(config.erasure_journal_dir, config.voice_encryption_key)
+        async with app.state.db.sessions() as db:
+            await synchronize_journal(db, journal)
+            await apply_journal(db, journal)
+            await db.commit()
         task = asyncio.create_task(retention_loop(app))
         privacy_task = asyncio.create_task(command_loop(app))
         yield
