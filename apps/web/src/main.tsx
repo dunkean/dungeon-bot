@@ -1016,12 +1016,13 @@ function SessionPage({
         </span>
         <strong>{capture.status}</strong>
         <meter
+          aria-live="off"
           min={0}
           max={0.3}
           value={capture.level}
           aria-label="Niveau du microphone"
         />
-        <span>
+        <span aria-live="off">
           Niveau :{" "}
           {capture.level > 0
             ? Math.round(20 * Math.log10(capture.level)) + " dBFS"
@@ -1048,7 +1049,7 @@ function SessionPage({
       )}
       {s.settings.remote_llm_opt_in && (
         <p className="alert">
-          Texte destiné au LLM distant autorisé :{" "}
+          Autorisation d’envoi distant dans ce lobby. Prestataire actif :{" "}
           {gpu.data?.remote_llm?.provider ||
             "prestataire non annoncé — ne donnez pas ce consentement"}
         </p>
@@ -1489,7 +1490,8 @@ function UtteranceRow({
             >
               <label>
                 Texte
-                <textarea aria-label="Texte"
+                <textarea
+                  aria-label="Texte"
                   name="text"
                   defaultValue={u.text}
                   required

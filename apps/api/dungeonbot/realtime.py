@@ -339,6 +339,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     await ws.send_json({"type": "start_ack", "anchor_ms": anchor_ms})
                 elif kind in {"mute", "unmute", "pause", "resume", "device_change"}:
                     muted = kind in {"mute", "pause", "device_change"}
+                    tracker = PacketTracker()
                     async with ws.app.state.db.sessions() as db:
                         device = await db.get(m.CaptureDevice, device_id)
                         await check_device_consents(db, device)
@@ -394,6 +395,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     if session.status in {"ENDED", "STOPPING"}:
                         break
                 last_check = monotonic()
+            capture_state = ws.app.state.session_states.get(session_id, capture_state)
             if capture_state != "LIVE" or muted:
                 continue
             if sender_task and sender_task.done():

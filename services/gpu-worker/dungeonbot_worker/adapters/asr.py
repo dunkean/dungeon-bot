@@ -24,8 +24,8 @@ class VoxtralBackend:
 
     async def warmup(self):
         stream = await self.open(lambda _: asyncio.sleep(0))
-        await stream.feed(b"\0" * 16000)
-        await stream.finish()
+        await stream.feed(b"\0" * 64000)
+        await stream.finish(timeout=30)
 
     async def open(self, callback):
         stream = VoxtralStream(self, callback)
@@ -65,6 +65,8 @@ class VoxtralStream:
                 event = json.loads(raw)
                 kind = event.get("type")
                 if kind == "transcription.delta":
+                    if not event["delta"]:
+                        continue
                     self.text += event["delta"]
                     await self.callback(ASRUpdate(self.text, False, self.backend.model_id))
                 elif kind == "transcription.replace":
@@ -93,10 +95,10 @@ class VoxtralStream:
             2,
         )
 
-    async def finish(self):
+    async def finish(self, timeout=8):
         try:
             await self.ws.send(json.dumps({"type": "input_audio_buffer.commit", "final": True}))
-            await asyncio.wait_for(self.done.wait(), 8)
+            await asyncio.wait_for(self.done.wait(), timeout)
             if self.error:
                 raise self.error
         finally:

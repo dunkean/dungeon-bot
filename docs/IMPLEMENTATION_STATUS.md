@@ -36,15 +36,32 @@ Aucun modèle du projet ni runtime d'inférence vérifié à ce stade.
 - Playwright : 1 scénario complet réussi en 9,5 s (inscription, invité, consentement partagé, PCM navigateur→VM→worker, partial/final, correction, pause/reprise, relecture, export, fin).
 - Worker avec vraies intégrations Voxtral vLLM realtime, Nemotron Transformers streaming, WeSpeaker ONNX/Silero, fallback Whisper, Qwen isolé et LLM JSON conservateur. Ses événements non acquittés sont chiffrés/stockés jusqu'à l'ACK PostgreSQL.
 - Nemotron streaming exécuté réellement sur RTX 4090 et WeSpeaker ONNX CPU exécuté : voir GPU_EVIDENCE.md. Précision humaine non mesurée.
-- Voxtral vLLM 0.31.0 et poids téléchargés ; première initialisation échouée au cache KV. Nouvel essai avec ordre PCI explicite et contexte borné 4096 en cours ; journal /tmp/dungeonbot-voxtral.log et processus tool session  live à vérifier.
+- Voxtral vLLM 0.31.0 et poids téléchargés ; première initialisation échouée au cache KV. Second essai avec ordre PCI explicite et contexte borné 4096 réussi ; transcription réelle française TTS progressive/finale exécutée. Service vLLM encore vivant : handle exec 31553, journal /tmp/dungeonbot-voxtral.log, API loopback port 8000.
 - Dépôt GitHub privé créé et premier socle poussé : https://github.com/dunkean/dungeon-bot.
 
 ## Actions suivantes qui restent nécessaires
 
-1. Vérifier l'essai Voxtral vivant, corriger son erreur d'initialisation si nécessaire, exécuter une transcription réelle puis un smoke de toute la chaîne réelle. Ne pas confondre chargement poids et inférence réussie.
+1. Vérifier le service Voxtral vivant (exec 31553) puis exécuter un smoke de toute la chaîne réelle avec Nemotron/Silero/embeddings. Le smoke adaptateur Voxtral est passé sur voix TTS française ; ne pas le confondre avec la qualification humaine multi-mic.
 2. Tests voix françaises et scénarios multi-mic ; Silero/LLM/fallback/Qwen réellement chargés, calibration et harness/benchmarks. Aucun SLO revendiqué.
 3. Validation sur PostgreSQL réel et extension tests WS, panne GPU, mémoire bornée, consentement/rétention ; migrations restore/backup.
 4. Renforcer UI (suppression/export personnel, gestion appareils après reconnexion, auto-scroll contrôlé, statut fiable au mute/pause) et modulariser les grands fichiers de vues/routes.
 5. CI + lint frontend, smoke reproductibles, captures visuelles/accessibilité mobile, tests autorisations depuis navigateur.
 6. Docker VM/GPU optionnels à la fin, Caddy et runbook VM/WSL, secrets/pare-feu, vérification Compose. Docker actuellement non disponible dans WSL.
 7. Audit requirement-by-requirement final. L'objectif complet n'est pas atteint : plusieurs preuves/artefacts restent manquants.
+
+## Processus locaux à reprendre sans duplication
+
+- API démo : exec 78675, port 8090 (rechargée après migrations/contrats/rédaction des logs).
+- Worker démo : exec 93641, port 8091.
+- Web Vite : exec 19896, http://localhost:5173.
+- vLLM réel : exec 31553, port 8000 ; GPU 1 en ordre PCI, contexte 4096, eager, utilisation 0,45.
+
+La fixture TTS française de test est /tmp/dungeonbot-fr-synthetic.wav ; eSpeak extrait sous /tmp/dungeonbot-tts sans installation système. Les secrets locaux .env/.env.gpu ne sont pas versionnés.
+
+Dernières preuves : migrations PostgreSQL réelles + 47 tests sur PostgreSQL et SQLite, compteurs bigint ; 6 tests web, lint/typage/build ; Playwright réexécuté après reload de l'API : réussi en 7,4 s. Uvicorn journalisait les query tickets WS malgré --no-access-log : filtres de rédaction ajoutés et vérifiés, paramètres SQL masqués. Pipeline ML réel combiné validé sur TTS français avec sink mémoire (pas encore la persistance VM réelle).
+
+Suite étendue à 47 tests : conservation du locuteur secondaire après overlap et limite d'un ASR par micro ; garde LLM refusant une destination publique en mode local ; protection des noms/hésitations et signes numériques contre le nettoyage automatique. Proxy d'environnement désactivé pour les transports privés. CI ajoutée (PostgreSQL 16 + SQLite + web + E2E démo), résultat distant à vérifier après push.
+
+Priorités de l'audit suivant : recalage effectif des ancres audio après suspension et dérive (les estimations NTP seules ne suffisent pas), snapshot/replay paginé pour les longues chroniques, réparation/réutilisation des appareils après reload, quotas sur microphones actifs et conservation des personnages déclarés dans les projections. Ces points restent ouverts ; le scénario actuel de démonstration court ne les prouve pas.
+
+PostgreSQL de test est lancé sans installation système dans /tmp/dungeonbot-postgres, sur 127.0.0.1:55432, base/utilisateur dungeonbot_test. Uniquement des données de tests isolées par schéma y sont créées ; aucun .env applicatif remplacé par cette base.

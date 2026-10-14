@@ -1,6 +1,6 @@
 # Lancement local prioritaire
 
-Prérequis : Python 3.12, `uv`, Node >=22.21 et npm. Docker est facultatif et n'intervient pas dans ce lancement.
+Prérequis : Python 3.12, `uv`, Node >=22.21 et npm (`nvm use` depuis la racine si vous utilisez nvm). Docker est facultatif et n'intervient pas dans ce lancement.
 
 ## Démonstration locale explicite sans inférence
 
@@ -33,7 +33,7 @@ Exemple Voxtral :
 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 VLLM_NO_USAGE_STATS=1 \
   services/voxtral/.venv/bin/vllm serve mistralai/Voxtral-Mini-4B-Realtime-2602 \
   --host 127.0.0.1 --port 8000 --gpu-memory-utilization 0.45 \
-  --max-model-len 8192 --max-num-seqs 12 --enforce-eager \
+  --max-model-len 4096 --max-num-seqs 12 --enforce-eager \
   --no-enable-log-requests --no-enable-log-outputs
 ```
 
@@ -62,3 +62,12 @@ La fixture audio générée est un **son synthétique** (3 s de sinus + 1 s de s
 Le serveur de développement est lié à 127.0.0.1 par défaut. Pour accéder depuis des téléphones, placer un reverse proxy HTTPS devant l'API/frontend, définir une origine exacte commune et des cookies Secure ; configurer le réseau WSL/LAN et le pare-feu explicitement. `http://192.168...` ne permet pas une capture sécurisée. Ne publier aucun port worker, vLLM ou PostgreSQL vers Internet.
 
 Utiliser PostgreSQL pour un déploiement durable ; SQLite est une commodité locale de tests, pas la base de production visée. Aucun SMTP n'est configuré actuellement : pas de récupération de mot de passe/e-mail de vérification. Le suivi [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) décrit les travaux restants et [GPU_EVIDENCE.md](GPU_EVIDENCE.md) distingue les preuves matérielles des tests simulés.
+
+Test réel ASR sur un WAV synthétique ou un enregistrement dont le consentement est acquis :
+
+```bash
+PYTHONPATH=services/gpu-worker:packages/contracts services/gpu-worker/.venv/bin/python \
+  scripts/gpu_asr_smoke.py --wav /chemin/voix.wav --consented-recording
+```
+
+Pour une voix TTS, remplacer le flag par `--synthetic`. Le rapport par défaut ne journalise pas la transcription. `--report data/asr-smoke.json` écrit un rapport privé incluant le texte si une comparaison gold est souhaitée. Ce smoke vérifie le runtime réel, pas toute la chaîne multi-micro.

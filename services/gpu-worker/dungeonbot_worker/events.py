@@ -28,6 +28,7 @@ class EventDelivery:
             headers={"Authorization": "Bearer " + config.service_secret},
             verify=ssl.create_default_context(cafile=config.vm_ca_file),
             timeout=10,
+            trust_env=False,
         )
         self.acknowledged = 0
         self.retries = 0

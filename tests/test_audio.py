@@ -80,3 +80,22 @@ def test_schema_rejects_reversed_times_and_missing_utterance():
             start_ms=200,
             end_ms=100,
         )
+
+
+def test_uvicorn_websocket_tickets_are_redacted_in_error_logs():
+    import logging
+
+    from dungeonbot_contracts.privacy import RedactSocketTickets
+
+    record = logging.LogRecord(
+        "uvicorn.error",
+        logging.INFO,
+        "test",
+        0,
+        "WebSocket %s [accepted]",
+        ("/ws/v1/sessions/id/audio?ticket=private-test-value&after_seq=10",),
+        None,
+    )
+    assert RedactSocketTickets().filter(record)
+    assert "private-test-value" not in record.getMessage()
+    assert "ticket=[REDACTED]&after_seq=10" in record.getMessage()

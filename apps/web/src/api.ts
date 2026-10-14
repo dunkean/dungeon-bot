@@ -90,7 +90,10 @@ export type Session = {
   can_manage: boolean;
   started_at: string | null;
 };
-export type {UtteranceProjection as Utterance, LedgerEvent as Event} from '../../../packages/contracts/generated';
+export type {
+  UtteranceProjection as Utterance,
+  LedgerEvent as Event,
+} from "../../../packages/contracts/generated";
 export type Health = {
   ready: boolean;
   mode: string;

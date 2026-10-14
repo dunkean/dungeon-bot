@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "lint": "prettier --check src public/audio vite.config.ts playwright.config.ts e2e"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.3.1",

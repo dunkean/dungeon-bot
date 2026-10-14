@@ -26,7 +26,7 @@ La dernière sortie flushe les frames restantes. Les 32 000 échantillons sont c
 
 ## Pas encore validé
 
-Voxtral/vLLM (runtime en cours d'installation), Qwen isolé, faster-whisper CUDA, Silero sur paroles réelles, LLM local, identification biométrique française, fusion de véritables micros, latence p50/p95 et charge 8–12 micros, Safari/iPhone/Android physiques.
+Qwen isolé, faster-whisper CUDA, Silero sur paroles réelles, LLM local, identification biométrique française, fusion de véritables micros, latence p50/p95 et charge 8–12 micros, Safari/iPhone/Android physiques.
 
 ## Références d'intégration
 
@@ -35,3 +35,17 @@ Voxtral/vLLM (runtime en cours d'installation), Qwen isolé, faster-whisper CUDA
 - [Streaming Nemotron dans Transformers](https://huggingface.co/docs/transformers/en/model_doc/nemotron3_diarization), modèle OpenMDW 1.1.
 - [Streaming Qwen officiel](https://github.com/QwenLM/Qwen3-ASR/blob/main/examples/example_qwen3_asr_vllm_streaming.py). `qwen-asr==0.0.6` impose Transformers 4.57.6 : processus isolé pour préserver la compatibilité Nemotron 5.x.
 - [WeSpeaker ONNX officiel](https://github.com/wenet-e2e/wespeaker/blob/master/wespeaker/bin/infer_onnx.py).
+
+## Voxtral realtime sur RTX 5090
+
+Runtime isolé vLLM **0.31.0**, modèle réel `mistralai/Voxtral-Mini-4B-Realtime-2602` (8,25 GiB de poids). Premier essai `max-model-len=8192` : échec lors de l'initialisation du cache KV. Second essai **4096**, `CUDA_DEVICE_ORDER=PCI_BUS_ID`, GPU 1, utilisation maximale 0,45, mode eager : `/v1/realtime` opérationnel. Aucun autre processus GPU arrêté.
+
+Premier warmup avec seulement 0,5 s de silence : timeout ; le warmup a été corrigé à 2 s et un timeout de démarrage distinct de 30 s. Ensuite, test avec une voix française **synthétique eSpeak**, resamplée avec `scipy.signal.resample_poly` et envoyée à cadence réelle par l'adaptateur officiel. Des deltas progressifs ont été reçus, puis `transcription.done` au temps observé 6,1 s. La phrase reconnue contient une erreur (`cocher` pour `crocheter`) : le texte brut est conservé, aucune correction fictive n'est appliquée.
+
+Cette preuve valide une transcription réelle streaming par l'adaptateur Voxtral ; elle ne valide pas l'end-to-end avec Nemotron/Silero ni les SLO p50/p95. Script reproductible : `scripts/gpu_asr_smoke.py`. Les deltas vides/sans hypothèse textuelle ne créent pas de révision vide supplémentaire.
+
+## Pipeline réel combiné (sink mémoire)
+
+Sur la même voix synthétique française : adaptateurs réels **Silero VAD ONNX + Nemotron streaming cuda:0 + WeSpeaker ONNX + Voxtral vLLM GPU 1**. Aucune fixture ML. Événements validés par Pydantic : 21 `utterance.partial`, 1 `utterance.final`, 1 `speaker.uncertain`, 1 `utterance.classification` (LLM désactivé explicitement). Une réplique finale avec texte réel, personne inconnue faute de candidats, aucun overlap. Durée observée du loop de test : 8,34 s (inclut l'envoi cadencé du WAV et n'est pas une mesure SLO).
+
+Le sink de ce smoke est en mémoire : il ne prouve pas encore l'ensemble navigateur/VM/PostgreSQL avec les moteurs réels. La classification était désactivée, donc aucun succès LLM n'est revendiqué. Le script reproductible ajouté est `scripts/gpu_pipeline_smoke.py` ; il refuse les backends `mock`.

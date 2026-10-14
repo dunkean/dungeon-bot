@@ -14,6 +14,7 @@ class GPUClient:
             headers={"Authorization": "Bearer " + config.service_secret},
             verify=self.ssl_context,
             timeout=30,
+            trust_env=False,
         )
 
     async def health(self):

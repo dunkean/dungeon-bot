@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 from contextlib import asynccontextmanager
 
+from dungeonbot_contracts.privacy import configure_private_logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -16,6 +17,7 @@ from .security import RateLimiter
 
 
 def create_app(config: Settings | None = None, gpu=None):
+    configure_private_logging()
     config = config or settings()
 
     @asynccontextmanager
@@ -34,6 +36,7 @@ def create_app(config: Settings | None = None, gpu=None):
     app.state.gpu = gpu or GPUClient(config)
     app.state.limiter = RateLimiter()
     app.state.audio_devices = set()
+    app.state.session_states = {}
 
     @app.middleware("http")
     async def perimeter(request: Request, call_next):

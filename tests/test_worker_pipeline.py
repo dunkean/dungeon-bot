@@ -125,3 +125,39 @@ async def test_event_spool_encrypted_reloaded_after_process_restart(tmp_path):
     await restarted.start()
     assert restarted.inflight == 1
     await restarted.close()
+
+
+async def test_secondary_overlap_speaker_gets_asr_when_becoming_isolated():
+    from dungeonbot_worker.adapters.base import DiarChunk
+
+    pipeline = await engine()
+    stream = await pipeline.open(hello())
+    audio = np.full(480, 0.1, dtype=np.float32)
+    probabilities = np.zeros((3, 8), dtype=np.float32)
+    probabilities[0, :2] = 0.9
+    probabilities[1:, 1] = 0.9
+    await stream.process_chunk(DiarChunk(0, audio, probabilities))
+    await stream.finish()
+    await asyncio.gather(*pipeline.tasks)
+    finals = [event for event in pipeline.delivery.events if event["event_type"] == "utterance.final"]
+    secondary = [event for event in finals if event["sources"][0]["local_speaker_id"] == "1"]
+    assert any(not event["text"] and event["overlap"] for event in secondary)
+    assert any(event["text"] and not event["overlap"] for event in secondary)
+    await pipeline.classifier.close()
+
+
+async def test_overlap_primary_switch_keeps_one_asr_per_microphone():
+    from dungeonbot_worker.adapters.base import DiarChunk
+
+    pipeline = await engine()
+    stream = await pipeline.open(hello())
+    probabilities = np.zeros((2, 8), dtype=np.float32)
+    probabilities[0, 0] = 0.9
+    probabilities[1, :2] = [0.8, 0.9]
+    await stream.process_chunk(DiarChunk(0, np.full(320, 0.1, dtype=np.float32), probabilities))
+    assert len(stream.turns) == 2
+    assert sum(turn.stream is not None for turn in stream.turns.values()) == 1
+    await stream.finish()
+    await asyncio.gather(*pipeline.tasks)
+    assert len([event for event in pipeline.delivery.events if event["event_type"] == "utterance.final"]) == 2
+    await pipeline.classifier.close()

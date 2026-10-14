@@ -793,6 +793,7 @@ async def transition(
         db, session.id, kind, session_json(session), f"transition:{session.id}:{session.version}"
     )
     await db.commit()
+    request.app.state.session_states[session.id] = session.status
     # Flush requires worker callbacks to acquire session lock; never hold DB transaction during RPC.
     if action == "stop":
         try:
@@ -813,6 +814,7 @@ async def transition(
             session.version += 1
             await append_event(db, session.id, "session.ended", session_json(session), f"ended:{session.id}")
             await db.commit()
+            request.app.state.session_states[session.id] = session.status
     return session_json(session)
 
 

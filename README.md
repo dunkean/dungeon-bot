@@ -26,14 +26,14 @@ Ouvrir **http://localhost:5173**. La configuration générée est une démonstra
 - Personnes et personnages séparés, groupes de plusieurs personnes derrière un micro, consentements individuels, enrôlement contrôlé côté GPU, profils/extraits chiffrés et supprimables, rétention.
 - Interface française responsive, permission micro et AudioWorklet PCM16 16kHz avec filtre anti-repliement, synchronisation horloges, relais authentifié, signaux de perte, WS de relecture.
 - Journal durable et idempotent, outbox, provenance, révisions ASR conservées, priorité des corrections humaines, historique et exports JSON/Markdown/TXT.
-- **42 tests Python**, **6 tests Vitest**, typage Python/TypeScript et build web réussis. **1 scénario Playwright complet réussi** : inscription MJ, campagne/lobby, invité/consentement individuel, téléphone partagé, vrai pipeline PCM vers worker simulé, transcription progressive, correction, pause/reprise, reconnexion et export.
+- **47 tests Python**, **6 tests Vitest**, typage Python/TypeScript et build web réussis. **1 scénario Playwright complet réussi** : inscription MJ, campagne/lobby, invité/consentement individuel, téléphone partagé, vrai pipeline PCM vers worker simulé, transcription progressive, correction, pause/reprise, reconnexion et export.
 - Extraction réelle WeSpeaker ONNX CPU ; forwards réels Nemotron streaming **RTX 4090** sur signal synthétique. Cela ne constitue pas un benchmark d'identification humaine.
 
 ## Travail restant — objectif toujours actif
 
-Voxtral/vLLM installé, chargement matériel en cours ; sa transcription n'est pas encore validée. Qwen isolé, faster-whisper, Silero et LLM doivent encore être vérifiés avec les moteurs réellement chargés. Tests multi-micro réels, précision biométrique française et capacité/latence 8–12 micros ne sont pas revendiqués. Les tests actuels de fusion sont synthétiques.
+Voxtral/vLLM a transcrit réellement une voix française synthétique en streaming sur RTX 5090 ; Le pipeline réel Silero/Nemotron/WeSpeaker/Voxtral a aussi émis ses événements partiels/finalisés sur ce même échantillon TTS. La persistance VM et la capture téléphone avec ce pipeline réel restent à qualifier. Qwen isolé, faster-whisper, Silero et LLM doivent encore être vérifiés avec les moteurs réellement chargés. Tests multi-micro réels, précision biométrique française et capacité/latence 8–12 micros ne sont pas revendiqués. Les tests actuels de fusion sont synthétiques.
 
-Validation PostgreSQL réelle, extension des tests de panne/retention/WS, automatisation CI, benchmark reproductible et deux stacks Docker optionnelles/runbook box restent à terminer. Pas de SMTP configuré, donc pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
+Migrations et tests validés sur PostgreSQL local et SQLite. Extension des tests de panne/retention/WS, automatisation CI, benchmark reproductible et deux stacks Docker optionnelles/runbook box restent à terminer. Pas de SMTP configuré, donc pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
 
 ## Sécurité et architecture
 

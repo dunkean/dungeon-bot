@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID
 
+from dungeonbot_contracts.privacy import configure_private_logging
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -84,6 +85,7 @@ def load_adapters(config):
 
 
 def create_app(config=None):
+    configure_private_logging()
     config = config or WorkerSettings()
 
     @asynccontextmanager

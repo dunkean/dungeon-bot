@@ -1,0 +1,67 @@
+name: DungeonBot
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dungeonbot
+          POSTGRES_DB: dungeonbot_test
+          # Ephemeral CI database on the runner only, no reusable password/secret.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dungeonbot -d dungeonbot_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PYTHONPATH: apps/api:packages/contracts:services/gpu-worker
+      TEST_DATABASE_URL: postgresql+asyncpg://dungeonbot@127.0.0.1:5432/dungeonbot_test
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - run: uv sync --locked
+      - run: uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr scripts tests
+      - run: uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
+      - run: uv run python scripts/generate_contracts.py --check
+      - name: Migrate actual PostgreSQL
+        run: APP_MODE=test DATABASE_URL="$TEST_DATABASE_URL" uv run alembic -c apps/api/alembic.ini upgrade head
+      - name: PostgreSQL tests
+        run: uv run pytest -q
+      - name: SQLite tests
+        run: TEST_DATABASE_URL= uv run pytest -q
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm run lint && npm run typecheck && npm test && npm run build
+        working-directory: apps/web
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - name: Prepare explicit demo
+        run: |
+          uv run python scripts/setup_local.py --mode demo
+          uv run alembic -c apps/api/alembic.ini upgrade head
+      - name: Full demo E2E
+        run: |
+          uv run uvicorn dungeonbot.main:app_factory --factory --host 127.0.0.1 --port 8090 --no-access-log > /tmp/api.log 2>&1 &
+          uv run uvicorn dungeonbot_worker.main:app_factory --factory --host 127.0.0.1 --port 8091 --no-access-log > /tmp/worker.log 2>&1 &
+          (cd apps/web && npm run dev > /tmp/web.log 2>&1) &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:5173 >/dev/null && curl -fsS http://127.0.0.1:8090/health/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          cd apps/web
+          npm run e2e

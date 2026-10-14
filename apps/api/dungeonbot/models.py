@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -132,7 +133,7 @@ class Session(Entity, Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     settings_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     version: Mapped[int] = mapped_column(Integer, default=1)
-    event_seq: Mapped[int] = mapped_column(Integer, default=0)
+    event_seq: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class SessionParticipant(Entity, Base):
@@ -216,8 +217,8 @@ class UtteranceSource(Entity, Base):
     utterance_id: Mapped[str] = fk("utterances")
     stream_id: Mapped[str] = fk("capture_devices")
     local_speaker_id: Mapped[str | None] = mapped_column(String(100))
-    source_start_sample: Mapped[int] = mapped_column(Integer)
-    source_end_sample: Mapped[int] = mapped_column(Integer)
+    source_start_sample: Mapped[int] = mapped_column(BigInteger)
+    source_end_sample: Mapped[int] = mapped_column(BigInteger)
     snr_estimate: Mapped[float | None] = mapped_column(Float)
     duplicate_score: Mapped[float] = mapped_column(Float, default=0)
     speaker_confidence: Mapped[float] = mapped_column(Float, default=0)
@@ -256,7 +257,7 @@ class SessionEvent(Entity, Base):
         UniqueConstraint("session_id", "idempotency_key"),
     )
     session_id: Mapped[str] = fk("sessions")
-    seq: Mapped[int] = mapped_column(Integer)
+    seq: Mapped[int] = mapped_column(BigInteger)
     type: Mapped[str] = mapped_column(String(64))
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     producer_id: Mapped[str] = mapped_column(String(100))
@@ -270,7 +271,7 @@ class Export(Entity, Base):
     session_id: Mapped[str] = fk("sessions")
     format: Mapped[str] = mapped_column(String(8))
     created_by: Mapped[str | None] = fk("users", nullable=True, ondelete="SET NULL")
-    snapshot_seq: Mapped[int] = mapped_column(Integer)
+    snapshot_seq: Mapped[int] = mapped_column(BigInteger)
     content_hash: Mapped[str] = mapped_column(String(64))
 
 
@@ -287,8 +288,8 @@ class RetainedAudio(Entity, Base):
     __tablename__ = "retained_audio"
     session_id: Mapped[str] = fk("sessions")
     device_id: Mapped[str] = fk("capture_devices")
-    start_sample: Mapped[int] = mapped_column(Integer)
-    end_sample: Mapped[int] = mapped_column(Integer)
+    start_sample: Mapped[int] = mapped_column(BigInteger)
+    end_sample: Mapped[int] = mapped_column(BigInteger)
     start_ms: Mapped[float] = mapped_column(Float)
     end_ms: Mapped[float] = mapped_column(Float)
     audio_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)

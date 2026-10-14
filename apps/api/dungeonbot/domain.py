@@ -242,6 +242,8 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent):
             message.person_id = None
             message.speaker_confidence = 0
             message.needs_review = True
+            if message.event_type == "speaker.identified":
+                message.event_type = "speaker.uncertain"
     for source in message.sources:
         device = await db.get(CaptureDevice, str(source.stream_id))
         if not device or device.session_id != session_id:

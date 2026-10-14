@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
     app_mode: Literal["production", "demo", "test"] = "production"
     database_url: str = "postgresql+asyncpg://dungeonbot@localhost/dungeonbot"
     public_origin: str = "https://dungeonbot.example.com"

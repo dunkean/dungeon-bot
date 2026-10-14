@@ -296,6 +296,12 @@ class DevicePipeline:
                         await self.finish_turn(prior)
             for local in active:
                 local = int(local)
+                existing = self.turns.get(local)
+                if local == primary and not overlap and existing is not None and existing.stream is None:
+                    # A speaker who entered during overlap must receive an ASR stream
+                    # once isolated. Preserve the earlier unresolved fragment separately.
+                    await self.finish_turn(local)
+                    self.preroll.clear()
                 if local not in self.turns:
                     # Multiple simultaneous speakers: preserve all fragments. The mixed waveform
                     # has only one ASR hypothesis; secondary channels are marked unresolved.
@@ -309,7 +315,7 @@ class DevicePipeline:
                     )
                     self.turns[local] = turn
                     turn.audio.extend(self.preroll)
-                    if local == primary:
+                    if local == primary and not any(existing.stream for existing in self.turns.values()):
                         turn.stream = await self.engine.asr.open(
                             lambda update, t=turn: self.callback(t, update)
                         )

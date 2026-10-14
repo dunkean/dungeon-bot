@@ -386,6 +386,11 @@ async def test_ledger_concurrent_unique_sequence(client, app):
 async def test_restart_persistence(client, app):
     _, session_id = await lobby(client)
     new_app = create_app(app.state.config, app.state.gpu)
+    if app.state.test_schema:
+        new_app.state.db.engine = new_app.state.db.engine.execution_options(
+            schema_translate_map={None: app.state.test_schema}
+        )
+        new_app.state.db.sessions.configure(bind=new_app.state.db.engine)
     async with Browser(
         transport=httpx.ASGITransport(app=new_app), base_url="http://test", cookies=client.cookies
     ) as fresh:
@@ -404,3 +409,36 @@ def test_production_rejects_unsafe_configuration():
             voice_encryption_key=Fernet.generate_key().decode(),
             cookie_secure=False,
         )
+
+
+async def test_wide_audio_sample_positions_and_ledger_counters(client, app):
+    _, session_id = await lobby(client)
+    device_id = await prepare(client, session_id)
+    await client.post(f"/api/v1/sessions/{session_id}/start")
+    payload = {
+        "session_id": session_id,
+        "event_type": "utterance.final",
+        "idempotency_key": "test:wide:1",
+        "utterance_id": str(uuid4()),
+        "text": "Une longue aventure",
+        "start_ms": 0,
+        "end_ms": 2000,
+        "sources": [
+            {"stream_id": device_id, "source_start_sample": 2**40, "source_end_sample": 2**40 + 32000}
+        ],
+    }
+    result = await client.post(
+        "/internal/worker-events",
+        json=payload,
+        headers={"Authorization": "Bearer " + app.state.config.service_secret},
+    )
+    assert result.status_code == 200, result.text
+    projection = (await client.get(f"/api/v1/sessions/{session_id}/utterances")).json()[0]
+    assert projection["sources"][0]["source_start_sample"] == 2**40
+    async with app.state.db.sessions() as db:
+        session = await db.get(m.Session, session_id)
+        session.event_seq = 2**32
+        await db.flush()
+        event = await append_event(db, session_id, "audio.gap", {}, "wide:ledger:1")
+        await db.commit()
+        assert event.seq == 2**32 + 1

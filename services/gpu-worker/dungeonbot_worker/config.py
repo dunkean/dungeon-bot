@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class WorkerSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env.gpu", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env.gpu", extra="ignore", hide_input_in_errors=True)
     app_mode: Literal["production", "demo", "test"] = "production"
     service_secret: str = ""
     vm_url: str = "https://vm.internal"

@@ -1,4 +1,6 @@
+import os
 from collections.abc import AsyncIterator
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -6,6 +8,7 @@ from cryptography.fernet import Fernet
 from dungeonbot.config import Settings
 from dungeonbot.main import create_app
 from dungeonbot.models import Base
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 
 class FakeGPU:
@@ -38,7 +41,7 @@ class FakeGPU:
 async def app(tmp_path):
     config = Settings(
         app_mode="test",
-        database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db",
+        database_url=(os.environ.get("TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path}/test.db"),
         public_origin="http://test",
         cookie_secure=False,
         service_secret="s" * 40,
@@ -47,9 +50,19 @@ async def app(tmp_path):
         gpu_private_transport="loopback",
     )
     app = create_app(config, FakeGPU())
+    schema = "test_" + uuid4().hex if config.database_url.startswith("postgresql") else None
+    if schema:
+        async with app.state.db.engine.begin() as connection:
+            await connection.execute(CreateSchema(schema))
+        app.state.db.engine = app.state.db.engine.execution_options(schema_translate_map={None: schema})
+        app.state.db.sessions.configure(bind=app.state.db.engine)
     async with app.state.db.engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+    app.state.test_schema = schema
     yield app
+    if schema:
+        async with app.state.db.engine.begin() as connection:
+            await connection.execute(DropSchema(schema, cascade=True))
     await app.state.db.engine.dispose()
 
 

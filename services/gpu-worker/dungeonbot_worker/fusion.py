@@ -78,7 +78,11 @@ class Fusion:
         self.recent: list[TurnEvidence] = []
 
     def prune(self):
-        self.recent = [turn for turn in self.recent if monotonic() - turn.retained_at < 25]
+        self.recent = [
+            turn
+            for turn in self.recent
+            if monotonic() - turn.retained_at < self.config.fusion_window_ms / 1000
+        ]
 
     def fuse(self, incoming):
         self.prune()
