@@ -151,7 +151,12 @@ function App() {
         ) : path === "/admin" ? (
           <Admin />
         ) : sessionId ? (
-          <SessionPage id={sessionId} me={me.data} action={action} />
+          <SessionPage
+            key={`${sessionId}:${me.data.person.id}`}
+            id={sessionId}
+            me={me.data}
+            action={action}
+          />
         ) : path.startsWith("/campaigns/") ? (
           <CampaignPage id={path.split("/")[2]} action={action} />
         ) : (
@@ -947,6 +952,39 @@ function SessionPage({
   }, [id]);
   const s = session.data;
   const restoredDevice = useRef(false);
+  const appliedPrivacy = useRef(0);
+  useEffect(() => {
+    if (
+      !s ||
+      transcript.privacyEpoch === appliedPrivacy.current ||
+      s.last_seq < transcript.privacySeq
+    )
+      return;
+    appliedPrivacy.current = transcript.privacyEpoch;
+    setGroup((current) =>
+      current.filter((pid) =>
+        s.participants.some(
+          (participant) => participant.participant_id === pid,
+        ),
+      ),
+    );
+    if (deviceId && !s.devices.some((device) => device.id === deviceId)) {
+      mic.current?.pause();
+      setDeviceId(null);
+      localStorage.removeItem(`dungeonbot.device:${id}:${me.person.id}`);
+      mic.current?.update({
+        warning:
+          "Un microphone partagé a été effacé. Préparez à nouveau votre microphone et son groupe.",
+      });
+    }
+  }, [
+    s,
+    deviceId,
+    id,
+    me.person.id,
+    transcript.privacyEpoch,
+    transcript.privacySeq,
+  ]);
   useEffect(() => {
     if (!restoredDevice.current && s?.own_participant_id) {
       restoredDevice.current = true;

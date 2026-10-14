@@ -153,10 +153,6 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   expect(JSON.stringify(await response.json())).toContain(
     "Je crochette la porte de la tour.",
   );
-  await page
-    .getByRole("button", { name: "Terminer et finaliser", exact: true })
-    .click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée");
   await expect(
     guest.getByRole("button", { name: "Démarrer la partie", exact: true }),
   ).toHaveCount(0);
@@ -174,5 +170,16 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
     page.getByText("Je crochette la porte de la tour.", { exact: true }),
   ).toHaveCount(0);
   await expect(page.locator(".utterance")).toHaveCount(0);
+  await page
+    .getByRole("button", {
+      name: "Autoriser et tester mon microphone",
+      exact: true,
+    })
+    .click();
+  await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
+  await page
+    .getByRole("button", { name: "Terminer et finaliser", exact: true })
+    .click();
+  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée");
   await guestContext.close();
 });

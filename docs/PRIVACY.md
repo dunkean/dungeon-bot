@@ -20,7 +20,7 @@ Les commandes privées destinées au worker sont conservées dans `worker_comman
 
 Le worker ferme les flux concernés sans finaliser une nouvelle réplique, retire audio/embeddings/candidats des buffers et caches, annule les classifications en attente et efface les événements chiffrés correspondants de son spool. Un ACK d'effacement est terminal ; une session inconnue sans tombstone ne justifie pas une perte silencieuse d'événements. Un nouveau profil vocal est rechargé dans les seuls flux des sessions auxquelles la personne participe actuellement.
 
-Un événement `privacy.erased` force les autres navigateurs autorisés à recharger un snapshot, vider l'ancienne timeline et fermer les corrections ouvertes. Les changements de compte/effacements sont propagés aux autres onglets du même navigateur sans transmettre de secret. Quitter l'enrôlement annule une prise inachevée, ferme le microphone et ne l'envoie pas au serveur.
+Un événement `privacy.erased` force les autres navigateurs autorisés à recharger un snapshot, vider l'ancienne timeline et fermer les corrections ouvertes. Une ancienne page historique en cours de téléchargement ne peut pas réinsérer ses lignes après cet événement. Les microphones partagés effacés et leurs anciennes déclarations sont retirés de la vue ; les participants restants peuvent préparer un nouveau groupe sans recharger la page. Les changements de compte/effacements sont propagés aux autres onglets du même navigateur sans transmettre de secret. Quitter l'enrôlement annule une prise inachevée, ferme le microphone et ne l'envoie pas au serveur.
 
 ## Durées techniques
 
