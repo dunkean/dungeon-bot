@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
@@ -60,8 +61,8 @@ async def main():
     await stream.close()
     final = [entry for entry in updates if entry[1].final]
     partial = [entry for entry in updates if not entry[1].final]
-    if not final:
-        raise SystemExit("No final ASR event — smoke failed")
+    if not final or not final[-1][1].text.strip():
+        raise SystemExit("No non-empty final ASR event — smoke failed")
     report = {
         "source": "synthetic" if args.synthetic else "consented_recording",
         "backend": args.backend,
@@ -74,11 +75,11 @@ async def main():
         "final_received": True,
     }
     if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(
-            json.dumps({**report, "final_text": final[-1][1].text}, ensure_ascii=False, indent=2)
-        )
-        args.report.chmod(0o600)
+        args.report.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(args.report, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as file:
+            json.dump({**report, "final_text": final[-1][1].text}, file, ensure_ascii=False, indent=2)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

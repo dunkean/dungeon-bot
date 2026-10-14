@@ -11,7 +11,13 @@ class QwenRuntime:
         from qwen_asr import Qwen3ASRModel
 
         self.model_id = config.asr_model if config.asr_model.startswith("Qwen/") else "Qwen/Qwen3-ASR-0.6B"
-        self.model = Qwen3ASRModel.LLM(model=self.model_id, gpu_memory_utilization=0.45, max_new_tokens=64)
+        self.model = Qwen3ASRModel.LLM(
+            model=self.model_id, gpu_memory_utilization=config.gpu_memory_utilization,
+            max_new_tokens=64, max_model_len=config.max_model_len,
+            max_num_seqs=config.max_num_seqs, enforce_eager=config.enforce_eager,
+            disable_log_stats=True, mm_processor_cache_gb=0, enable_prefix_caching=False,
+            limit_mm_per_prompt={"audio": 1},
+        )
         self.lock = asyncio.Lock()
 
     async def warmup(self):
@@ -30,8 +36,14 @@ class QwenStream:
             unfixed_chunk_num=2, unfixed_token_num=5, chunk_size_sec=0.5
         )
         self.pending = bytearray()
+        self.received_bytes = 0
 
     async def feed(self, pcm):
+        if not pcm or len(pcm) % 2 or len(pcm) > 32000:
+            raise ValueError("PCM16 frame must contain at most one second")
+        self.received_bytes += len(pcm)
+        if self.received_bytes > 25 * 32000:
+            raise ValueError("Qwen turn exceeds 25 seconds")
         self.pending.extend(pcm)
         if len(self.pending) < 16000:
             return

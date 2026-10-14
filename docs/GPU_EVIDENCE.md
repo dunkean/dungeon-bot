@@ -26,7 +26,7 @@ La dernière sortie flushe les frames restantes. Les 32 000 échantillons sont c
 
 ## Pas encore validé
 
-Qwen ASR isolé, faster-whisper CUDA, Silero sur voix humaines, identification biométrique française, fusion de véritables micros, charge prolongée, Safari/iPhone/Android physiques. Les premiers replays contrôlés à 3/8/12 flux réels et leurs latences p50/p95 sont maintenant mesurés : voir [BENCHMARK.md](BENCHMARK.md). Le LLM local a depuis été exécuté : voir ci-dessous.
+Silero sur voix humaines, identification biométrique française, fusion de véritables micros, charge prolongée, Safari/iPhone/Android physiques. Les premiers replays contrôlés à 3/8/12 flux réels et leurs latences p50/p95 sont maintenant mesurés : voir [BENCHMARK.md](BENCHMARK.md). Qwen et faster-whisper ont aussi été exécutés : voir les nouveaux essais ci-dessous.
 
 ## Références d'intégration
 
@@ -59,3 +59,25 @@ Playwright réel : **1 scénario passé en 12,7 s** (durée totale du scénario,
 Le test GPU `apps/web/e2e/real-inference.spec.ts` est désactivé dans la CI sans matériel et exige une activation ainsi qu'un WAV explicitement synthétique ou consenti. L'E2E démo reste distinct ; aucun succès de démonstration ne prouve l'inférence réelle. Un premier essai GPU a échoué sur une assertion de test qui confondait le modèle de la dernière classification avec le modèle ASR ; l'assertion vérifie désormais la provenance des révisions ASR séparément.
 
 Après les corrections de flush/révisions/corrélation du harness, ce scénario a été réexécuté : 1 test passé, 12,9 s de scénario (13,8 s de runner). Les replays WS réels courts à trois, huit et douze flux conservent toutes les sources. Les événements finaux ont une médiane respective de 3,44 / 9,98 / 13,49 s après la fin du segment ; les limites et le petit nombre d'observations sont détaillés dans BENCHMARK.md. Plusieurs cibles de latence restent dépassées.
+
+## Qwen et faster-whisper sur GPU réel
+
+Le même WAV français eSpeak (6,060 s, PCM16 mono 16 kHz) a traversé les adaptateurs ASR alternatifs. Les commandes `scripts/gpu_asr_smoke.py --backend qwen3_asr|faster_whisper --synthetic --wav ...` refusent maintenant une finale vide. Les rapports privés sont `data/bench/qwen-smoke.json` et `whisper-smoke.json` ; aucune transcription imprimée par défaut.
+
+| Adaptateur | Runtime / GPU | Provisoires | Première provisoire | Finale après fin d'envoi |
+|---|---|---|---|---|
+| Qwen3-ASR-0.6B | qwen-asr 0.0.6, vLLM 0.14.0, Torch 2.9.1, Transformers 4.57.6 / RTX 4090 | 9 | 0,762 s | 0,194 s |
+| faster-whisper large-v3-turbo | faster-whisper 1.2.1, CTranslate2 4.8.3, float16 CUDA / RTX 4090 | 3 | 2,581 s | 0,311 s |
+
+Une observation par moteur, mesurée dans l'adaptateur. Pour Whisper, les décodages intermédiaires bloquent aussi l'envoi du smoke : la dernière colonne ne mesure donc pas la fin acoustique à l'UI. Aucun p50/p95 ni comparaison de qualité générale ne peut en être déduit. Qwen a fait des erreurs (`trancher` pour `crocheter`, fin de phrase incorrecte) ; le brut est conservé. Whisper a reconnu correctement cette phrase unique, ce qui ne qualifie pas un corpus français/JDR.
+
+Qwen : le manifeste initial était insoluble (FastAPI 0.115.12 contre Starlette >=0.49.1 imposé par vLLM). Runtime isolé désormais verrouillé ; FastAPI 0.143.0, aucun changement de version dans l'API principale. Deux initialisations avec fraction mémoire 0,12 ont échoué pour le cache KV sur les GPU partagés. Après arrêt temporaire du **LLM de validation de DungeonBot**, fraction 0,25, contexte 2048, une séquence, eager et une entrée audio par prompt : démarrage/warmup et inférence réussis. Poids : 1,53 GiB. Ce serveur d'essai a ensuite été arrêté et le LLM rétabli ; aucun processus GPU d'autrui arrêté.
+
+Le warmup ASR découpé en deux paquets de 1 s corrige l'incompatibilité avec la limite de frame du bridge. Les caches multimodal/préfixe Qwen sont désactivés ; l'authentification, l'admission, les révisions complètes et la libération des buffers ont aussi des tests de protocole sans ML.
+
+Chaque alternatif a ensuite passé `scripts/gpu_pipeline_smoke.py`, avec **Silero ONNX + Nemotron réel (RTX 5090 pour ces essais) + WeSpeaker ONNX CPU**, LLM explicitement désactivé et sink mémoire validant les événements Pydantic :
+
+- Qwen : 10 partiels, 1 finale, 1 `speaker.uncertain`, 1 classification de repli ; boucle de 8,49 s.
+- Whisper : 2 partiels, 1 finale, 1 `speaker.uncertain`, 1 classification de repli ; boucle de 17,65 s.
+
+Les temps de boucle incluent l'envoi et les inférences. Une seule réplique finale par essai, UNKNOWN faute de candidats. Ce sink ne valide pas le trajet navigateur/PostgreSQL des alternatifs ; seul le trajet Voxtral dispose actuellement de cet E2E. TitaNet/NeMo optionnel et pyannote post-session restent non exécutés. Les tests sur humains et les débits multi-mic des alternatives restent ouverts.

@@ -27,6 +27,7 @@ Un événement `privacy.erased` force les autres navigateurs autorisés à recha
 - Audio brut de partie : OFF par défaut ; seulement en mémoire pendant la capture.
 - Queue VM : au plus deux secondes de PCM ; queue worker bornée par `QUEUE_FRAMES`.
 - Tour de parole worker : `MAX_TURN_SECONDS` (20 s par défaut). Après finalisation, waveform/embedding de fusion gardés en RAM au plus `FUSION_FINALIZE_RETENTION_SECONDS` (15 s par défaut, plafond 30 s), puis purgés par le job chaque seconde. Ce délai permet les finalisations concurrentes ; `FUSION_WINDOW_MS` (2 s) limite séparément l'écart temporel entre segments comparés. L'effacement d'une personne/session purge immédiatement les caches concernés.
+- Bridge Qwen optionnel : une seule prise par connexion, au plus 25 s, buffers d'état libérés à la fermeture. Cache multimodal et cache de préfixe vLLM désactivés pour éviter leur réutilisation entre prises. Les allocations physiques CPU/GPU ne sont pas une garantie d'effacement sécurisé de la mémoire par l'OS/pilote.
 - Extraits de référence : opt-in séparé ; `VOICE_SAMPLE_DAYS` (7 jours par défaut).
 - Profils invités et connexion invitée : `GUEST_TTL_HOURS` (24 h par défaut). L'expiration invalide aussi les candidats du worker.
 - Audio de partie conservé : durée de session de 1 à 30 jours, avec consentement de chacun ; purge explicite disponible.

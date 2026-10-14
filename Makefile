@@ -2,7 +2,7 @@ SHELL := /bin/bash
 PYTHONPATH := apps/api:packages/contracts:services/gpu-worker
 export PYTHONPATH
 
-.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install
+.PHONY: setup api worker web test check contracts fixture multimic-fixtures gpu-install qwen-install
 setup:
 	uv sync
 	uv run python scripts/setup_local.py --mode demo
@@ -32,3 +32,5 @@ gpu-install:
 	uv sync --project services/gpu-worker --extra ml --python 3.12
 	uv sync --project services/voxtral --python 3.12
 	uv run python scripts/prepare_voice_model.py
+qwen-install:
+	uv sync --project services/qwen-asr --locked --python 3.12

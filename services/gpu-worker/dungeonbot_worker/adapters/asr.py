@@ -25,7 +25,8 @@ class VoxtralBackend:
 
     async def warmup(self):
         stream = await self.open(lambda _: asyncio.sleep(0))
-        await stream.feed(b"\0" * 64000)
+        for _ in range(2):
+            await stream.feed(b"\0" * 32000)
         await stream.finish(timeout=30)
 
     async def open(self, callback):

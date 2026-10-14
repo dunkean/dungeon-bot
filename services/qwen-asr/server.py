@@ -2,38 +2,57 @@
 
 import asyncio
 import base64
+import contextlib
 import json
-import os
 import secrets
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from dungeonbot_contracts.privacy import configure_private_logging
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from runtime import QwenRuntime
+from settings import RuntimeSettings
 
 
 @asynccontextmanager
 async def lifespan(app):
-    config = SimpleNamespace(asr_model=os.environ.get("QWEN_MODEL", "Qwen/Qwen3-ASR-0.6B"))
+    configure_private_logging()
+    config = RuntimeSettings.environment()
+    app.state.config = config
+    app.state.active_streams = 0
+    app.state.ready = False
     app.state.runtime = await asyncio.to_thread(QwenRuntime, config)
     await app.state.runtime.warmup()
+    app.state.ready = True
     yield
 
 
 app = FastAPI(lifespan=lifespan)
 
 
+@app.get("/health/live")
+async def live():
+    return {"live": True}
+
+
+@app.get("/health/ready")
+async def ready(request: Request):
+    if not secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + app.state.config.service_secret):
+        raise HTTPException(401, "Private authentication required")
+    return {"ready": app.state.ready, "model": app.state.runtime.model_id, "active_streams": app.state.active_streams}
+
+
 @app.websocket("/internal/realtime")
 async def realtime(ws: WebSocket):
-    secret = os.environ.get("SERVICE_SECRET", "")
-    if len(secret) < 32 or not secrets.compare_digest(
+    secret = app.state.config.service_secret
+    if not secrets.compare_digest(
         ws.headers.get("authorization", ""), "Bearer " + secret
     ):
         await ws.close(4401)
         return
-    await ws.accept()
-    await ws.send_json({"type": "session.created"})
-
+    if app.state.active_streams >= app.state.config.max_streams:
+        await ws.close(4429)
+        return
+    app.state.active_streams += 1
     async def callback(update):
         if update.final:
             await ws.send_json({"type": "transcription.done", "text": update.text})
@@ -47,10 +66,13 @@ async def realtime(ws: WebSocket):
         callback.previous = update.text
 
     callback.previous = ""
-    stream = await app.state.runtime.open(callback)
+    stream = None
     try:
+        await ws.accept()
+        await ws.send_json({"type": "session.created"})
+        stream = await app.state.runtime.open(callback)
         while True:
-            raw = await ws.receive_text()
+            raw = await asyncio.wait_for(ws.receive_text(), 60)
             if len(raw) > 100000:
                 raise ValueError("frame too large")
             message = json.loads(raw)
@@ -62,8 +84,11 @@ async def realtime(ws: WebSocket):
             elif message["type"] == "session.update":
                 if message["model"] != app.state.runtime.model_id:
                     raise ValueError("model mismatch")
-    except (WebSocketDisconnect, ValueError):
+    except (WebSocketDisconnect, ValueError, KeyError, TypeError, TimeoutError, RuntimeError):
         pass
     finally:
-        await stream.close()
-        await ws.close()
+        app.state.active_streams -= 1
+        if stream:
+            await stream.close()
+        with contextlib.suppress(RuntimeError):
+            await ws.close()
