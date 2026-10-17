@@ -55,7 +55,7 @@ async def session_access(db: AsyncSession, session_id: str, actor: Principal, ma
             select(CampaignMembership).where(
                 CampaignMembership.campaign_id == session.campaign_id,
                 CampaignMembership.user_id == actor.user_id,
-            )
+            ).execution_options(populate_existing=True)
         )
         if actor.user_id
         else None
@@ -65,7 +65,7 @@ async def session_access(db: AsyncSession, session_id: str, actor: Principal, ma
             SessionParticipant.session_id == session_id,
             SessionParticipant.person_id == actor.person.id,
             SessionParticipant.left_at.is_(None),
-        )
+        ).execution_options(populate_existing=True)
     )
     if not member and not participant:
         raise HTTPException(404, "Session introuvable")
@@ -86,6 +86,14 @@ async def device_access(db, session_id, device_id, actor):
     ):
         raise HTTPException(403, "Cet appareil ne vous appartient pas")
     return device
+
+
+async def compute_access(db, session_id, actor):
+    """A delegated provider can manage compute without gaining GM permissions."""
+    session, participant, manager = await session_access(db, session_id, actor)
+    if not actor.user_id or not (manager or (participant and participant.is_compute_provider)):
+        raise HTTPException(403, "Autorisation de fournir le calcul requise")
+    return session, participant, manager
 
 
 async def lock_session(db, session_id):
@@ -354,8 +362,24 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
             else:
                 db.add(UtteranceSource(utterance_id=utterance.id, **values))
         await db.flush()
+        if not utterance.human_locked_at and not obsolete and utterance.status != "PARTIAL" and not utterance.superseded_by:
+            from dungeonbot_knowledge.copilot import apply_lexicon
+
+            from .assistant_data import public_lexicon
+            from .builtin_plugins import registry_for
+
+            if registry_for(db).enabled("gm-assistant", session.settings_json):
+                utterance.text, edits = apply_lexicon(utterance.text, await public_lexicon(db, session.campaign_id))
+                if edits:
+                    revision.metadata_json = {**revision.metadata_json, "lexicon_edits": edits}
+                    payload["lexicon_edits"] = edits
         payload["utterance"] = await utterance_json(db, utterance)
         payload["automatic_update_applied"] = not utterance.human_locked_at and not obsolete
-    return await append_event(
+    event = await append_event(
         db, session_id, message.event_type, payload, message.idempotency_key, "gpu-worker"
     )
+    if message.event_type in {"utterance.final", "utterance.classification", "utterance.superseded"} and utterance and not obsolete:
+        from .builtin_plugins import registry_for
+
+        await registry_for(db).transcript(db, session, utterance)
+    return event

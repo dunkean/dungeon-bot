@@ -1,0 +1,22 @@
+{
+  "result": "passed",
+  "preview": "Real React app with simulated HTTP and event stream; no compute host",
+  "checks": [
+    "campaign dialog",
+    "workspace navigation",
+    "correction dialog and keyboard dismissal",
+    "manual rule question",
+    "initiative turn change",
+    "sheet bonus prefill",
+    "private message send",
+    "player privacy",
+    "draft opens table setup",
+    "1024/820/390 responsive layout"
+  ],
+  "limitations": [
+    "Full production build not validated: qrcode.react and @tanstack/react-virtual are unavailable locally. Preview does not exercise lazy QR or >80-row virtualization."
+  ],
+  "screenshots": "docs/screenshots",
+  "errors": [],
+  "unexpected": []
+}

@@ -97,6 +97,10 @@ export type Participant = {
   participant_id: string;
   person: Person;
   role: string;
+  roles: ("gm" | "compute_provider" | "player")[];
+  gm_from_campaign: boolean;
+  is_player: boolean;
+  is_compute_provider: boolean;
   character_id: string | null;
   character_name: string | null;
   voice_enrolled: boolean;
@@ -112,6 +116,8 @@ export type Device = {
 export type Session = {
   id: string;
   campaign_id: string;
+  knowledge_base_id: string | null;
+  knowledge_revision: string | null;
   title: string;
   status: string;
   last_seq: number;
@@ -127,6 +133,7 @@ export type Session = {
   characters: { id: string; name: string }[];
   own_participant_id: string | null;
   can_manage: boolean;
+  can_supply_compute: boolean;
   started_at: string | null;
 };
 export type {
@@ -134,6 +141,8 @@ export type {
   LedgerEvent as Event,
 } from "../../../packages/contracts/generated";
 export type Health = {
+  compute_mode?: "local_host";
+  connected?: boolean;
   ready: boolean;
   mode: string;
   models?: Record<string, string>;

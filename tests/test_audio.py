@@ -130,3 +130,10 @@ def test_sample_timeline_follows_clock_drift_without_abrupt_reordering():
         timeline.update(100, 2000)
     with pytest.raises(ValueError):
         timeline.update(181 * 16000, float("nan"))
+
+
+def test_clock_sync_tolerates_submillisecond_timer_quantization():
+    clock = ClockSync()
+    for index in range(3):
+        clock.observe(1000.0 + index, 10_000.0 + index, 10_000.2 + index, 1000.1 + index)
+    assert clock.reliable and clock.uncertainty_ms >= 0

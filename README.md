@@ -6,6 +6,26 @@ Le développement et le lancement local ont priorité. Les deux stacks Docker so
 
 ## Démarrage local
 
+**[Prototype agnostique et démonstrateur D&D 5e](docs/DD5_DEMO.md).**
+Les rôles [MJ, fournisseur de calcul et joueur](docs/LOBBY_ROLES.md) sont
+indépendants et cumulables : un MJ sur tablette peut utiliser le PC d’un joueur
+ou d’un fournisseur extérieur pour l’IA.
+Choix de la base dans le lobby, démarrage par son créateur, transcription et
+agents règles/lore en parallèle sur le PC du fournisseur. Le **SRD 5.2.1
+(règles révisées 2024)** est recommandé pour les nouvelles parties ; le SRD
+2014 reste disponible. Recherche locale, passages cités et édition figée pour
+chaque partie. La nouvelle base comporte 2 013 entrées structurées anglaises
+et trois extraits officiels de règles, dont deux en français.
+`make dd5-demo` lance la démonstration explicite ; le guide décrit le mode
+avec modèles réels et les validations effectuées.
+
+**Nouveau : [DungeonBot Hôte — PC fournisseur de calcul](docs/LOCAL_HOST.md).**
+Le logiciel local du fournisseur démarre et valide sa pile IA, s’appaire à un lobby et ouvre
+une connexion sortante vers le site. Les joueurs rejoignent le lobby depuis
+leur navigateur ; leur son transite par le site vers ce PC. L’assistant MJ
+interroge le LLM local sur les échanges récents. Installation Windows/WSL et
+Linux, transport, configuration du site et limites dans le guide.
+
 Python 3.12, uv et Node >=22.21. Docker est facultatif.
 
 ```bash
@@ -21,6 +41,8 @@ Ouvrir **http://localhost:5173**. La configuration générée est une démonstra
 [Lancement local et modèles réels](docs/LOCAL_RUN.md) · [preuves matérielles](docs/GPU_EVIDENCE.md) · [replays et mesures multi-mic](docs/BENCHMARK.md) · [suivi des exigences](docs/IMPLEMENTATION_STATUS.md) · [effacement et rétention](docs/PRIVACY.md) · [sauvegarde/restauration](docs/BACKUP_RESTORE.md)
 
 ## Ce qui fonctionne et a été vérifié
+
+- Prototype DD5 et rôles séparés : 176 tests Python réussis et 1 sauté sur SQLite, 6 tests web, lint/typage/build et scénarios navigateur de l’hôte, du MJ sur tablette avec joueur fournisseur et du SRD réussis. Le scénario avec vrais modèles locaux a séparé deux voix synthétiques et produit des réponses sourcées ; voir [le détail et les limites](docs/DD5_DEMO.md).
 
 - Comptes Argon2id, sessions persistantes, CSRF/Origin, campagnes/rôles, lobbies et invitations à usage limité/révocables, invités sans compte.
 - Personnes et personnages séparés, groupes de plusieurs personnes derrière un micro, consentements individuels, enrôlement contrôlé côté GPU, profils/extraits chiffrés et supprimables, rétention.
@@ -44,4 +66,19 @@ Les mutations API exigent `Origin` égal à `PUBLIC_ORIGIN` et, après connexion
 
 ## Deux services texte optionnels
 
-Correction LLM indépendante du fournisseur et tri OpenJev (`cadre`, `intention`, thèmes multiples) sont préparés sous `services/text-processing`. Deux processus privés se lancent avec `make text-correction` et `make text-routing`. Le worker peut les appeler avec `TEXT_PROCESSING_MODE=split` ; le mode actuel reste compatible. Les demandes de RAG sont seulement préparées avec leur provenance, sans recherche ni réponse automatique. Voir [TEXT_SERVICES.md](docs/TEXT_SERVICES.md). OpenJev n’est pas installé ni validé sur GPU à ce stade.
+Correction LLM indépendante du fournisseur et tri OpenJev (`cadre`, `intention`, thèmes multiples) sont préparés sous `services/text-processing`. Deux processus privés se lancent avec `make text-correction` et `make text-routing`. Le worker peut les appeler avec `TEXT_PROCESSING_MODE=split` ; le mode actuel reste compatible. Les demandes de RAG de ces services restent des signaux de routage. Le panneau « Règles et lore » dispose de sa propre recherche et de ses agents documentaires ; voir [DD5_DEMO.md](docs/DD5_DEMO.md). Voir aussi [TEXT_SERVICES.md](docs/TEXT_SERVICES.md). OpenJev n’est pas installé ni validé sur GPU à ce stade.
+
+## Suivi des scénarios
+
+Le lobby propose désormais un écran privé du MD : import Markdown/TXT/PDF texte/DOCX,
+recherche dans les scénarios et annexes à partir de la transcription, scène en cours,
+tests/événements/rencontres à préparer et messages privés MD → joueur. Le suivi fonctionne
+sans GPU ni clé API et reste agnostique au système de jeu. Voir [le guide](docs/SCENARIO.md)
+et [le scénario de démonstration](examples/scenarios/le-phare-des-brumes.md).
+
+## Plugins, initiative et fiches
+
+Les fonctions du lobby passent par un registre de plugins versionné, activables par le MD.
+Scénario, messages privés, agents documentaires, données D&D, initiative, fiches et import
+Fight Club 5e sont des extensions. Les extensions Python sont découvertes par points d'entrée ;
+les panneaux web par Vite. Voir [le contrat et le guide](docs/PLUGINS.md).

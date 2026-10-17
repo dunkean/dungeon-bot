@@ -124,6 +124,7 @@ class WhisperBackend:
 
         self.model_id = "faster-whisper:large-v3-turbo"
         self.model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
+        self.language = None if config.asr_language == "auto" else config.asr_language
         self.lock = asyncio.Lock()
 
     async def warmup(self):
@@ -132,7 +133,7 @@ class WhisperBackend:
     def transcribe(self, audio):
         segments, _ = self.model.transcribe(
             audio,
-            language="fr",
+            language=self.language,
             beam_size=1,
             temperature=0,
             vad_filter=False,
@@ -192,6 +193,9 @@ class MockBackend:
 
     model_id = "DEMO-synthetic-fixture-not-speech-recognition"
 
+    def __init__(self, transcript=None):
+        self.transcript = "[DÉMO] " + transcript if transcript else "[DÉMO] Je tente de crocheter la serrure."
+
     async def warmup(self):
         pass
 
@@ -209,12 +213,13 @@ class MockStream:
         self.samples += len(pcm) // 2
         if self.samples >= 8000 and not self.partial_sent:
             self.partial_sent = True
-            await self.callback(ASRUpdate("[DÉMO] Je tente", False, self.backend.model_id))
+            partial = "[DÉMO] Je tente" if self.backend.transcript == "[DÉMO] Je tente de crocheter la serrure." else self.backend.transcript[:max(15, len(self.backend.transcript) // 2)]
+            await self.callback(ASRUpdate(partial, False, self.backend.model_id))
 
     async def finish(self):
         if self.samples:
             await self.callback(
-                ASRUpdate("[DÉMO] Je tente de crocheter la serrure.", True, self.backend.model_id)
+                ASRUpdate(self.backend.transcript, True, self.backend.model_id)
             )
 
     async def close(self):

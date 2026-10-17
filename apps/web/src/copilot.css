@@ -1,0 +1,208 @@
+.session-presence button.help-launcher {
+  background: var(--brass);
+  color: var(--ink);
+  padding: 9px 15px;
+  font-size: 12px;
+  margin-left: auto;
+}
+.session-presence:has(.help-launcher) .presence-role {
+  margin-left: 0;
+}
+.copilot-panel h2 {
+  font-size: 34px;
+}
+.copilot-tabs {
+  display: flex;
+  gap: 8px;
+  max-width: none;
+  justify-content: flex-start;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding: 5px 0 20px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 25px;
+}
+.copilot-tabs button {
+  flex-shrink: 0;
+  font-size: 12px;
+  min-height: 44px;
+}
+.copilot-scene-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.copilot-scene-grid .current-scene {
+  margin-top: 0;
+}
+.copilot-scene-grid .current-scene .knowledge-answer {
+  max-height: 380px;
+  overflow: auto;
+  font-size: 17px;
+  padding-right: 8px;
+}
+.copilot-scene-grid > div {
+  min-width: 0;
+}
+.copilot-scene-grid h3 {
+  margin-top: 0;
+}
+.copilot-panel > h3 {
+  margin: 30px 0 12px;
+  font-size: 26px;
+}
+.copilot-panel .knowledge-card {
+  margin-bottom: 16px;
+}
+.suggestion-card {
+  border-left: 2px solid var(--brass);
+}
+.suggestion-reason {
+  color: var(--teal);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.copilot-sources {
+  background: transparent;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  font-size: 11px;
+  width: 100%;
+}
+.copilot-sources blockquote {
+  font-family: inherit;
+  font-size: 13px;
+  margin: 12px 0;
+  padding: 10px 14px;
+}
+.copilot-sources small {
+  font-size: 10px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.copilot-sources p {
+  white-space: pre-wrap;
+}
+.copilot-panel .memory-card h3 {
+  color: var(--brass);
+}
+.copilot-panel .check {
+  align-items: center;
+}
+.copilot-panel .check input {
+  margin-block: 0;
+}
+.editor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.memory-editor {
+  width: min(94vw, 720px);
+}
+.memory-editor .share-preview {
+  border: 1px solid var(--line);
+  background: #0d171e;
+  padding: 15px;
+}
+.share-preview summary {
+  min-height: 30px;
+  color: var(--brass);
+  font-size: 12px;
+}
+.share-preview label {
+  margin-top: 15px;
+}
+.editor-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.memory-editor fieldset {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 15px;
+  margin-bottom: 20px;
+}
+.memory-editor legend {
+  font-size: 12px;
+  color: var(--muted);
+  padding-inline: 8px;
+}
+.help-dialog {
+  width: min(94vw, 860px);
+}
+.help-dialog h2 {
+  font-size: 34px;
+}
+.copilot-intents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 24px 0 16px;
+}
+.copilot-intents button {
+  font-size: 12px;
+}
+.help-results h3 {
+  margin-top: 28px;
+}
+.help-results .knowledge-answer {
+  color: var(--paper);
+}
+.help-results .idea-card {
+  border-left: 2px solid #8fc5b5;
+}
+.help-results .idea-card > p {
+  color: #c2d4ce;
+}
+.dialog-close {
+  margin-top: 24px;
+}
+.recap-approved {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--teal);
+  margin-top: 28px;
+}
+@media (max-width: 850px) {
+  .copilot-scene-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .copilot-panel > .title-row {
+    flex-wrap: wrap;
+  }
+  .copilot-tabs {
+    margin-inline: -8px;
+    padding-inline: 8px;
+  }
+  .copilot-panel .preparation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .session-presence button.help-launcher {
+    flex-basis: 100%;
+    justify-content: center;
+    font-size: 13px;
+    margin: 7px 0 1px;
+  }
+  .copilot-tabs button {
+    padding: 8px 12px;
+    font-size: 11px;
+  }
+  .help-dialog h2 {
+    font-size: 28px;
+  }
+  .help-dialog,
+  .memory-editor {
+    padding: 24px 20px;
+  }
+}

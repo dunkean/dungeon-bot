@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import models as m
 from . import schemas as s
+from .builtin_plugins import catalog_for, registry_for
+from .consent_checks import check_device_consents, consent_active
 from .domain import (
     MANAGERS,
     append_event,
@@ -31,6 +33,7 @@ from .domain import (
 )
 from .exports import ExportResponse, export_access, export_chunks
 from .gpu import effective_health, worker_compatible
+from .host_transport import personal_compute, privacy_control, session_control, session_health
 from .privacy import erase_session, lock_person, remember_erasure, was_erased
 from .security import (
     DUMMY_HASH,
@@ -92,19 +95,13 @@ def session_json(session):
         "title": session.title,
         "status": session.status,
         "settings": session.settings_json,
+        "knowledge_base_id": session.knowledge_base_id,
+        "knowledge_revision": session.knowledge_revision,
         "version": session.version,
         "last_seq": session.event_seq,
         "started_at": aware(session.started_at).isoformat() if session.started_at else None,
         "ended_at": aware(session.ended_at).isoformat() if session.ended_at else None,
     }
-
-
-async def consent_active(db, person_id, scope):
-    return await db.scalar(
-        select(m.Consent)
-        .where(m.Consent.person_id == person_id, m.Consent.scope == scope, m.Consent.withdrawn_at.is_(None))
-        .order_by(m.Consent.granted_at.desc())
-    )
 
 
 async def audit_person(db, person_id, kind, payload):
@@ -400,12 +397,19 @@ async def sessions(campaign_id: UUID, db: DB, actor: Actor):
 @router.post("/campaigns/{campaign_id}/sessions", status_code=201)
 async def create_session(campaign_id: UUID, data: s.SessionCreate, db: DB, actor: Actor):
     await campaign_access(db, str(campaign_id), actor, True)
+    try:
+        store = catalog_for(db)
+        selected = data.knowledge_base_id or (store.default_id() if store.bases else None)
+        base = store.get(selected) if selected else None
+    except ValueError:
+        raise HTTPException(422, "Base de jeu inconnue") from None
     session = m.Session(
-        campaign_id=str(campaign_id), title=data.title, settings_json=data.settings.model_dump()
+        campaign_id=str(campaign_id), title=data.title, settings_json=data.settings.model_dump(),
+        knowledge_base_id=base["id"] if base else None, knowledge_revision=base["revision"] if base else None,
     )
     db.add(session)
     await db.flush()
-    db.add(m.SessionParticipant(session_id=session.id, person_id=actor.person.id, role="co_gm"))
+    db.add(m.SessionParticipant(session_id=session.id, person_id=actor.person.id, role="co_gm", is_player=False))
     await append_event(db, session.id, "session.created", session_json(session), f"create:{session.id}")
     await db.commit()
     return session_json(session)
@@ -425,6 +429,8 @@ async def get_session(session_id: UUID, db: DB, actor: Actor):
         await db.scalars(select(m.CaptureDevice).where(m.CaptureDevice.session_id == session.id))
     ).all()
     people = []
+    campaign_gms = set((await db.scalars(select(m.CampaignMembership.user_id).where(
+        m.CampaignMembership.campaign_id == session.campaign_id, m.CampaignMembership.role.in_(MANAGERS)))).all())
     for participant, person in participants:
         profile = await db.scalar(
             select(m.VoiceProfile.id).where(
@@ -434,11 +440,21 @@ async def get_session(session_id: UUID, db: DB, actor: Actor):
             )
         )
         character = await db.get(m.Character, participant.character_id) if participant.character_id else None
+        gm_from_campaign = person.user_id in campaign_gms
+        roles = (["gm"] if gm_from_campaign or participant.role in MANAGERS else [])
+        if participant.is_compute_provider:
+            roles.append("compute_provider")
+        if participant.is_player:
+            roles.append("player")
         people.append(
             {
                 "participant_id": participant.id,
                 "person": person_json(person),
                 "role": participant.role,
+                "roles": roles,
+                "gm_from_campaign": gm_from_campaign,
+                "is_player": participant.is_player,
+                "is_compute_provider": participant.is_compute_provider,
                 "character_id": participant.character_id,
                 "character_name": character.name if character else None,
                 "voice_enrolled": bool(profile),
@@ -475,6 +491,7 @@ async def get_session(session_id: UUID, db: DB, actor: Actor):
         "devices": device_rows,
         "characters": [{"id": c.id, "name": c.name} for c in chars],
         "can_manage": manager,
+        "can_supply_compute": bool(actor.user_id and (manager or (own and own.is_compute_provider))),
         "own_participant_id": own.id if own else None,
     }
 
@@ -488,7 +505,13 @@ async def edit_session(session_id: UUID, data: s.SessionEdit, db: DB, actor: Act
     if data.title is not None:
         session.title = data.title
     if data.settings is not None:
-        session.settings_json = data.settings.model_dump()
+        session.settings_json = {**session.settings_json, **data.settings.model_dump()}
+    if data.knowledge_base_id is not None:
+        try:
+            base = catalog_for(db).get(data.knowledge_base_id)
+        except ValueError:
+            raise HTTPException(422, "Base de jeu inconnue") from None
+        session.knowledge_base_id, session.knowledge_revision = base["id"], base["revision"]
     session.version += 1
     await append_event(db, session.id, "session.updated", session_json(session), f"update:{secret()}")
     await db.commit()
@@ -528,9 +551,11 @@ async def join_session(session_id: UUID, db: DB, actor: Actor):
 
 @router.patch("/sessions/{session_id}/participants/{participant_id}")
 async def edit_participant(
-    session_id: UUID, participant_id: UUID, data: s.ParticipantEdit, db: DB, actor: Actor
+    session_id: UUID, participant_id: UUID, data: s.ParticipantEdit, request: Request, db: DB, actor: Actor
 ):
     session, own, manager = await session_access(db, str(session_id), actor)
+    session = await lock_session(db, session.id)
+    _, own, manager = await session_access(db, session.id, actor)
     participant = await db.get(m.SessionParticipant, str(participant_id))
     if not participant or participant.session_id != session.id:
         raise HTTPException(404, "Participant introuvable")
@@ -540,14 +565,39 @@ async def edit_participant(
         if not manager:
             raise HTTPException(403, "Droit MJ requis")
         participant.role = data.role
-    await validate_attribution(
-        db, session, participant.person_id, str(data.character_id) if data.character_id else None
-    )
-    participant.character_id = str(data.character_id) if data.character_id else None
+    if data.is_compute_provider is not None:
+        if not manager:
+            raise HTTPException(403, "Seul le MJ délègue le calcul")
+        person = await db.get(m.Person, participant.person_id)
+        if data.is_compute_provider and (not person or not person.user_id):
+            raise HTTPException(422, "Un fournisseur nommé doit avoir un compte ; sinon déléguez un lien d’appairage")
+        participant.is_compute_provider = data.is_compute_provider
+    if data.is_player is not None:
+        participant.is_player = data.is_player
+    if "character_id" in data.model_fields_set:
+        await validate_attribution(
+            db, session, participant.person_id, str(data.character_id) if data.character_id else None
+        )
+        participant.character_id = str(data.character_id) if data.character_id else None
+    disconnect = False
+    if data.role is not None or data.is_compute_provider is not None:
+        await db.flush()
+        lease = await db.scalar(select(m.LocalHost).where(m.LocalHost.session_id == session.id))
+        auth = await db.get(m.AuthSession, lease.auth_session_id) if lease else None
+        if lease and auth and auth.person_id == participant.person_id:
+            from .local_hosts import lease_access
+
+            try:
+                await lease_access(db, lease)
+            except HTTPException:
+                lease.revoked_at, lease.pairing_hash, lease.credential_hash = now(), None, None
+                disconnect = True
     await append_event(
         db, session.id, "participant.updated", {"participant_id": participant.id}, f"participant:{secret()}"
     )
     await db.commit()
+    if disconnect:
+        await request.app.state.hosts.disconnect(session.id)
     return {"participant_id": participant.id}
 
 
@@ -754,27 +804,6 @@ async def set_device_status(
     return {"id": device.id, "status": device.status}
 
 
-async def check_device_consents(db, device):
-    participants = (
-        await db.scalars(
-            select(m.SessionParticipant)
-            .join(m.CaptureDevicePerson, m.CaptureDevicePerson.participant_id == m.SessionParticipant.id)
-            .where(m.CaptureDevicePerson.device_id == device.id)
-        )
-    ).all()
-    session = await db.get(m.Session, device.session_id)
-    if not participants:
-        raise HTTPException(409, "Aucune personne déclarée")
-    for participant in participants:
-        for scope in (
-            ["capture"]
-            + (["session_audio"] if session.settings_json.get("retain_audio") else [])
-            + (["remote_llm"] if session.settings_json.get("remote_llm_opt_in") else [])
-        ):
-            if participant.left_at or not await consent_active(db, participant.person_id, scope):
-                raise HTTPException(409, f"Consentement individuel manquant : {scope}")
-
-
 @router.post("/sessions/{session_id}/tickets")
 async def ticket(session_id: UUID, data: s.TicketCreate, request: Request, db: DB, actor: Actor):
     await session_access(db, str(session_id), actor)
@@ -865,7 +894,7 @@ async def transition(
             raise HTTPException(409, "Préparez au moins un microphone")
         for device in devices:
             await check_device_consents(db, device)
-        health = await request.app.state.gpu.health()
+        health = await session_health(request.app, session)
         if not health.get("ready"):
             raise HTTPException(503, "Service GPU indisponible : aucune capture démarrée")
         if not worker_compatible(request.app.state.config, health.get("mode")):
@@ -883,7 +912,7 @@ async def transition(
     if action == "stop":
         try:
             await asyncio.wait_for(
-                request.app.state.gpu.control({"session_id": session.id, "action": "stop"}),
+                session_control(request.app, session, {"session_id": session.id, "action": "stop"}),
                 request.app.state.config.worker_flush_timeout_seconds + 5,
             )
         except (TimeoutError, httpx.HTTPError):
@@ -997,7 +1026,7 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
     await db.commit()
     if not data.granted and data.scope in {"voiceprint", "capture"}:
         try:
-            await request.app.state.gpu.control({"action": "revoke_person", "person_id": actor.person.id})
+            await privacy_control(request.app, {"action": "revoke_person", "person_id": actor.person.id})
         except httpx.HTTPError:
             pass
     return {"scope": data.scope, "granted": data.granted}
@@ -1059,7 +1088,7 @@ class EnrollComplete(s.Input):
 
 
 @router.post("/voice-profiles/enroll/complete", status_code=201)
-async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor: Actor):
+async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor: Actor, session_id: UUID | None = None):
     attempt = await get_attempt(db, data.attempt_id, actor)
     takes = [base64.b64decode(t) for t in json.loads(cipher(request).decrypt(attempt.takes_ciphertext))]
     if not takes:
@@ -1068,7 +1097,9 @@ async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor:
     # after the RPC under the same person lock used by withdrawal and deletion.
     await db.commit()
     try:
-        result = await request.app.state.gpu.enroll(b"".join(takes), actor.person.id)
+        peer = await personal_compute(request.app, db, actor, session_id)
+        result = (await peer.rpc("enroll", {"pcm": base64.b64encode(b"".join(takes)).decode()})) if peer else (
+            await request.app.state.gpu.enroll(b"".join(takes), actor.person.id))
     except httpx.HTTPStatusError as error:
         if error.response.status_code == 422:
             raise HTTPException(
@@ -1151,7 +1182,7 @@ async def voice_profiles(db: DB, actor: Actor):
 
 
 @router.post("/voice-profiles/{profile_id}/test", response_model=s.VoiceTestResult)
-async def test_voice_profile(profile_id: UUID, request: Request, db: DB, actor: Actor):
+async def test_voice_profile(profile_id: UUID, request: Request, db: DB, actor: Actor, session_id: UUID | None = None):
     request.app.state.limiter.check(f"voice-test:{actor.person.id}", 20, 3600)
     profile = await db.get(m.VoiceProfile, str(profile_id))
     if not profile or profile.person_id != actor.person.id:
@@ -1170,7 +1201,9 @@ async def test_voice_profile(profile_id: UUID, request: Request, db: DB, actor: 
                  "embeddings": json.loads(cipher(request).decrypt(profile.embedding_ciphertext))}
     await db.commit()
     try:
-        result = await request.app.state.gpu.probe_voice(bytes(pcm), candidate)
+        peer = await personal_compute(request.app, db, actor, session_id)
+        result = (await peer.rpc("voice_test", {"pcm": base64.b64encode(pcm).decode(), "candidate": candidate})) if peer else (
+            await request.app.state.gpu.probe_voice(bytes(pcm), candidate))
     except httpx.HTTPStatusError as error:
         if error.response.status_code == 409:
             raise HTTPException(409, "Modèle d’empreinte incompatible ; refaites l’enrôlement") from None
@@ -1221,7 +1254,7 @@ async def delete_profile(profile_id: UUID, request: Request, db: DB, actor: Acto
     await audit_person(db, actor.person.id, "profile.deleted", {"profile_id": str(profile_id)})
     await db.commit()
     try:
-        await request.app.state.gpu.control({"action": "revoke_person", "person_id": actor.person.id})
+        await privacy_control(request.app, {"action": "revoke_person", "person_id": actor.person.id})
     except httpx.HTTPError:
         pass
 
@@ -1399,6 +1432,7 @@ async def correct(session_id: UUID, utterance_id: UUID, data: s.Correction, db: 
     )
     await db.flush()
     projection = await utterance_json(db, utterance)
+    await registry_for(db).transcript(db, session, utterance)
     await append_event(
         db,
         session.id,

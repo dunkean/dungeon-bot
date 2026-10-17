@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -7,8 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { QRCodeSVG } from "qrcode.react";
 import {
   api,
   type Campaign,
@@ -24,7 +22,32 @@ import { PersonalData, OwnershipActions } from "./Privacy";
 import { pcmWav } from "./pcm";
 import { AudioPlayback } from "./AudioPlayback";
 import { SessionData } from "./SessionData";
+import { LocalHost } from "./LocalHost";
+import { LobbyRoles } from "./LobbyRoles";
+import { LocalAssistant } from "./LocalAssistant";
+import { KnowledgeSelect } from "./Knowledge";
+import {
+  PluginSettings,
+  PluginSlot,
+  usePlugins,
+  type WorkspaceArea,
+} from "./Plugins";
+import { HelpLauncher } from "./Copilot";
+import {
+  Icon,
+  RpgShell,
+  SessionTabs,
+  TableOverview,
+  ParticipantsPreview,
+} from "./RpgUI";
 import "./style.css";
+import "./rpg.css";
+import "./copilot.css";
+
+const QRCodeSVG = lazy(() =>
+  import("qrcode.react").then((module) => ({ default: module.QRCodeSVG })),
+);
+const VirtualChronicle = lazy(() => import("./VirtualChronicle"));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
@@ -62,6 +85,8 @@ function Link({ to, children }: { to: string; children: React.ReactNode }) {
     <a
       href={to}
       onClick={(e) => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0)
+          return;
         e.preventDefault();
         navigate(to);
       }}
@@ -115,77 +140,52 @@ function App() {
   }
   const sessionId = path.startsWith("/sessions/") ? path.split("/")[2] : null;
   return (
-    <>
-      <header>
-        <Link to="/">
-          <span className="sigil" aria-hidden="true">
-            ⬡
-          </span>{" "}
-          DungeonBot
-        </Link>
-        <nav>
-          {me.data ? (
-            <>
-              <Link to="/">Campagnes</Link>
-              <Link to="/profile">Ma voix</Link>
-              {me.data.is_admin && <Link to="/admin">État</Link>}
-              <button
-                className="subtle"
-                onClick={() =>
-                  action(async () => {
-                    await api("/auth/logout", "POST");
-                    navigate("/");
-                  })
-                }
-              >
-                Déconnexion
-              </button>
-            </>
-          ) : (
-            <span>La mémoire de votre table</span>
-          )}
-        </nav>
-      </header>
-      <main>
-        {error && (
-          <div className="alert" role="alert">
-            {error}
-            <button aria-label="Fermer le message" onClick={() => setError("")}>
-              ×
-            </button>
-          </div>
-        )}
-        {path === "/join" ? (
-          <GuestJoin action={action} />
-        ) : me.isPending ? (
-          <p>Ouverture du grimoire…</p>
-        ) : !me.data ? (
-          <Auth action={action} />
-        ) : path === "/profile" ? (
-          <Profile
-            key={`${me.data.person.id}:${privacyScope}`}
-            me={me.data}
-            action={action}
-          />
-        ) : path === "/admin" ? (
-          <Admin />
-        ) : sessionId ? (
-          <SessionPage
-            key={`${sessionId}:${me.data.person.id}:${privacyScope}`}
-            id={sessionId}
-            me={me.data}
-            action={action}
-          />
-        ) : path.startsWith("/campaigns/") ? (
-          <CampaignPage id={path.split("/")[2]} action={action} />
-        ) : (
-          <Dashboard me={me.data} action={action} />
-        )}
-      </main>
-      <footer>
-        DungeonBot · Votre voix, vos choix, l’histoire de votre table.
-      </footer>
-    </>
+    <RpgShell
+      me={me.data}
+      path={path}
+      navigate={navigate}
+      logout={() =>
+        action(async () => {
+          await api("/auth/logout", "POST");
+          navigate("/");
+        })
+      }
+    >
+      {error && (
+        <div className="alert" role="alert">
+          {error}
+          <button aria-label="Fermer le message" onClick={() => setError("")}>
+            ×
+          </button>
+        </div>
+      )}
+      {path === "/join" ? (
+        <GuestJoin action={action} />
+      ) : me.isPending ? (
+        <p>Ouverture du grimoire…</p>
+      ) : !me.data ? (
+        <Auth action={action} />
+      ) : path === "/profile" ? (
+        <Profile
+          key={`${me.data.person.id}:${privacyScope}`}
+          me={me.data}
+          action={action}
+        />
+      ) : path === "/admin" ? (
+        <Admin />
+      ) : sessionId ? (
+        <SessionPage
+          key={`${sessionId}:${me.data.person.id}:${privacyScope}`}
+          id={sessionId}
+          me={me.data}
+          action={action}
+        />
+      ) : path.startsWith("/campaigns/") ? (
+        <CampaignPage id={path.split("/")[2]} action={action} />
+      ) : (
+        <Dashboard me={me.data} action={action} />
+      )}
+    </RpgShell>
   );
 }
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
@@ -274,68 +274,136 @@ function Dashboard({ me, action }: { me: Me; action: Action }) {
   });
   return (
     <>
-      <p className="eyebrow">BON RETOUR, {me.person.display_name}</p>
-      <h1>Vos chroniques</h1>
+      <div className="home-heading">
+        <div>
+          <p className="welcome">Bienvenue, {me.person.display_name}</p>
+          <h1>
+            Le prochain chapitre
+            <br />
+            <em>vous attend.</em>
+          </h1>
+        </div>
+        <span className="folio-mark" aria-hidden="true">
+          ✧
+        </span>
+      </div>
+      <section className="campaign-hero">
+        <div>
+          <span className="hero-kicker">Le carnet de vos aventures</span>
+          <h2>
+            Des histoires qui
+            <br />
+            restent avec vous.
+          </h2>
+          <p>
+            Rassemblez votre table. Retrouvez chaque voix,
+            <br className="desktop-break" /> chaque scène et chaque secret de la
+            partie.
+          </p>
+          <a className="hero-link" href="#campaigns">
+            Retrouver mes campagnes <Icon name="arrow" size={18} />
+          </a>
+        </div>
+        <span className="art-caption">Valombre, à l’heure bleue</span>
+      </section>
       {!me.user_id ? (
-        <p>
+        <p className="empty">
           Votre invitation vous donne accès à une partie précise. Rouvrez son
           lien enregistré.
         </p>
       ) : (
         <>
-          <div className="grid">
-            {campaigns.data?.map((c) => (
+          <div className="title-row home-section-title" id="campaigns">
+            <div>
+              <h2>Vos campagnes</h2>
+              <p className="muted">
+                Un univers, une table, une histoire à partager.
+              </p>
+            </div>
+            <Dialog.Root>
+              <Dialog.Trigger asChild>
+                <button>
+                  <Icon name="plus" size={17} /> Nouvelle campagne
+                </button>
+              </Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Overlay className="dialog-overlay" />
+                <Dialog.Content className="dialog-content">
+                  <Dialog.Title>Une nouvelle aventure</Dialog.Title>
+                  <Dialog.Description>
+                    Donnez un nom à votre campagne. Vous pourrez ensuite
+                    préparer une table et inviter vos joueurs.
+                  </Dialog.Description>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = new FormData(e.currentTarget);
+                      action(async () => {
+                        const c = await api<Campaign>("/campaigns", "POST", {
+                          name: f.get("name"),
+                        });
+                        navigate("/campaigns/" + c.id);
+                      });
+                    }}
+                  >
+                    <label>
+                      Nom de la campagne
+                      <input
+                        name="name"
+                        required
+                        maxLength={160}
+                        placeholder="Les brumes de Valombre"
+                      />
+                    </label>
+                    <button>Créer la campagne</button>
+                    <Dialog.Close asChild>
+                      <button type="button" className="subtle">
+                        Annuler
+                      </button>
+                    </Dialog.Close>
+                  </form>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          </div>
+          {campaigns.error && <p role="alert">{campaigns.error.message}</p>}
+          {campaigns.isPending && (
+            <p className="muted">Ouverture de vos carnets…</p>
+          )}
+          <div className="campaign-grid">
+            {campaigns.data?.map((c, i) => (
               <Link key={c.id} to={"/campaigns/" + c.id}>
-                <article className="panel campaign-card">
-                  <span className="sigil">⬡</span>
-                  <h2>{c.name}</h2>
-                  <p>
+                <article className="campaign-card panel">
+                  <div className="campaign-monogram">
+                    <Icon name={i % 2 ? "compass" : "book"} size={28} />
+                  </div>
+                  <span className="badge">
                     {c.role === "owner"
                       ? "Maître de jeu"
                       : c.role === "player"
                         ? "Joueur"
                         : "Modération"}
-                  </p>
-                  <span>Ouvrir la campagne →</span>
+                  </span>
+                  <h2>{c.name}</h2>
+                  <span className="campaign-open">
+                    Ouvrir le carnet <Icon name="arrow" size={18} />
+                  </span>
                 </article>
               </Link>
             ))}
           </div>
           {campaigns.data?.length === 0 && (
-            <p className="empty">Votre première aventure attend un nom.</p>
+            <p className="empty">
+              Votre première aventure attend un nom. Créez une campagne pour
+              commencer.
+            </p>
           )}
-          <section className="panel narrow">
-            <h2>Nouvelle campagne</h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const f = new FormData(form);
-                action(async () => {
-                  const c = await api<Campaign>("/campaigns", "POST", {
-                    name: f.get("name"),
-                  });
-                  navigate("/campaigns/" + c.id);
-                });
-              }}
-            >
-              <label>
-                Nom de la campagne
-                <input
-                  name="name"
-                  required
-                  maxLength={160}
-                  placeholder="Les brumes d’Astral"
-                />
-              </label>
-              <button>Créer la campagne</button>
-            </form>
-          </section>
         </>
       )}
     </>
   );
 }
+
 function CampaignPage({ id, action }: { id: string; action: Action }) {
   const campaign = useQuery({
     queryKey: ["campaign", id],
@@ -404,6 +472,7 @@ function CampaignPage({ id, action }: { id: string; action: Action }) {
                     "POST",
                     {
                       title: f.get("title"),
+                      knowledge_base_id: f.get("knowledgeBase") || undefined,
                       settings: {
                         retain_audio: f.get("retain") === "on",
                         audio_retention_days: Number(f.get("days") || 1),
@@ -419,6 +488,7 @@ function CampaignPage({ id, action }: { id: string; action: Action }) {
                 Titre
                 <input name="title" required maxLength={160} />
               </label>
+              <KnowledgeSelect />
               <label className="check">
                 <input type="checkbox" name="retain" />
                 Conserver l’audio (consentement individuel obligatoire)
@@ -701,6 +771,10 @@ function Profile({ me, action }: { me: Me; action: Action }) {
     </>
   );
 }
+function voiceComputeQuery() {
+  const session = new URLSearchParams(location.search).get("session");
+  return session ? `?session_id=${encodeURIComponent(session)}` : "";
+}
 function Enrollment({ action }: { action: Action }) {
   const profiles = useQuery({
     queryKey: ["voice"],
@@ -807,7 +881,11 @@ function Enrollment({ action }: { action: Action }) {
               status: string;
               score: number;
               speech_seconds: number;
-            }>(`/voice-profiles/${testProfile}/test`, "POST", pcm.buffer);
+            }>(
+              `/voice-profiles/${testProfile}/test${voiceComputeQuery()}`,
+              "POST",
+              pcm.buffer,
+            );
             if (mounted.current) setVoiceTest(result);
             return;
           }
@@ -942,9 +1020,13 @@ function Enrollment({ action }: { action: Action }) {
             disabled={recording || takes < 3}
             onClick={() =>
               action(async () => {
-                await api("/voice-profiles/enroll/complete", "POST", {
-                  attempt_id: attempt,
-                });
+                await api(
+                  `/voice-profiles/enroll/complete${voiceComputeQuery()}`,
+                  "POST",
+                  {
+                    attempt_id: attempt,
+                  },
+                );
                 setAttempt(null);
                 setPlayback(null);
               })
@@ -980,10 +1062,15 @@ function SessionPage({
     refetchInterval: 2000,
   });
   const gpu = useQuery({
-    queryKey: ["gpu"],
-    queryFn: () => api<Health>("/health/gpu"),
+    queryKey: ["gpu", id],
+    queryFn: () => api<Health>(`/sessions/${id}/compute`),
     refetchInterval: 5000,
   });
+  const [workspace, setWorkspace] = useState<WorkspaceArea>("play");
+  const extensions = usePlugins(id);
+  const copilotEnabled = !!extensions.data?.items.some(
+    (p) => p.id === "gm-assistant" && p.enabled,
+  );
   const [filter, setFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [speaker, setSpeaker] = useState("ALL");
@@ -1012,6 +1099,12 @@ function SessionPage({
     };
   }, [id]);
   const s = session.data;
+  const openedWorkspace = useRef(false);
+  useEffect(() => {
+    if (!s || openedWorkspace.current) return;
+    openedWorkspace.current = true;
+    if (["DRAFT", "READY"].includes(s.status)) setWorkspace("settings");
+  }, [s]);
   const restoredDevice = useRef(false);
   const appliedPrivacy = useRef(0);
   useEffect(() => {
@@ -1114,227 +1207,62 @@ function SessionPage({
       <Link to={me.user_id ? "/campaigns/" + s.campaign_id : "/profile"}>
         ← {me.user_id ? "Campagne" : "Ma voix"}
       </Link>
-      <div className="title-row">
+      <section className="session-hero">
         <div>
-          <p className="eyebrow">LA TABLE EST RASSEMBLÉE</p>
+          <div className="hero-kicker">
+            <span className={"status-beacon " + s.status.toLowerCase()} />
+            {statusLabels[s.status]}
+            <span className="hero-divider">/</span>
+            {s.can_manage
+              ? "Votre écran de maître de jeu"
+              : "Votre table d’aventure"}
+          </div>
           <h1>{s.title}</h1>
-        </div>
-        <span className={"badge " + s.status.toLowerCase()}>
-          {statusLabels[s.status]}
-        </span>
-      </div>
-      <div className="record-bar" role="status">
-        <span
-          className={
-            s.status === "LIVE" && capture.status === "CAPTURE EN COURS"
-              ? "record-dot"
-              : ""
-          }
-        >
-          ●
-        </span>
-        <strong>{capture.status}</strong>
-        <meter
-          aria-live="off"
-          min={0}
-          max={0.3}
-          value={capture.level}
-          aria-label="Niveau du microphone"
-        />
-        <span aria-live="off">
-          Niveau :{" "}
-          {capture.level > 0
-            ? Math.round(20 * Math.log10(capture.level)) + " dBFS"
-            : "silence"}
-        </span>
-        <span>{connection}</span>
-        <span>
-          GPU :{" "}
-          {gpu.data?.ready
-            ? gpu.data.mode === "demo"
-              ? "DÉMO — texte synthétique"
-              : "prêt"
-            : "indisponible"}
-        </span>
-      </div>
-      <p className="muted">
-        Gardez l’écran allumé et cette page au premier plan. Safari/iOS peut
-        suspendre l’audio quand l’écran se verrouille, y compris en PWA.
-      </p>
-      {(capture.warning || gap) && (
-        <p className="alert" role="alert">
-          {capture.warning || gap}
-        </p>
-      )}
-      {s.settings.remote_llm_opt_in && (
-        <p className="alert">
-          Autorisation d’envoi distant dans ce lobby. Prestataire actif :{" "}
-          {gpu.data?.remote_llm?.provider ||
-            "prestataire non annoncé — ne donnez pas ce consentement"}
-        </p>
-      )}
-      <div className="grid lobby-grid">
-        <section className="panel">
-          <h2>Autour de la table</h2>
-          {s.participants.map((p) => (
-            <div className="person-row" key={p.participant_id}>
-              <span className="avatar">
-                {p.person.display_name.slice(0, 1)}
-              </span>
-              <div>
-                <strong>{p.person.display_name}</strong>
-                <p>
-                  {p.character_name || "Sans personnage"} ·{" "}
-                  {p.voice_enrolled
-                    ? "empreinte enregistrée"
-                    : "identification incertaine"}{" "}
-                  ·{" "}
-                  {p.capture_consent
-                    ? "capture acceptée"
-                    : "capture non acceptée"}
-                </p>
-              </div>
-              {p.participant_id !== s.own_participant_id && (
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={group.includes(p.participant_id)}
-                    disabled={!!deviceId && !!mic.current?.enabled}
-                    onChange={(e) =>
-                      setGroup(
-                        e.target.checked
-                          ? [...group, p.participant_id]
-                          : group.filter((x) => x !== p.participant_id),
-                      )
-                    }
-                  />
-                  Audible derrière mon micro
-                </label>
-              )}
-            </div>
-          ))}
-          <label>
-            Mon personnage
-            <select
-              value={
-                s.participants.find(
-                  (p) => p.participant_id === s.own_participant_id,
-                )?.character_id || ""
-              }
-              onChange={(e) =>
-                action(() =>
-                  api(
-                    `/sessions/${id}/participants/${s.own_participant_id}`,
-                    "PATCH",
-                    { character_id: e.target.value || null },
-                  ),
-                )
-              }
-            >
-              <option value="">Sans personnage</option>
-              {s.characters.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {!s.own_participant_id && (
-            <button
-              onClick={() =>
-                action(() => api(`/sessions/${id}/participants`, "POST"))
-              }
-            >
-              Rejoindre comme participant
-            </button>
-          )}
-          <h3>Appareils partagés</h3>
-          {s.devices.map((d) => (
-            <p key={d.id}>
-              <strong>{d.name}</strong> · {d.status}
-              <br />
-              <span className="muted">
-                {d.participant_ids
-                  .map(
-                    (pid) =>
-                      s.participants.find((p) => p.participant_id === pid)
-                        ?.person.display_name || "absent",
-                  )
-                  .join(" + ")}
-              </span>
-            </p>
-          ))}
-          {s.status !== "ENDED" && (
-            <>
-              <button
-                disabled={
-                  !s.own_participant_id ||
-                  (!!deviceId && !!mic.current?.enabled)
-                }
-                onClick={() => action(prepare)}
-              >
-                Autoriser et tester mon microphone
-              </button>
-              {deviceId && (
-                <button
-                  className="subtle"
-                  onClick={() =>
-                    action(async () => {
-                      mic.current?.pause();
-                      await api(
-                        `/sessions/${id}/devices/${deviceId}`,
-                        "PATCH",
-                        { status: "REGISTERED" },
-                      );
-                    })
-                  }
-                >
-                  Arrêter ce microphone
-                </button>
-              )}
-              {deviceId && (
-                <button
-                  className="subtle"
-                  onClick={() => mic.current?.setMuted(!mic.current.muted)}
-                >
-                  Couper / réactiver mon micro
-                </button>
-              )}
-              <button
-                className="subtle"
-                onClick={() => action(() => mic.current!.resumeContext())}
-              >
-                Reprendre le micro suspendu
-              </button>
-            </>
-          )}
-          <button
-            className="subtle"
-            onClick={() =>
-              action(async () => {
-                const invite = await api<{ url: string }>(
-                  `/sessions/${id}/participants/guest`,
-                  "POST",
-                );
-                setInviteURL(invite.url);
-              })
-            }
-          >
-            Inviter une personne près de mon téléphone
-          </button>
-          <p className="muted">
-            Chaque adulte consent personnellement via son lien. Sur un téléphone
-            partagé, ouvrez une fenêtre privée puis revenez au compte du micro.
+          <p>
+            {s.participants.length} personnes autour de la table <span>·</span>{" "}
+            {s.can_manage
+              ? "Vous êtes maître de jeu"
+              : "Bienvenue dans l’aventure"}
           </p>
-        </section>
-        <section className="panel">
-          <Consents action={action} />
-          <Link to="/profile">Enregistrer ou supprimer ma voix →</Link>
-        </section>
+        </div>
+        <span className="hero-ornament" aria-hidden="true">
+          <Icon name="compass" size={66} />
+        </span>
+      </section>
+      <div className="session-presence">
+        <span>
+          <span
+            className={
+              connection === "Chronique connectée"
+                ? "connection-dot"
+                : "connection-dot pending"
+            }
+          />
+          {connection}
+        </span>
+        <button
+          className="text-button"
+          onClick={() => setWorkspace("settings")}
+        >
+          <Icon name="voice" size={15} /> {capture.status}
+        </button>
+        {s.can_manage && copilotEnabled && (
+          <HelpLauncher
+            key={`${id}:${transcript.privacyEpoch}`}
+            session={s}
+            ready={gpu.data?.ready && gpu.data.compute_mode === "local_host"}
+          />
+        )}
+        <span className="presence-role">
+          <Icon name="shield" size={15} />
+          {s.can_manage ? "Écran du MD" : "Espace joueur"}
+        </span>
       </div>
       {s.can_manage && (
         <section className="panel controls">
-          <h2>Commandes du MJ</h2>
+          <span className="control-caption">
+            <Icon name="compass" size={16} /> Conduire la partie
+          </span>
           {s.status === "DRAFT" && (
             <button
               onClick={() => action(() => api(`/sessions/${id}/ready`, "POST"))}
@@ -1344,6 +1272,7 @@ function SessionPage({
           )}
           {s.status === "READY" && (
             <button
+              disabled={!gpu.data?.ready}
               onClick={() => action(() => api(`/sessions/${id}/start`, "POST"))}
             >
               Démarrer la partie
@@ -1358,6 +1287,7 @@ function SessionPage({
           )}
           {s.status === "PAUSED" && (
             <button
+              disabled={!gpu.data?.ready}
               onClick={() =>
                 action(() => api(`/sessions/${id}/resume`, "POST"))
               }
@@ -1386,15 +1316,269 @@ function SessionPage({
               })
             }
           >
-            Créer une invitation à usage unique
+            Inviter un joueur
           </button>
-          <Invitations id={id} action={action} />
+          <details className="invitation-history">
+            <summary>Invitations</summary>
+            <Invitations id={id} action={action} />
+          </details>
         </section>
       )}
+      <SessionTabs session={s} value={workspace} onChange={setWorkspace} />
+      <div className="session-workspace" hidden={workspace !== "settings"}>
+        <div className="record-bar" role="status">
+          <span
+            className={
+              s.status === "LIVE" && capture.status === "CAPTURE EN COURS"
+                ? "record-dot"
+                : ""
+            }
+          >
+            ●
+          </span>
+          <strong>{capture.status}</strong>
+          <meter
+            aria-live="off"
+            min={0}
+            max={0.3}
+            value={capture.level}
+            aria-label="Niveau du microphone"
+          />
+          <span aria-live="off">
+            Niveau :{" "}
+            {capture.level > 0
+              ? Math.round(20 * Math.log10(capture.level)) + " dBFS"
+              : "silence"}
+          </span>
+          <span>{connection}</span>
+          <span>
+            GPU :{" "}
+            {gpu.data?.ready
+              ? gpu.data.mode === "demo"
+                ? "DÉMO — texte synthétique"
+                : "prêt"
+              : "indisponible"}
+          </span>
+        </div>
+        <p className="muted">
+          Gardez l’écran allumé et cette page au premier plan. Safari/iOS peut
+          suspendre l’audio quand l’écran se verrouille, y compris en PWA.
+        </p>
+        {(capture.warning || gap) && (
+          <p className="alert" role="alert">
+            {capture.warning || gap}
+          </p>
+        )}
+        {s.settings.remote_llm_opt_in && (
+          <p className="alert">
+            Autorisation d’envoi distant dans ce lobby. Prestataire actif :{" "}
+            {gpu.data?.remote_llm?.provider ||
+              "prestataire non annoncé — ne donnez pas ce consentement"}
+          </p>
+        )}
+        <div className="grid lobby-grid">
+          <PluginSettings session={s} />
+          <PluginSlot
+            slot="lobby"
+            area="settings"
+            session={s}
+            personId={me.person.id}
+            privacyEpoch={transcript.privacyEpoch}
+          />
+          {s.can_manage && gpu.data?.compute_mode === "local_host" && (
+            <LocalAssistant
+              key={`${id}:${transcript.privacyEpoch}`}
+              id={id}
+              ready={gpu.data.ready}
+            />
+          )}
+          <LocalHost
+            id={id}
+            health={gpu.data}
+            canManage={s.can_manage}
+            canSupplyCompute={s.can_supply_compute}
+            status={s.status}
+            refresh={() => client.invalidateQueries()}
+          />
+          <section className="panel">
+            <h2>Autour de la table</h2>
+            <p className="muted">
+              MJ, fournisseur de calcul et joueur sont des rôles cumulables. Le
+              fournisseur n’obtient pas les droits du MJ.
+            </p>
+            {s.participants.map((p) => (
+              <div className="person-row" key={p.participant_id}>
+                <span className="avatar">
+                  {p.person.display_name.slice(0, 1)}
+                </span>
+                <div>
+                  <strong>{p.person.display_name}</strong>
+                  <LobbyRoles
+                    id={id}
+                    participant={p}
+                    own={p.participant_id === s.own_participant_id}
+                    canManage={s.can_manage}
+                    refresh={() => client.invalidateQueries()}
+                  />
+                  <p>
+                    {p.character_name || "Sans personnage"} ·{" "}
+                    {p.voice_enrolled
+                      ? "empreinte enregistrée"
+                      : "identification incertaine"}{" "}
+                    ·{" "}
+                    {p.capture_consent
+                      ? "capture acceptée"
+                      : "capture non acceptée"}
+                  </p>
+                </div>
+                {p.participant_id !== s.own_participant_id && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={group.includes(p.participant_id)}
+                      disabled={!!deviceId && !!mic.current?.enabled}
+                      onChange={(e) =>
+                        setGroup(
+                          e.target.checked
+                            ? [...group, p.participant_id]
+                            : group.filter((x) => x !== p.participant_id),
+                        )
+                      }
+                    />
+                    Audible derrière mon micro
+                  </label>
+                )}
+              </div>
+            ))}
+            <label>
+              Mon personnage
+              <select
+                value={
+                  s.participants.find(
+                    (p) => p.participant_id === s.own_participant_id,
+                  )?.character_id || ""
+                }
+                onChange={(e) =>
+                  action(() =>
+                    api(
+                      `/sessions/${id}/participants/${s.own_participant_id}`,
+                      "PATCH",
+                      { character_id: e.target.value || null },
+                    ),
+                  )
+                }
+              >
+                <option value="">Sans personnage</option>
+                {s.characters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!s.own_participant_id && (
+              <button
+                onClick={() =>
+                  action(() => api(`/sessions/${id}/participants`, "POST"))
+                }
+              >
+                Rejoindre comme participant
+              </button>
+            )}
+            <h3>Appareils partagés</h3>
+            {s.devices.map((d) => (
+              <p key={d.id}>
+                <strong>{d.name}</strong> · {d.status}
+                <br />
+                <span className="muted">
+                  {d.participant_ids
+                    .map(
+                      (pid) =>
+                        s.participants.find((p) => p.participant_id === pid)
+                          ?.person.display_name || "absent",
+                    )
+                    .join(" + ")}
+                </span>
+              </p>
+            ))}
+            {s.status !== "ENDED" && (
+              <>
+                <button
+                  disabled={
+                    !s.own_participant_id ||
+                    (!!deviceId && !!mic.current?.enabled)
+                  }
+                  onClick={() => action(prepare)}
+                >
+                  Autoriser et tester mon microphone
+                </button>
+                {deviceId && (
+                  <button
+                    className="subtle"
+                    onClick={() =>
+                      action(async () => {
+                        mic.current?.pause();
+                        await api(
+                          `/sessions/${id}/devices/${deviceId}`,
+                          "PATCH",
+                          { status: "REGISTERED" },
+                        );
+                      })
+                    }
+                  >
+                    Arrêter ce microphone
+                  </button>
+                )}
+                {deviceId && (
+                  <button
+                    className="subtle"
+                    onClick={() => mic.current?.setMuted(!mic.current.muted)}
+                  >
+                    Couper / réactiver mon micro
+                  </button>
+                )}
+                <button
+                  className="subtle"
+                  onClick={() => action(() => mic.current!.resumeContext())}
+                >
+                  Reprendre le micro suspendu
+                </button>
+              </>
+            )}
+            <button
+              className="subtle"
+              onClick={() =>
+                action(async () => {
+                  const invite = await api<{ url: string }>(
+                    `/sessions/${id}/participants/guest`,
+                    "POST",
+                  );
+                  setInviteURL(invite.url);
+                })
+              }
+            >
+              Inviter une personne près de mon téléphone
+            </button>
+            <p className="muted">
+              Chaque adulte consent personnellement via son lien. Sur un
+              téléphone partagé, ouvrez une fenêtre privée puis revenez au
+              compte du micro.
+            </p>
+          </section>
+          <section className="panel">
+            <Consents action={action} />
+            <Link to={`/profile?session=${id}`}>
+              Enregistrer ou supprimer ma voix →
+            </Link>
+          </section>
+        </div>
+      </div>
       {inviteURL && (
         <section className="panel invitation">
           <h2>Invitation individuelle</h2>
-          <QRCodeSVG value={inviteURL} size={140} />
+          <Suspense fallback={<span>Préparation du QR code…</span>}>
+            <QRCodeSVG value={inviteURL} size={140} />
+          </Suspense>
           <a href={inviteURL}>{inviteURL}</a>
           <button onClick={() => navigator.clipboard.writeText(inviteURL)}>
             Copier le lien
@@ -1402,95 +1586,134 @@ function SessionPage({
           <p>Une utilisation. Ne partagez pas ce lien publiquement.</p>
         </section>
       )}
-      <section className="panel transcript">
-        <div className="title-row">
-          <h2>La chronique</h2>
-          <div className="chips">
-            {["json", "md", "txt"].map((format) => (
-              <a
-                key={format}
-                href={`/api/v1/sessions/${id}/export?format=${format}`}
-                download
+      {!["play", "settings"].includes(workspace) && (
+        <div className="focused-workspace">
+          <PluginSlot
+            slot="lobby"
+            area={workspace}
+            session={s}
+            personId={me.person.id}
+            privacyEpoch={transcript.privacyEpoch}
+          />
+        </div>
+      )}
+      <div className="play-layout" hidden={workspace !== "play"}>
+        <div className="live-workspace">
+          <section className="panel transcript">
+            <div className="title-row">
+              <div>
+                <span className="section-label">
+                  <span className="connection-dot" /> Le fil de la partie
+                </span>
+                <h2>La chronique</h2>
+              </div>
+              <div className="chips">
+                {["json", "md", "txt"].map((format) => (
+                  <a
+                    key={format}
+                    href={`/api/v1/sessions/${id}/export?format=${format}`}
+                    download
+                  >
+                    Exporter {format.toUpperCase()}
+                  </a>
+                ))}
+              </div>
+            </div>
+            <details className="transcript-filters">
+              <summary>Rechercher et filtrer la chronique</summary>
+              <div className="filters">
+                <label>
+                  Catégorie
+                  <select
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                  >
+                    <option value="ALL">Tout</option>
+                    {Object.entries(labels).map(([v, l]) => (
+                      <option key={v} value={v}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Personne
+                  <select
+                    value={speaker}
+                    onChange={(e) => setSpeaker(e.target.value)}
+                  >
+                    <option value="ALL">Tout le monde</option>
+                    <option value="UNKNOWN">Inconnu</option>
+                    {s.participants.map((p) => (
+                      <option key={p.person.id} value={p.person.id}>
+                        {p.person.display_name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Rechercher
+                  <input
+                    value={search}
+                    maxLength={200}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Un lieu, une réplique…"
+                  />
+                </label>
+              </div>
+            </details>
+            <p className="muted transcript-count">
+              {transcript.data?.length || 0} réplique(s) chargée(s). Recherche
+              et filtres sur toute la chronique.
+            </p>
+            {transcript.hasOlder && (
+              <button
+                disabled={transcript.loadingOlder}
+                className="subtle"
+                onClick={() => action(transcript.loadOlder)}
               >
-                Exporter {format.toUpperCase()}
-              </a>
-            ))}
-          </div>
-        </div>
-        <div className="filters">
-          <label>
-            Catégorie
-            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="ALL">Tout</option>
-              {Object.entries(labels).map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Personne
-            <select
-              value={speaker}
-              onChange={(e) => setSpeaker(e.target.value)}
-            >
-              <option value="ALL">Tout le monde</option>
-              <option value="UNKNOWN">Inconnu</option>
-              {s.participants.map((p) => (
-                <option key={p.person.id} value={p.person.id}>
-                  {p.person.display_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Rechercher
-            <input
-              value={search}
-              maxLength={200}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Un lieu, une réplique…"
+                {transcript.loadingOlder
+                  ? "Chargement…"
+                  : "Charger les répliques antérieures"}
+              </button>
+            )}
+            {!rows.length && (
+              <p className="empty">
+                {query.trim() || filter !== "ALL" || speaker !== "ALL"
+                  ? "Aucune réplique ne correspond à cette recherche."
+                  : "Les premières répliques apparaîtront ici. Aucune transcription inventée lorsque le GPU est indisponible."}
+              </p>
+            )}
+            <TranscriptRows
+              copilotEnabled={copilotEnabled}
+              key={`${id}:${transcript.privacyEpoch}:${filter}:${speaker}:${query}`}
+              rows={rows}
+              session={s}
+              action={action}
             />
-          </label>
+          </section>
         </div>
-        <p className="muted">
-          {transcript.data?.length || 0} réplique(s) chargée(s). Recherche et
-          filtres sur toute la chronique.
-        </p>
-        {transcript.hasOlder && (
-          <button
-            disabled={transcript.loadingOlder}
-            className="subtle"
-            onClick={() => action(transcript.loadOlder)}
-          >
-            {transcript.loadingOlder
-              ? "Chargement…"
-              : "Charger les répliques antérieures"}
-          </button>
-        )}
-        {!rows.length && (
-          <p className="empty">
-            {query.trim() || filter !== "ALL" || speaker !== "ALL"
-              ? "Aucune réplique ne correspond à cette recherche."
-              : "Les premières répliques apparaîtront ici. Aucune transcription inventée lorsque le GPU est indisponible."}
-          </p>
-        )}
-        <TranscriptRows
-          key={`${id}:${transcript.privacyEpoch}:${filter}:${speaker}:${query}`}
-          rows={rows}
+        <aside className="play-sidebar" aria-label="Aide à la partie">
+          <TableOverview session={s} onChange={setWorkspace} />
+          <PluginSlot
+            slot="timeline"
+            session={s}
+            personId={me.person.id}
+            privacyEpoch={transcript.privacyEpoch}
+          />
+          <ParticipantsPreview session={s} onChange={setWorkspace} />
+        </aside>
+      </div>
+      <div hidden={workspace !== "settings"}>
+        <SessionData
+          key={`${id}:${s.version}:${transcript.privacyEpoch}`}
           session={s}
           action={action}
+          onDeleted={() =>
+            navigate(me.user_id ? `/campaigns/${s.campaign_id}` : "/profile")
+          }
         />
-      </section>
-      <SessionData
-        key={`${id}:${s.version}:${transcript.privacyEpoch}`}
-        session={s}
-        action={action}
-        onDeleted={() =>
-          navigate(me.user_id ? `/campaigns/${s.campaign_id}` : "/profile")
-        }
-      />
+      </div>
     </>
   );
 }
@@ -1538,13 +1761,29 @@ function UtteranceRow({
   session,
   action,
   onEdit,
+  copilotEnabled,
 }: {
   u: Utterance;
   session: Session;
   action: Action;
   onEdit: (u: Utterance) => void;
+  copilotEnabled?: boolean;
 }) {
   const p = session.participants.find((p) => p.person.id === u.person_id);
+  const primarySource =
+    u.sources.find((source) => source.stream_id === u.primary_stream_id) ||
+    u.sources[0];
+  const captureDevice = session.devices.find(
+    (device) => device.id === primarySource?.stream_id,
+  );
+  const speakerNumber =
+    primarySource?.local_speaker_id &&
+    /^\d+$/.test(primarySource.local_speaker_id)
+      ? Number(primarySource.local_speaker_id) + 1
+      : null;
+  const anonymousVoice = speakerNumber
+    ? `Voix ${speakerNumber} · ${captureDevice?.name || "microphone"}`
+    : "Inconnu";
   const character = session.characters.find((c) => c.id === u.character_id);
   const [audit, setAudit] = useState<
     { revision: number; text: string; source_type: string }[] | null
@@ -1563,7 +1802,7 @@ function UtteranceRow({
             .map((part) => String(part).padStart(2, "0"))
             .join(":")}
         </time>
-        <strong>{p?.person.display_name || "Inconnu"}</strong>
+        <strong>{p?.person.display_name || anonymousVoice}</strong>
         {character && <span>{character.name}</span>}
         <span className="badge">{labels[u.category]}</span>
         <span>
@@ -1582,52 +1821,61 @@ function UtteranceRow({
         {u.text ||
           "Fragment de voix simultanée non séparé — attribution à vérifier."}
       </p>
-      <div className="utterance-foot">
-        <span>
-          {u.sources.length} source(s) · confiance{" "}
-          {(100 * u.speaker_confidence).toFixed(0)} %
-        </span>
-        <button
-          className="subtle"
-          onClick={() =>
-            action(async () =>
-              setAudit(
-                await api(
-                  `/sessions/${session.id}/utterances/${u.utterance_id}/revisions`,
-                ),
-              ),
-            )
-          }
-        >
-          Voir les révisions
-        </button>
-        {session.can_manage && (
-          <button className="subtle" onClick={() => onEdit(u)}>
-            Corriger
-          </button>
-        )}
-        {u.status !== "PARTIAL" &&
-          session.participants.some(
-            (person) =>
-              person.participant_id === session.own_participant_id &&
-              person.person.id === u.person_id,
-          ) && (
-            <button
-              className="subtle"
-              onClick={() =>
-                action(() =>
-                  api(
-                    `/sessions/${session.id}/utterances/${u.utterance_id}/attribution-report`,
-                    "POST",
-                    { expected_revision: u.revision },
+      <details className="utterance-tools">
+        <summary>Sources et corrections</summary>
+        <div className="utterance-foot">
+          <span>
+            {u.sources.length} source(s) · confiance{" "}
+            {(100 * u.speaker_confidence).toFixed(0)} %
+          </span>
+          <button
+            className="subtle"
+            onClick={() =>
+              action(async () =>
+                setAudit(
+                  await api(
+                    `/sessions/${session.id}/utterances/${u.utterance_id}/revisions`,
                   ),
-                )
-              }
-            >
-              Ce n’est pas moi
+                ),
+              )
+            }
+          >
+            Voir les révisions
+          </button>
+          {session.can_manage && (
+            <button className="subtle" onClick={() => onEdit(u)}>
+              Corriger
             </button>
           )}
-      </div>
+          {u.status !== "PARTIAL" &&
+            session.participants.some(
+              (person) =>
+                person.participant_id === session.own_participant_id &&
+                person.person.id === u.person_id,
+            ) && (
+              <button
+                className="subtle"
+                onClick={() =>
+                  action(() =>
+                    api(
+                      `/sessions/${session.id}/utterances/${u.utterance_id}/attribution-report`,
+                      "POST",
+                      { expected_revision: u.revision },
+                    ),
+                  )
+                }
+              >
+                Ce n’est pas moi
+              </button>
+            )}
+        </div>
+        {copilotEnabled && session.settings.retain_audio && (
+          <AudioPlayback
+            path={`/sessions/${session.id}/copilot/utterances/${u.utterance_id}/audio`}
+            label="Réécouter ce passage"
+          />
+        )}
+      </details>
       {audit && (
         <details open>
           <summary>ASR brut et audit</summary>
@@ -1822,27 +2070,22 @@ function TranscriptRows({
   rows,
   session,
   action,
+  copilotEnabled,
 }: {
   rows: Utterance[];
   session: Session;
   action: Action;
+  copilotEnabled?: boolean;
 }) {
   const parent = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(session.status === "LIVE");
   const [readingPage, setReadingPage] = useState<number | null>(null);
   const [editing, setEditing] = useState<Utterance | null>(null);
-  const virtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => parent.current,
-    estimateSize: () => 180,
-    overscan: 4,
-    getItemKey: (index) => rows[index].utterance_id,
-  });
   const last = rows[rows.length - 1];
   useEffect(() => {
-    if (follow && rows.length)
-      virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
-  }, [follow, rows.length, last?.revision, virtualizer]);
+    if (follow && rows.length <= 80 && parent.current)
+      parent.current.scrollTop = parent.current.scrollHeight;
+  }, [follow, rows.length, last?.revision]);
   const readRows =
     readingPage !== null
       ? rows.slice(readingPage * 50, (readingPage + 1) * 50)
@@ -1899,10 +2142,28 @@ function TranscriptRows({
                 session={session}
                 action={action}
                 onEdit={setEditing}
+                copilotEnabled={copilotEnabled}
               />
             ))}
           </div>
         </>
+      ) : rows.length > 80 ? (
+        <Suspense fallback={<p role="status">Ouverture de la chronique…</p>}>
+          <VirtualChronicle
+            rows={rows}
+            follow={follow}
+            onPause={() => setFollow(false)}
+            renderRow={(row) => (
+              <UtteranceRow
+                u={row}
+                session={session}
+                action={action}
+                onEdit={setEditing}
+                copilotEnabled={copilotEnabled}
+              />
+            )}
+          />
+        </Suspense>
       ) : (
         <div
           ref={parent}
@@ -1921,35 +2182,16 @@ function TranscriptRows({
               setFollow(false);
           }}
         >
-          <div
-            style={{
-              height: virtualizer.getTotalSize(),
-              position: "relative",
-              width: "100%",
-            }}
-          >
-            {virtualizer.getVirtualItems().map((item) => (
-              <div
-                key={item.key}
-                data-index={item.index}
-                ref={virtualizer.measureElement}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: "100%",
-                  transform: `translateY(${item.start}px)`,
-                }}
-              >
-                <UtteranceRow
-                  u={rows[item.index]}
-                  session={session}
-                  action={action}
-                  onEdit={setEditing}
-                />
-              </div>
-            ))}
-          </div>
+          {rows.map((row) => (
+            <UtteranceRow
+              key={row.utterance_id}
+              u={row}
+              session={session}
+              action={action}
+              onEdit={setEditing}
+              copilotEnabled={copilotEnabled}
+            />
+          ))}
         </div>
       )}
       {editing && (

@@ -91,6 +91,13 @@ export function useTimeline(id: string, filters: TimelineFilters) {
               return;
             }
             lastSeq = event.session_seq;
+            if (event.event_type.startsWith("knowledge.")) {
+              client.invalidateQueries({ queryKey: ["knowledge", id] });
+            }
+            if (event.event_type.startsWith("utterance")) {
+              client.invalidateQueries({ queryKey: ["copilot", id] });
+              client.invalidateQueries({ queryKey: ["memories", id] });
+            }
             if (
               event.event_type === "audio.deleted" ||
               (event.event_type === "consent.withdrawn" &&
@@ -99,10 +106,15 @@ export function useTimeline(id: string, filters: TimelineFilters) {
                 ))
             ) {
               client.removeQueries({ queryKey: ["retained-audio", id] });
+              client.removeQueries({ queryKey: ["copilot", id] });
+              client.removeQueries({ queryKey: ["memories", id] });
               setPrivacySeq(event.session_seq);
               setPrivacyEpoch((epoch) => epoch + 1);
             }
             if (event.event_type === "privacy.erased") {
+              client.removeQueries({ queryKey: ["knowledge", id] });
+              client.removeQueries({ queryKey: ["copilot", id] });
+              client.removeQueries({ queryKey: ["memories", id] });
               needSnapshot = true;
               scope.current++;
               setCursor(null);

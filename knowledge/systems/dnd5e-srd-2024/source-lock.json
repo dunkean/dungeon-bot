@@ -1,0 +1,404 @@
+{
+  "schema_version": 1,
+  "id": "dnd5e-srd-2024",
+  "default": true,
+  "exact_lookup_categories": ["weapon-mastery-properties"],
+  "name": "D&D révisé 2024 — SRD 5.2.1",
+  "system": "dnd5e",
+  "edition": "2024 / SRD 5.2.1",
+  "revision": "97fb4736205be88b7ba73128c0822e5d1a80642e",
+  "languages": [
+    "fr",
+    "en"
+  ],
+  "repository": "https://github.com/5e-bits/5e-srd-api",
+  "content_license": "CC-BY-4.0 (SRD 5.2.1); MIT (database)",
+  "attribution": "This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.",
+  "official_sources": {
+    "reference": "https://www.dndbeyond.com/srd",
+    "english_pdf": "https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf",
+    "french_pdf": "https://media.dndbeyond.com/compendium-images/srd/5.2/FR_SRD_CC_v5.2.1.pdf",
+    "srd_english_published": "2025-05-01",
+    "srd_french_published": "2025-12-08",
+    "verified_on": "2026-10-16"
+  },
+  "coverage": {
+    "structured_languages": [
+      "en"
+    ],
+    "official_french_pdf_available": true,
+    "official_french_pdf_included": false,
+    "completeness": "Community structured database; not a claim of complete parity with the official PDF.",
+    "official_excerpt_records": 3,
+    "french_rules": [
+      "concentration",
+      "exhaustion"
+    ]
+  },
+  "agent_categories": {
+    "lore": [
+      "monsters",
+      "species",
+      "subspecies",
+      "backgrounds",
+      "traits",
+      "languages",
+      "alignments"
+    ]
+  },
+  "agent_boosts": {
+    "lore": {
+      "monsters": 30
+    },
+    "rules": {
+      "rule-sections": 1
+    }
+  },
+  "query_stop_phrases": [
+    "donjons et dragons",
+    "dungeons and dragons",
+    "d&d",
+    "dd5",
+    "srd 5.2.1",
+    "règles 2024",
+    "regles 2024",
+    "d&d 2024"
+  ],
+  "files": [
+    {
+      "path": "en/5e-SRD-Ability-Scores.json",
+      "category": "ability-scores",
+      "language": "en",
+      "records": 6,
+      "expected_git_sha": "4270f6289745519debd88eca9614029b9219b8ca",
+      "bytes": 3321,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Ability-Scores.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Ability-Scores.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Alignments.json",
+      "category": "alignments",
+      "language": "en",
+      "records": 10,
+      "expected_git_sha": "ef8fb439fa3fe6e592613a8bea64762295260ff0",
+      "bytes": 3607,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Alignments.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Alignments.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Backgrounds.json",
+      "category": "backgrounds",
+      "language": "en",
+      "records": 4,
+      "expected_git_sha": "924027bf23bd25da0791c0e9220889a9bd07f1ac",
+      "bytes": 15587,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Backgrounds.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Backgrounds.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Classes.json",
+      "category": "classes",
+      "language": "en",
+      "records": 12,
+      "expected_git_sha": "8a758135da447d8a7f31c209762fe795379c8571",
+      "bytes": 191150,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Classes.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Classes.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Conditions.json",
+      "category": "conditions",
+      "language": "en",
+      "records": 15,
+      "expected_git_sha": "7831d0da6e7b4549b95c9bee99330f1d632ca398",
+      "bytes": 8050,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Conditions.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Conditions.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Damage-Types.json",
+      "category": "damage-types",
+      "language": "en",
+      "records": 13,
+      "expected_git_sha": "57441469efa79bc1e5821c5fcb9e466af079e947",
+      "bytes": 1892,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Damage-Types.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Damage-Types.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Equipment-Categories.json",
+      "category": "equipment-categories",
+      "language": "en",
+      "records": 30,
+      "expected_git_sha": "eba9e0455fa9631d5725085fe6d0cdb36e0ecb39",
+      "bytes": 80687,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Equipment-Categories.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Equipment-Categories.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Equipment.json",
+      "category": "equipment",
+      "language": "en",
+      "records": 182,
+      "expected_git_sha": "c4fe0f41b561c09827dd4c26aab5aad85979ccfe",
+      "bytes": 192438,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Equipment.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Equipment.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Feats.json",
+      "category": "feats",
+      "language": "en",
+      "records": 17,
+      "expected_git_sha": "fa46cbe96dc40459e5457b30a144f22fd2a49751",
+      "bytes": 9773,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Feats.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Feats.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Features.json",
+      "category": "features",
+      "language": "en",
+      "records": 232,
+      "expected_git_sha": "d788c8498ed87f357ed04c53cb14d11f0f8f2ff1",
+      "bytes": 184384,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Features.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Features.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Languages.json",
+      "category": "languages",
+      "language": "en",
+      "records": 19,
+      "expected_git_sha": "4db42fcd113d346c0e0d151e73bd600198ac8c7d",
+      "bytes": 2797,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Languages.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Languages.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Levels.json",
+      "category": "levels",
+      "language": "en",
+      "records": 287,
+      "expected_git_sha": "c24692f11972df5a1e202742030b0c5a2f3d052c",
+      "bytes": 190898,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Levels.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Levels.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Magic-Items.json",
+      "category": "magic-items",
+      "language": "en",
+      "records": 262,
+      "expected_git_sha": "0b4a54bed18f1a0583ec53a8a4726643d304b113",
+      "bytes": 304308,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Magic-Items.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Magic-Items.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Magic-Schools.json",
+      "category": "magic-schools",
+      "language": "en",
+      "records": 8,
+      "expected_git_sha": "8c09b288617e8159d8debf7493265470cad802a7",
+      "bytes": 1319,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Magic-Schools.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Magic-Schools.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Monsters.json",
+      "category": "monsters",
+      "language": "en",
+      "records": 341,
+      "expected_git_sha": "89c23653a541c79f232890c3fc41d191a7720a4b",
+      "bytes": 1343641,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Monsters.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Monsters.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Poisons.json",
+      "category": "poisons",
+      "language": "en",
+      "records": 14,
+      "expected_git_sha": "871004dc387eda3370daf77f0c40907a5d8fbf9a",
+      "bytes": 6137,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Poisons.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Poisons.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Proficiencies.json",
+      "category": "proficiencies",
+      "language": "en",
+      "records": 74,
+      "expected_git_sha": "fffa999911bccf9b84e041e17820bbbf4bb2aa3f",
+      "bytes": 33894,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Proficiencies.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Proficiencies.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Skills.json",
+      "category": "skills",
+      "language": "en",
+      "records": 18,
+      "expected_git_sha": "3548b6f9857d30903ee56210594642c768e187a4",
+      "bytes": 5439,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Skills.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Skills.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Species.json",
+      "category": "species",
+      "language": "en",
+      "records": 9,
+      "expected_git_sha": "660afa9ade1b7909c885ab95ee1e6c8ea1154b46",
+      "bytes": 9027,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Species.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Species.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Spells.json",
+      "category": "spells",
+      "language": "en",
+      "records": 339,
+      "expected_git_sha": "6db7f2e81b79159a36c2799bb7ab9bd1c2f38e07",
+      "bytes": 495225,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Spells.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Spells.json",
+      "ends_with_newline": false
+    },
+    {
+      "path": "en/5e-SRD-Subclasses.json",
+      "category": "subclasses",
+      "language": "en",
+      "records": 12,
+      "expected_git_sha": "8ab9ae78550638aa184e1c72b093fa07a055d01e",
+      "bytes": 33132,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Subclasses.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Subclasses.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Subspecies.json",
+      "category": "subspecies",
+      "language": "en",
+      "records": 24,
+      "expected_git_sha": "c77c02b6adf7f72fcbdc6ead0c721e606f431a34",
+      "bytes": 16143,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Subspecies.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Subspecies.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Traits.json",
+      "category": "traits",
+      "language": "en",
+      "records": 67,
+      "expected_git_sha": "73399b2cf4bf2525b3f09ed62b41af31ad89d313",
+      "bytes": 53892,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Traits.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Traits.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Weapon-Mastery-Properties.json",
+      "category": "weapon-mastery-properties",
+      "language": "en",
+      "records": 8,
+      "expected_git_sha": "9521c02e939c8c3904a3757117524d30faca94b0",
+      "bytes": 2811,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Weapon-Mastery-Properties.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Weapon-Mastery-Properties.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "en/5e-SRD-Weapon-Properties.json",
+      "category": "weapon-properties",
+      "language": "en",
+      "records": 10,
+      "expected_git_sha": "14baaf667714696552b735c53e8d00c1676113c2",
+      "bytes": 3874,
+      "url": "https://raw.githubusercontent.com/5e-bits/5e-srd-api/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Weapon-Properties.json",
+      "source_url": "https://github.com/5e-bits/5e-srd-api/blob/97fb4736205be88b7ba73128c0822e5d1a80642e/packages/5e-database/src/2024/en/5e-SRD-Weapon-Properties.json",
+      "ends_with_newline": true
+    },
+    {
+      "path": "rules/concentration-fr.json",
+      "language": "fr",
+      "category": "rule-sections",
+      "records": 1,
+      "sha256": "e546c9acd927ed4e15a4b755f644f8a8a9cc1c21d32aef2c4b0419726bef1a47",
+      "url": "https://media.dndbeyond.com/compendium-images/srd/5.2/FR_SRD_CC_v5.2.1.pdf",
+      "source_url": "https://media.dndbeyond.com/compendium-images/srd/5.2/FR_SRD_CC_v5.2.1.pdf#page=190",
+      "vendored_excerpt": true,
+      "source_edition": "SRD 5.2.1",
+      "source_page": 190,
+      "extraction": "Verbatim official excerpt; PDF line wrapping and discretionary hyphenation removed."
+    },
+    {
+      "path": "rules/concentration-en.json",
+      "language": "en",
+      "category": "rule-sections",
+      "records": 1,
+      "sha256": "e6c07e4f4ba060825b24320c97f0afb44f8efc1ad986728384488007f16d93df",
+      "url": "https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf",
+      "source_url": "https://media.dndbeyond.com/compendium-images/srd/5.2/SRD_CC_v5.2.1.pdf#page=179",
+      "vendored_excerpt": true,
+      "source_edition": "SRD 5.2.1",
+      "source_page": 179,
+      "extraction": "Verbatim official excerpt; PDF line wrapping and discretionary hyphenation removed."
+    },
+    {
+      "path": "rules/exhaustion-fr.json",
+      "language": "fr",
+      "category": "conditions",
+      "records": 1,
+      "sha256": "09d210740f0252798133346dfea5f6ba375ad1dafa0732034223eddb45832662",
+      "url": "https://media.dndbeyond.com/compendium-images/srd/5.2/FR_SRD_CC_v5.2.1.pdf",
+      "source_url": "https://media.dndbeyond.com/compendium-images/srd/5.2/FR_SRD_CC_v5.2.1.pdf#page=192",
+      "vendored_excerpt": true,
+      "source_edition": "SRD 5.2.1",
+      "source_page": 192,
+      "extraction": "Verbatim official excerpt; PDF line wrapping and discretionary hyphenation removed."
+    }
+  ],
+  "query_aliases": {
+    "boule de feu": "fireball",
+    "projectile magique": "magic missile",
+    "mot de guérison": "healing word",
+    "soins": "cure wounds",
+    "aveuglé": "blinded",
+    "épuisement": "exhaustion",
+    "épuisé": "exhaustion",
+    "dégâts": "damage",
+    "désavantage": "disadvantage",
+    "avantage": "advantage",
+    "maîtrise des armes": "weapon mastery",
+    "propriétés botte": "weapon mastery",
+    "gobelin": "goblin",
+    "gobelins": "goblin",
+    "orque": "orc",
+    "orques": "orc",
+    "elfe": "elf",
+    "nain": "dwarf",
+    "squelette": "skeleton"
+  }
+}

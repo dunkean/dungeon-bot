@@ -21,7 +21,7 @@ jobs:
           --health-cmd "pg_isready -U dungeonbot -d dungeonbot_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
-      PYTHONPATH: apps/api:packages/contracts:services/gpu-worker
+      PYTHONPATH: apps/api:packages/contracts:packages/knowledge:services/gpu-worker
       TEST_DATABASE_URL: postgresql+asyncpg://dungeonbot@127.0.0.1:5432/dungeonbot_test
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -42,9 +42,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-16
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
-      - run: uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr services/text-processing deploy scripts tests
-      - run: uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
+      - run: uv run ruff check apps/api packages/contracts packages/knowledge services/gpu-worker services/qwen-asr services/text-processing services/local-host deploy scripts tests
+      - run: uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts packages/knowledge/dungeonbot_knowledge
       - run: uv run python scripts/generate_contracts.py --check
+      - name: Verify pinned 2024 SRD and official excerpts offline
+        run: uv run python scripts/fetch_srd_2024.py --offline
       - name: Migrate actual PostgreSQL
         run: APP_MODE=test DATABASE_URL="$TEST_DATABASE_URL" uv run alembic -c apps/api/alembic.ini upgrade head
       - name: PostgreSQL tests
@@ -72,6 +74,10 @@ jobs:
           done
           cd apps/web
           npm run e2e
+      - name: Local host pairing and PCM browser flow (isolated SQLite, explicit demo)
+        run: uv run python scripts/run_host_e2e.py
+      - name: D&D 5e SRD agents alongside browser audio (isolated SQLite, explicit demo)
+        run: uv run python scripts/run_dd5_demo.py --verify
       - name: Public WS multi-mic demo replay (no GPU inference)
         run: |
           # Independent scenario/database/processes: preserve the production

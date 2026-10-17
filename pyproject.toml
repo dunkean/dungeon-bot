@@ -8,13 +8,14 @@ dependencies = [
  "asyncpg==0.30.0", "alembic==1.15.2", "pydantic-settings==2.9.1",
  "argon2-cffi==23.1.0", "cryptography==50.0.2", "httpx==0.28.1",
  "websockets==15.0.1", "python-multipart==0.0.32", "email-validator==2.2.0",
+ "pypdf==6.21.0",
 ]
 [dependency-groups]
 dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0", "aiosqlite==0.21.0", "ruff==0.11.8", "mypy==1.15.0", "numpy==2.2.5"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-pythonpath = ["apps/api", "packages/contracts", "services/gpu-worker", "services/text-processing", "scripts"]
+pythonpath = ["apps/api", "packages/contracts", "packages/knowledge", "services/gpu-worker", "services/text-processing", "services/local-host", "scripts"]
 testpaths = ["tests"]
 [tool.ruff]
 line-length = 110
@@ -25,6 +26,6 @@ ignore = ["E501", "B008"]
 [tool.mypy]
 plugins = ["pydantic.mypy"]
 python_version = "3.12"
-mypy_path = "apps/api:packages/contracts"
+mypy_path = "apps/api:packages/contracts:packages/knowledge"
 ignore_missing_imports = true
 check_untyped_defs = true

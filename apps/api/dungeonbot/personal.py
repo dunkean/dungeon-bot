@@ -6,7 +6,7 @@ from typing import Literal
 from argon2.exceptions import VerificationError
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from . import models as m
 from .privacy import affected_material, erase_person, lock_person
@@ -59,6 +59,12 @@ async def personal_export(request: Request, db: DB, actor: Actor):
     consents = list((await db.scalars(select(m.Consent).where(m.Consent.person_id == actor.person.id))).all())
     participants = list((await db.scalars(select(m.SessionParticipant).where(m.SessionParticipant.person_id == actor.person.id))).all())
     utterances = list((await db.scalars(select(m.Utterance).where(m.Utterance.person_id == actor.person.id))).all())
+    from .assistant_data import memory_json
+    from .messages import message_json
+    messages = (await db.scalars(select(m.PrivateMessage).where(or_(
+        m.PrivateMessage.sender_person_id == actor.person.id,
+        m.PrivateMessage.recipient_person_id == actor.person.id,
+    )).order_by(m.PrivateMessage.created_at, m.PrivateMessage.id))).all()
     content = {
         "schema_version": 1, "person": person_json(actor.person),
         "account": {"email": actor.user.email, "created_at": actor.user.created_at.isoformat()} if actor.user else None,
@@ -66,6 +72,13 @@ async def personal_export(request: Request, db: DB, actor: Actor):
             "withdrawn_at": row.withdrawn_at.isoformat() if row.withdrawn_at else None,
             "legal_text_hash": row.legal_text_hash} for row in consents],
         "voice_profiles": voices,
+        "private_messages": [message_json(row) for row in messages],
+        "authored_campaign_memories": [item for item in [await memory_json(db, row) for row in
+            (await db.scalars(select(m.CampaignMemory).where(m.CampaignMemory.author_person_id == actor.person.id))).all()]
+            if item is not None],
+        "character_sheets": [{"character_id": char.id, "data": sheet.data_json} for char, sheet in
+            (await db.execute(select(m.Character, m.CharacterSheet).join(m.CharacterSheet,
+                m.CharacterSheet.character_id == m.Character.id).where(m.Character.owner_person_id == actor.person.id))).all()],
         "participation": [{"session_id": row.session_id, "role": row.role, "joined_at": row.joined_at.isoformat(),
             "left_at": row.left_at.isoformat() if row.left_at else None, "character_id": row.character_id} for row in participants],
         "identified_utterances": [{"id": row.id, "session_id": row.session_id, "text": row.text,

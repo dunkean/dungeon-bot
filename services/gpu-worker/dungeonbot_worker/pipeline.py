@@ -8,6 +8,7 @@ from dungeonbot_contracts.audio import AudioPacket, PacketTracker
 
 from .adapters.voice import match_speaker, normalize, quality
 from .fusion import Fusion, TurnEvidence
+from .speakers import AnonymousSpeakers
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Turn:
     confidence: float = 0
     embedding: np.ndarray | None = None
     text: str = ""
+    refined_speaker: int | None = None
 
 
 class SessionPipeline:
@@ -161,6 +163,9 @@ class SessionPipeline:
             [device.source(turn)],
             turn.overlap,
         )
+        if turn.embedding is not None and self.config.anonymous_speaker_refinement and self.config.embedding_backend != "mock":
+            turn.refined_speaker, evidence.diarization = device.speakers.assign(turn.local_speaker, turn.embedding)
+            evidence.sources = [device.source(turn)]
         async with self.lock:
             if device.erased:
                 return
@@ -226,6 +231,7 @@ class SessionPipeline:
             "needs_review": True,  # Classification is still pending.
             "model_id": evidence.model_id,
             "timing_precision": "segment",
+            "metadata": {"diarization": evidence.diarization} if evidence.diarization else {},
         }
 
     async def interpret(self, device, evidence, expected_text):
@@ -279,6 +285,7 @@ class DevicePipeline:
         self.muted = False
         self.preroll = bytearray()
         self.anchor_reset = False
+        self.speakers = AnonymousSpeakers(engine.config.anonymous_speaker_match_cosine, engine.config.anonymous_speaker_separate_cosine)
 
     def to_ms(self, sample):
         return max(0, self.anchor_ms + (sample - self.anchor_sample) * self.sample_period_ms)
@@ -286,7 +293,7 @@ class DevicePipeline:
     def source(self, turn):
         return {
             "stream_id": self.stream_id,
-            "local_speaker_id": str(turn.local_speaker),
+            "local_speaker_id": str(turn.refined_speaker if turn.refined_speaker is not None else turn.local_speaker),
             "source_start_sample": turn.start_sample,
             "source_end_sample": turn.end_sample,
             "snr_estimate": quality(np.frombuffer(turn.audio, dtype="<i2").astype(np.float32) / 32768)[
@@ -480,6 +487,7 @@ class DevicePipeline:
                 await self.process_chunk(chunk)
             await self.flush_turns()
             self.closed = True
+            self.speakers.clear()
             self.engine.streams.pop(self.stream_id, None)
 
     async def abort(self):
@@ -498,6 +506,7 @@ class DevicePipeline:
             self.closing_turns.clear()
             self.preroll.clear()
             self.candidates.clear()
+            self.speakers.clear()
             self.diar, self.vad = None, None
             self.engine.streams.pop(self.stream_id, None)
 

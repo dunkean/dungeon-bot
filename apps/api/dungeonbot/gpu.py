@@ -43,6 +43,11 @@ class GPUClient:
         response.raise_for_status()
         return response.json()
 
+    async def knowledge(self, data):
+        response = await self.http.post("/internal/knowledge", json=data, timeout=40)
+        response.raise_for_status()
+        return response.json()
+
     async def enroll(self, pcm, person_id):
         response = await self.http.post(
             "/internal/enroll",

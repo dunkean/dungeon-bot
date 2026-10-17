@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID
 
+import httpx
+from dungeonbot_contracts.knowledge import KnowledgeRequest
 from dungeonbot_contracts.privacy import configure_private_logging
 from dungeonbot_contracts.telemetry import process_metrics
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -16,9 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from .adapters.asr import MockBackend, QwenBackend, VoxtralBackend, WhisperBackend
 from .adapters.diarization import MockDiarBackend, NemotronBackend
 from .adapters.voice import MockEmbedding, MockVAD, SileroBackend, TitaNetEmbedding, WeSpeakerONNX
+from .assistant import AssistantInput, assist
 from .classification import Classifier
 from .config import WorkerSettings
 from .events import EventDelivery
+from .knowledge import answer_knowledge
 from .pipeline import SessionPipeline, enroll, probe_voice
 
 
@@ -54,7 +58,7 @@ class Hello(BaseModel):
 
 class Control(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["stop", "revoke_person", "erase", "refresh_person"]
+    action: Literal["stop", "revoke_person", "erase", "refresh_person", "detach"]
     session_id: UUID | None = None
     person_id: UUID | None = None
     person_ids: list[UUID] = Field(default_factory=list, max_length=1000)
@@ -73,7 +77,7 @@ async def authenticate(request: Request):
 
 def load_adapters(config):
     if config.app_mode in {"demo", "test"} and config.asr_backend == "mock":
-        asr = MockBackend()
+        asr = MockBackend(config.demo_transcript)
     else:
         asr = {
             "voxtral_realtime": VoxtralBackend,
@@ -121,6 +125,17 @@ def create_app(config=None):
                 "embedding": embedding.model_id,
                 "vad": "DEMO-energy" if config.diar_backend == "mock" else "Silero-VAD",
             }
+            if config.vm_private_transport == "local_host" and config.app_mode == "production":
+                import torch
+
+                app.state.hardware = {
+                    "cuda_available": torch.cuda.is_available(),
+                    "devices": [{"name": torch.cuda.get_device_name(i),
+                                 "total_memory_mb": torch.cuda.get_device_properties(i).total_memory // 2**20}
+                                for i in range(torch.cuda.device_count())],
+                }
+                if not app.state.hardware["cuda_available"]:
+                    raise RuntimeError("CUDA indisponible pour l’hôte local")
             app.state.ready = True
         except Exception as error:
             # Keep diagnostics reachable. Do not silently replace missing real models with mocks.
@@ -158,8 +173,10 @@ def create_app(config=None):
     app.state.failure = None
     app.state.failure_detail = None
     app.state.models = {}
+    app.state.hardware = {"cuda_available": False, "devices": []}
     app.state.delivery = None
     app.state.enrollment_lock = asyncio.Lock()
+    app.state.knowledge_slots = asyncio.Semaphore(2)
     app.state.audio_queues = {}
 
     def health():
@@ -169,6 +186,7 @@ def create_app(config=None):
             "ready": app.state.ready and bool(delivery and delivery.healthy),
             "mode": config.app_mode,
             "models": app.state.models,
+            "hardware": app.state.hardware,
             "classification": engine.classifier.health() if engine else None,
             "failure": app.state.failure,
             "detail": app.state.failure_detail,
@@ -204,12 +222,24 @@ def create_app(config=None):
 
     @app.get("/internal/health", dependencies=[Depends(authenticate)])
     async def internal_health():
+        if config.vm_private_transport == "local_host" and app.state.engine:
+            await app.state.engine.classifier.probe()
         return health()
 
     @app.post("/internal/control", dependencies=[Depends(authenticate)])
     async def control(data: Control):
         if not app.state.engine:
             raise HTTPException(503, "Moteurs indisponibles")
+        if data.action == "detach" and data.session_id and config.vm_private_transport == "local_host":
+            # Drop transient material at a network boundary, but permit a fresh
+            # consent-checked hello after reconnecting the same lobby.
+            session_id = str(data.session_id)
+            await app.state.delivery.erase(session_ids=[session_id])
+            await app.state.engine.erase(session_ids=[session_id])
+            app.state.delivery.erased_sessions.discard(session_id)
+            if not app.state.delivery.inflight:
+                app.state.delivery.healthy = True
+            return {"detached": True}
         if data.action == "stop" and data.session_id:
             try:
                 return await app.state.engine.stop(str(data.session_id))
@@ -261,6 +291,25 @@ def create_app(config=None):
             raise HTTPException(409, "Modèle d’empreinte incompatible ; refaites l’enrôlement")
         async with app.state.enrollment_lock:
             return await probe_voice(app.state.engine, pcm, data.candidate.model_dump(mode="json"))
+
+    @app.post("/internal/assistant", dependencies=[Depends(authenticate)])
+    async def assistant(data: AssistantInput):
+        if not app.state.ready:
+            raise HTTPException(503, "Pile IA locale indisponible")
+        try:
+            return await assist(app.state.engine, data)
+        except (ValueError, httpx.HTTPError):
+            raise HTTPException(503, "Assistant local indisponible ou réponse non vérifiable") from None
+
+    @app.post("/internal/knowledge", dependencies=[Depends(authenticate)])
+    async def knowledge(data: KnowledgeRequest):
+        if not app.state.ready or app.state.knowledge_slots.locked():
+            raise HTTPException(503, "Agent documentaire local occupé ou indisponible")
+        try:
+            async with app.state.knowledge_slots:
+                return await answer_knowledge(app.state.engine, data)
+        except (ValueError, httpx.HTTPError):
+            raise HTTPException(503, "Réponse documentaire locale inexploitable") from None
 
     @app.websocket("/internal/audio")
     async def audio(ws: WebSocket):

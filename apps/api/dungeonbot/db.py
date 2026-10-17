@@ -5,7 +5,7 @@ from .config import Settings
 
 
 class Database:
-    def __init__(self, config: Settings):
+    def __init__(self, config: Settings, plugins=None):
         self.engine = create_async_engine(config.database_url, pool_pre_ping=True, hide_parameters=True)
         if config.database_url.startswith("sqlite"):
 
@@ -21,6 +21,7 @@ class Database:
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False, info={
             "erasure_journal_dir": config.erasure_journal_dir,
             "voice_encryption_key": config.voice_encryption_key,
+            "plugins": plugins,
         })
 
 

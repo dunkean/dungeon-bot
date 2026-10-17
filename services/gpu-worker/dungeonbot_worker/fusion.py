@@ -23,6 +23,7 @@ class TurnEvidence:
     overlap: bool = False
     merged_ids: list[str] = field(default_factory=list)
     retained_at: float = field(default_factory=monotonic)
+    diarization: dict = field(default_factory=dict)
 
 
 def temporal_overlap(a, b):
@@ -132,6 +133,7 @@ class Fusion:
             current.person_id = chosen.person_id or other.person_id
             current.speaker_confidence = chosen.speaker_confidence
             current.quality = chosen.quality
+            current.diarization = chosen.diarization
             for source in sources:
                 source["is_primary"] = source["stream_id"] == chosen.stream_id
                 source["duplicate_score"] = min(similarity, wave_match, overlap)

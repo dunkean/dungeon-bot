@@ -61,11 +61,13 @@ class SessionSettings(Input):
 class SessionCreate(Input):
     title: str = Field(min_length=1, max_length=160)
     settings: SessionSettings = Field(default_factory=lambda: SessionSettings())
+    knowledge_base_id: str | None = Field(None, min_length=1, max_length=100)
 
 
 class SessionEdit(Input):
     title: str | None = Field(None, min_length=1, max_length=160)
     settings: SessionSettings | None = None
+    knowledge_base_id: str | None = Field(None, min_length=1, max_length=100)
 
 
 class InviteCreate(Input):
@@ -81,6 +83,8 @@ class Join(Input):
 class ParticipantEdit(Input):
     character_id: UUID | None = None
     role: Literal["co_gm", "moderator", "player", "guest"] | None = None
+    is_player: bool | None = None
+    is_compute_provider: bool | None = None
 
 
 class DeviceCreate(Input):

@@ -1,1 +1,17 @@
-{"name":"DungeonBot","short_name":"DungeonBot","lang":"fr","start_url":"/","display":"standalone","background_color":"#14151b","theme_color":"#14151b","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{
+  "name": "DungeonBot",
+  "short_name": "DungeonBot",
+  "lang": "fr",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d171e",
+  "theme_color": "#0d171e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

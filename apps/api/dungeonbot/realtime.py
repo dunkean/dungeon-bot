@@ -1,10 +1,12 @@
 import asyncio
 import contextlib
 import json
+import logging
 from datetime import timedelta
 from time import monotonic, time
 from uuid import UUID
 
+import httpx
 import websockets
 from dungeonbot_contracts.audio import AudioPacket, AudioTimeline, ClockSync, PacketTracker
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -13,6 +15,7 @@ from sqlalchemy import select, update
 from . import models as m
 from .domain import append_event, event_json, lock_session, session_access
 from .gpu import worker_compatible
+from .host_transport import session_health
 from .routes import check_device_consents, cipher
 from .security import Principal, aware, digest, now, secret
 
@@ -214,7 +217,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     timeline = None
     started_epoch_ms = None
     connected = False
-    gpu_ws: websockets.ClientConnection | None = None
+    gpu_ws = None
     sender_task = None
     queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=50)  # ≤ 2 seconds of PCM, no disk spool.
     last_check = 0.0
@@ -465,18 +468,14 @@ async def audio_socket(ws: WebSocket, session_id: str):
                 )
             if not connected:
                 try:
+                    async with ws.app.state.db.sessions() as db:
+                        session = await db.get(m.Session, session_id)
+                        local_host = session.settings_json.get("compute_mode") == "local_host"
+                        if not (await session_health(ws.app, session)).get("ready"):
+                            raise OSError("Compute unavailable")
                     url = (
                         config.gpu_url.replace("https://", "wss://").replace("http://", "ws://")
                         + "/internal/audio"
-                    )
-                    gpu_ws = await websockets.connect(
-                        url,
-                        additional_headers={"Authorization": "Bearer " + config.service_secret},
-                        ssl=ws.app.state.gpu.ssl_context if url.startswith("wss://") else None,
-                        open_timeout=2,
-                        proxy=None,
-                        max_size=1024 * 1024,
-                        max_queue=8,
                     )
                     hello = await worker_hello(ws, session_id, device_id, actor)
                     hello.update(
@@ -487,7 +486,16 @@ async def audio_socket(ws: WebSocket, session_id: str):
                             "sample_period_ms": timeline.sample_period_ms,
                         }
                     )
-                    await gpu_ws.send(json.dumps(hello))
+                    if local_host:
+                        gpu_ws = await ws.app.state.hosts.get(session_id).open_stream(hello)
+                    else:
+                        gpu_ws = await websockets.connect(
+                            url,
+                            additional_headers={"Authorization": "Bearer " + config.service_secret},
+                            ssl=ws.app.state.gpu.ssl_context if url.startswith("wss://") else None,
+                            open_timeout=2, proxy=None, max_size=1024 * 1024, max_queue=8,
+                        )
+                        await gpu_ws.send(json.dumps(hello))
                     ack = json.loads(await asyncio.wait_for(gpu_ws.recv(), 5))
                     if ack.get("type") != "hello_ack":
                         raise ValueError("worker rejected stream")
@@ -509,7 +517,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     await ws.send_json(
                         {"type": "connected", "mode": ack.get("mode"), "worker": ack.get("models")}
                     )
-                except (OSError, TimeoutError, websockets.WebSocketException, ValueError):
+                except (OSError, TimeoutError, websockets.WebSocketException, ValueError, httpx.HTTPError):
                     await disconnect_gpu()
                     await audio_gap(
                         ws,
@@ -545,7 +553,13 @@ async def audio_socket(ws: WebSocket, session_id: str):
                 await ws.send_json({"type": "ack", "sequence": packet.sequence, "queue_depth": queue.qsize()})
     except (WebSocketDisconnect, RuntimeError):
         pass
-    except (ValueError, KeyError, TypeError, HTTPException):
+    except (ValueError, KeyError, TypeError, HTTPException, websockets.WebSocketException, httpx.HTTPError) as error:
+        # Only fixed protocol diagnostics: never log audio, auth tickets or ASR text.
+        safe_reasons = {"invalid sync RTT", "capture anchor too old", "anchor precedes received audio",
+                        "audio frame rate exceeded", "audio faster than capture clock", "audio before clock anchor",
+                        "duplicate or reordered sequence", "reordered samples", "clock not synchronized"}
+        reason = str(error) if isinstance(error, ValueError) and str(error) in safe_reasons else type(error).__name__
+        logging.getLogger(__name__).warning("Audio transport rejected: %s", reason)
         with contextlib.suppress(Exception):
             await ws.send_json(
                 {"type": "error", "detail": "Flux invalide, consentement retiré ou accès révoqué"}

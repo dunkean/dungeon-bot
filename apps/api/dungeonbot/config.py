@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     service_secret: str = ""
     voice_encryption_key: str = ""
     gpu_url: str = "https://gpu.internal:8443"
+    server_worker_enabled: bool = True
     gpu_ca_file: str | None = None
     gpu_private_transport: Literal["tls", "wireguard", "loopback"] = "tls"
     session_ttl_hours: int = 168

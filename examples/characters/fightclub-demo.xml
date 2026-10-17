@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pc version="5"><character>
+  <name>Kael du phare</name><abilities>12,16,14,10,13,8</abilities>
+  <race><name>Humain</name></race><background><name>Marin</name></background>
+  <class><name>Guerrier</name><level>3</level></class><hpMax>28</hpMax>
+  <initiativeBonus>3</initiativeBonus>
+  <item><name>Corde de chanvre</name><quantity>1</quantity></item>
+  <feat><name>Repérer les courants</name><text>Note personnelle de démonstration.</text></feat>
+</character></pc>

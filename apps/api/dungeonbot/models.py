@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    or_,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -134,6 +135,132 @@ class Session(Entity, Base):
     settings_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     version: Mapped[int] = mapped_column(Integer, default=1)
     event_seq: Mapped[int] = mapped_column(BigInteger, default=0)
+    knowledge_base_id: Mapped[str | None] = mapped_column(String(100))
+    knowledge_revision: Mapped[str | None] = mapped_column(String(100))
+
+
+class CharacterSheet(Entity, Base):
+    __tablename__ = "character_sheets"
+    __table_args__ = (UniqueConstraint("character_id"),)
+    character_id: Mapped[str] = fk("characters")
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class Initiative(Base):
+    __tablename__ = "initiatives"
+    session_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    round_number: Mapped[int] = mapped_column(Integer, default=0)
+    active_entry_id: Mapped[str | None] = mapped_column(String(36))
+
+
+class InitiativeEntry(Entity, Base):
+    __tablename__ = "initiative_entries"
+    session_id: Mapped[str] = fk("sessions")
+    character_id: Mapped[str | None] = fk("characters", nullable=True, ondelete="SET NULL")
+    name: Mapped[str] = mapped_column(String(100))
+    initiative: Mapped[int] = mapped_column(Integer)
+    tie_break: Mapped[int] = mapped_column(Integer, default=0)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class KnowledgeJob(Entity, Base):
+    __tablename__ = "knowledge_jobs"
+    __table_args__ = (Index("ix_knowledge_jobs_status_available", "status", "available_at"),)
+    session_id: Mapped[str] = fk("sessions")
+    utterance_id: Mapped[str | None] = fk("utterances", nullable=True)
+    person_id: Mapped[str | None] = fk("persons", nullable=True)
+    auth_session_id: Mapped[str | None] = fk("auth_sessions", nullable=True, ondelete="SET NULL")
+    dedupe_key: Mapped[str] = mapped_column(String(64), unique=True)
+    base_id: Mapped[str] = mapped_column(String(100))
+    base_revision: Mapped[str] = mapped_column(String(100))
+    agent: Mapped[str] = mapped_column(String(20))
+    question: Mapped[str] = mapped_column(Text)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    source_revision: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    failure: Mapped[str | None] = mapped_column(String(100))
+
+
+class Scenario(Entity, Base):
+    __tablename__ = "scenarios"
+    campaign_id: Mapped[str] = fk("campaigns")
+    title: Mapped[str] = mapped_column(String(160))
+
+
+class ScenarioDocument(Entity, Base):
+    __tablename__ = "scenario_documents"
+    scenario_id: Mapped[str] = fk("scenarios")
+    filename: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20), default="scenario")
+    text: Mapped[str] = mapped_column(Text)
+    revision: Mapped[str] = mapped_column(String(64))
+    index_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class SessionScenario(Base):
+    __tablename__ = "session_scenarios"
+    session_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    scenario_id: Mapped[str | None] = fk("scenarios", nullable=True, ondelete="SET NULL")
+    current_scene_id: Mapped[str | None] = mapped_column(String(120))
+    completed_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class PrivateMessage(Entity, Base):
+    __tablename__ = "private_messages"
+    session_id: Mapped[str] = fk("sessions")
+    sender_person_id: Mapped[str] = fk("persons")
+    recipient_person_id: Mapped[str] = fk("persons")
+    body: Mapped[str] = mapped_column(Text)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    client_id: Mapped[str] = mapped_column(String(36))
+    __table_args__ = (
+        Index("ix_private_messages_session_created", "session_id", "created_at"),
+        UniqueConstraint("session_id", "sender_person_id", "client_id"),
+    )
+
+    @classmethod
+    def visible_to(cls, person_id):
+        return or_(cls.sender_person_id == person_id, cls.recipient_person_id == person_id)
+
+
+class CampaignMemory(Entity, Base):
+    __tablename__ = "campaign_memories"
+    __table_args__ = (UniqueConstraint("campaign_id", "author_person_id", "client_id"),)
+    campaign_id: Mapped[str] = fk("campaigns")
+    source_session_id: Mapped[str] = fk("sessions")
+    author_person_id: Mapped[str] = fk("persons")
+    client_id: Mapped[str] = mapped_column(String(36))
+    title: Mapped[str] = mapped_column(String(160))
+    body: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(24), default="fact")
+    status: Mapped[str] = mapped_column(String(16), default="rumor")
+    visibility: Mapped[str] = mapped_column(String(16), default="gm")
+    aliases_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    sources_json: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class MemoryRecipient(Base):
+    __tablename__ = "memory_recipients"
+    memory_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("campaign_memories.id", ondelete="CASCADE"), primary_key=True)
+    person_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("persons.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class AssistantState(Base):
+    __tablename__ = "assistant_states"
+    session_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    quiet: Mapped[bool] = mapped_column(Boolean, default=False)
+    decisions_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    discovered_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    recap_json: Mapped[dict | None] = mapped_column(JSON)
+    recap_version: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class SessionParticipant(Entity, Base):
@@ -142,9 +269,23 @@ class SessionParticipant(Entity, Base):
     session_id: Mapped[str] = fk("sessions")
     person_id: Mapped[str] = fk("persons")
     role: Mapped[str] = mapped_column(String(32), default="guest")
+    is_player: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_compute_provider: Mapped[bool] = mapped_column(Boolean, default=False)
     character_id: Mapped[str | None] = fk("characters", nullable=True, ondelete="SET NULL")
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LocalHost(Entity, Base):
+    __tablename__ = "local_hosts"
+    session_id: Mapped[str] = fk("sessions")
+    __table_args__ = (UniqueConstraint("session_id"),)
+    auth_session_id: Mapped[str] = fk("auth_sessions")
+    pairing_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    pairing_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    credential_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CaptureDevice(Entity, Base):

@@ -107,6 +107,11 @@ def redact_json(value, targets):
 
 async def erase_person(db, person_id, user_id=None, *, restoring=False):
     await lock_person(db, person_id)
+    from .assistant_data import purge_material
+
+    authored = list((await db.scalars(select(m.CampaignMemory.id).where(m.CampaignMemory.author_person_id == person_id))).all())
+    if authored:
+        await purge_material(db, memory_ids=authored)
     streams, utterances, sessions = await affected_material(db, person_id)
     for session_id in sessions:
         await lock_session(db, session_id)
@@ -119,6 +124,8 @@ async def erase_person(db, person_id, user_id=None, *, restoring=False):
         targets.add(user_id)
     await remember_erasure(db, "person", [person_id])
     await erase_material(db, streams, utterance_ids, sessions, targets, user_id, person_ids=[person_id])
+    await db.execute(delete(m.CharacterSheet).where(m.CharacterSheet.character_id.in_(
+        select(m.Character.id).where(m.Character.owner_person_id == person_id))))
     await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person_id))
     # Consent FK is RESTRICT; delete profiles before their owning person.
     await db.execute(delete(m.Person).where(m.Person.id == person_id))
@@ -147,6 +154,9 @@ async def erase_material(db, streams, utterance_ids, sessions, targets=(), user_
     if streams or person_ids:
         await queue_erasure(db, person_ids=person_ids, stream_ids=streams)
     if utterance_ids:
+        from .assistant_data import purge_material
+
+        await purge_material(db, utterance_ids, sessions)
         await db.execute(delete(m.Utterance).where(m.Utterance.id.in_(utterance_ids)))
     if streams:
         await db.execute(delete(m.CaptureDevice).where(m.CaptureDevice.id.in_(streams)))
@@ -222,7 +232,9 @@ async def dispatch_commands(app):
                         m.SessionParticipant.person_id == person, m.SessionParticipant.left_at.is_(None),
                         m.Session.status.in_(["LIVE", "PAUSED", "STOPPING"]),
                     ))).all())
-                result = await app.state.gpu.control(payload)
+                from .host_transport import privacy_control
+
+                result = await privacy_control(app, payload)
                 expected = {"erase": "erased", "refresh_person": "refreshed", "revoke_person": "revoked"}[payload["action"]]
                 if result.get(expected) is not True:
                     raise ValueError("Privacy command was not acknowledged")

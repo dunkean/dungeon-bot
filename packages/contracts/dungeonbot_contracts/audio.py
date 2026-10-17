@@ -75,8 +75,11 @@ class ClockSync:
         if not all(isinstance(v, float | int) and math.isfinite(v) for v in values):
             raise ValueError("invalid sync times")
         rtt = (client_recv - client_send) - (server_send - server_recv)
-        if not 0 <= rtt <= 2000 or client_recv < client_send:
+        # Browser timers are quantized independently from server epoch time.
+        # A sub-millisecond negative RTT on loopback is rounding, not reordering.
+        if not -1 <= rtt <= 2000 or client_recv < client_send:
             raise ValueError("invalid sync RTT")
+        rtt = max(0.0, rtt)
         offset = ((server_recv - client_send) + (server_send - client_recv)) / 2
         self.samples.append((rtt, offset))
         best = sorted(self.samples)[: max(1, (len(self.samples) + 1) // 2)]

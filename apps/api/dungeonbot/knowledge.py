@@ -1,0 +1,272 @@
+"""Durable, bounded knowledge agents, independent of the live audio relay."""
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from functools import lru_cache
+from uuid import UUID
+
+import httpx
+from dungeonbot_contracts.knowledge import Citation, KnowledgeAnswer, KnowledgeRequest
+from dungeonbot_knowledge import QuestionRouter, fingerprint
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, or_, select, true, update
+
+from . import models as m
+from .builtin_plugins import catalog_for, game_catalog, knowledge_active
+from .domain import append_event, lock_session, session_access
+from .routes import DB, Actor
+from .security import Principal, aware, digest, now, secret
+
+router = APIRouter()
+
+
+@lru_cache(maxsize=1)
+def catalog():
+    return game_catalog()
+
+
+def job_json(job):
+    return {"id": job.id, "session_id": job.session_id, "utterance_id": job.utterance_id,
+            "person_id": job.person_id, "question": job.question, "agent": job.agent,
+            "base_id": job.base_id, "base_revision": job.base_revision, "source_revision": job.source_revision,
+            "status": job.status, "result": job.result_json, "failure": job.failure,
+            "created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat()}
+
+
+async def enqueue(db, session, question, *, utterance=None, actor=None):
+    if not knowledge_active(db, session) or not session.knowledge_base_id or not session.knowledge_revision:
+        return []
+    question = question.strip()[:2000]
+    source_hash = fingerprint(question)
+    if utterance:
+        changed = true() if utterance.superseded_by else m.KnowledgeJob.source_hash != source_hash
+        stale = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.utterance_id == utterance.id,
+            changed,
+            m.KnowledgeJob.status != "obsolete"))).all()
+        for job in stale:
+            job.status, job.result_json = "obsolete", None
+        if stale:
+            await append_event(db, session.id, "knowledge.invalidated", {"utterance_id": utterance.id},
+                               f"knowledge-invalidated:{utterance.id}:{utterance.revision}")
+        if utterance.superseded_by:
+            return []
+    agents = QuestionRouter.route(question, explicit=actor is not None)
+    if not agents:
+        return []
+    count = await db.scalar(select(func.count()).select_from(m.KnowledgeJob).where(
+        m.KnowledgeJob.session_id == session.id, m.KnowledgeJob.status.in_(["queued", "running"])))
+    global_count = await db.scalar(select(func.count()).select_from(m.KnowledgeJob).where(
+        m.KnowledgeJob.status.in_(["queued", "running"])))
+    if count + len(agents) > 32 or global_count + len(agents) > 256:
+        if actor:
+            raise HTTPException(429, "Les agents traitent déjà plusieurs questions ; réessayez bientôt")
+        return []
+    jobs = []
+    for agent in agents:
+        key = digest(f"{session.id}:{utterance.id if utterance else secret()}:{source_hash}:{session.knowledge_base_id}:{session.knowledge_revision}:{agent}")
+        if await db.scalar(select(m.KnowledgeJob.id).where(m.KnowledgeJob.dedupe_key == key)):
+            continue
+        job = m.KnowledgeJob(session_id=session.id, utterance_id=utterance.id if utterance else None,
+            person_id=actor.person.id if actor else (utterance.person_id if utterance else None),
+            auth_session_id=actor.auth.id if actor else None, dedupe_key=key,
+            base_id=session.knowledge_base_id, base_revision=session.knowledge_revision,
+            agent=agent, question=question, source_hash=source_hash,
+            source_revision=utterance.revision if utterance else None)
+        db.add(job)
+        await db.flush()
+        await append_event(db, session.id, "knowledge.queued", job_json(job), "knowledge-queued:" + job.id)
+        jobs.append(job)
+    return jobs
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=2000)
+
+
+@router.get("/api/v1/knowledge/bases")
+async def bases(db: DB, actor: Actor):
+    return catalog_for(db).list()
+
+
+@router.get("/api/v1/sessions/{session_id}/knowledge")
+async def answers(session_id: UUID, db: DB, actor: Actor):
+    session, _, _ = await session_access(db, str(session_id), actor)
+    jobs = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.session_id == session.id,
+        m.KnowledgeJob.status != "obsolete").order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
+    return {"base": next((base for base in catalog_for(db).list() if base["id"] == session.knowledge_base_id), None),
+            "items": [job_json(job) for job in jobs], "last_seq": session.event_seq}
+
+
+@router.post("/api/v1/sessions/{session_id}/knowledge/questions", status_code=202)
+async def ask(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor):
+    await session_access(db, str(session_id), actor)
+    request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
+    session = await lock_session(db, str(session_id))
+    if not knowledge_active(db, session):
+        raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
+    if not session.knowledge_base_id:
+        raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
+    if session.status not in {"LIVE", "PAUSED", "ENDED"}:
+        raise HTTPException(409, "Le créateur doit d’abord lancer la partie")
+    jobs = await enqueue(db, session, data.question, actor=actor)
+    await db.commit()
+    return {"items": [job_json(job) for job in jobs]}
+
+
+async def current_access(db, job, session):
+    if not knowledge_active(db, session):
+        return False
+    if session.knowledge_base_id != job.base_id or session.knowledge_revision != job.base_revision:
+        return False
+    if job.utterance_id:
+        utterance = await db.get(m.Utterance, job.utterance_id)
+        if not utterance or utterance.superseded_by or utterance.status == "PARTIAL" or fingerprint((utterance.text or utterance.raw_text)[:2000]) != job.source_hash:
+            return False
+        # Still-consented capture is required before processing the derived query.
+        sources = (await db.scalars(select(m.UtteranceSource).where(m.UtteranceSource.utterance_id == utterance.id))).all()
+        from .routes import check_device_consents
+        for source in sources:
+            device = await db.get(m.CaptureDevice, source.stream_id)
+            if not device:
+                return False
+            try:
+                await check_device_consents(db, device)
+            except HTTPException:
+                return False
+    elif job.person_id:
+        auth = await db.get(m.AuthSession, job.auth_session_id) if job.auth_session_id else None
+        person = await db.get(m.Person, job.person_id)
+        user = await db.get(m.User, auth.user_id) if auth and auth.user_id else None
+        if not auth or not person or aware(auth.expires_at) <= now() or (auth.user_id and (not user or not user.is_active)):
+            return False
+        try:
+            await session_access(db, session.id, Principal(auth, person, user))
+        except HTTPException:
+            return False
+    return True
+
+
+async def claim_job(app):
+    async with app.state.db.sessions() as db:
+        lease_expiry = now() - timedelta(seconds=90)
+        await db.execute(update(m.KnowledgeJob).where(m.KnowledgeJob.status == "running",
+            m.KnowledgeJob.claimed_at < lease_expiry, m.KnowledgeJob.attempts >= 3)
+            .values(status="error", failure="lease_exhausted").execution_options(synchronize_session=False))
+        pending = or_(m.KnowledgeJob.status == "queued",
+                      (m.KnowledgeJob.status == "running") & (m.KnowledgeJob.claimed_at < lease_expiry))
+        identifier = await db.scalar(select(m.KnowledgeJob.id).where(pending,
+            m.KnowledgeJob.available_at <= now(), m.KnowledgeJob.attempts < 3)
+            .order_by(m.KnowledgeJob.created_at).limit(1))
+        if not identifier:
+            await db.commit()
+            return None
+        result = await db.execute(update(m.KnowledgeJob).where(m.KnowledgeJob.id == identifier, pending)
+            .values(status="running", claimed_at=now(), attempts=m.KnowledgeJob.attempts + 1)
+            .returning(m.KnowledgeJob.id).execution_options(synchronize_session=False))
+        claimed = result.scalar_one_or_none()
+        await db.commit()
+        return claimed
+
+
+def extractive(citations):
+    if not citations:
+        return {"answer": "Cette information n’a pas été trouvée dans la base sélectionnée. Ses références ne couvrent pas nécessairement tous les univers ni tous les suppléments.",
+                "source_ids": [], "method": "not_found", "model": None}
+    selected = citations[:2]
+    return {"answer": "Passages de référence retrouvés :\n\n" + "\n\n".join(c["title"] + "\n" + c["excerpt"] for c in selected),
+            "source_ids": [c["id"] for c in selected], "method": "extractive", "model": None}
+
+
+async def process_job(app, identifier):
+    async with app.state.db.sessions() as db:
+        job = await db.get(m.KnowledgeJob, identifier)
+        if not job or job.status != "running":
+            return
+        session = await db.get(m.Session, job.session_id)
+        if not session or not await current_access(db, job, session):
+            job.status = "obsolete"
+            await db.commit()
+            return
+        request = {"question": job.question, "agent": job.agent, "base_id": job.base_id, "revision": job.base_revision}
+        session_id = session.id
+        local_host = session.settings_json.get("compute_mode") == "local_host"
+        store = catalog_for(db)
+    try:
+        if store.get(request["base_id"])["revision"] != request["revision"]:
+            raise ValueError("Base snapshot differs")
+        hits = await asyncio.to_thread(store.search, request["base_id"], request["question"], agent=request["agent"])
+        citations = [Citation.model_validate({k: v for k, v in hit.items() if k not in {"score", "record_id"}}).model_dump() for hit in hits]
+        result = extractive(citations)
+        generation_failure = None
+        if citations:
+            payload = KnowledgeRequest(**request, citations=citations).model_dump(mode="json")
+            try:
+                if local_host:
+                    generated = await app.state.hosts.get(session_id).rpc("knowledge", payload, timeout=40)
+                else:
+                    generated = await app.state.gpu.knowledge(payload)
+                answer = KnowledgeAnswer.model_validate(generated)
+                if not set(answer.source_ids) <= {c["id"] for c in citations} or not answer.source_ids:
+                    raise ValueError("Answer cited unknown or no passages")
+                result = answer.model_dump(mode="json")
+            except (httpx.HTTPError, ValueError, TimeoutError) as error:
+                # A truthful extract from the real database is still useful when
+                # a local LLM is unavailable; never label it as model inference.
+                generation_failure = type(error).__name__
+        store.validate_citations(request["base_id"], request["revision"], citations)
+    except (ValueError, OSError) as error:
+        citations, result, generation_failure = [], None, type(error).__name__
+    async with app.state.db.sessions() as db:
+        job = await db.get(m.KnowledgeJob, identifier)
+        if not job or job.status != "running":
+            return
+        try:
+            session = await lock_session(db, job.session_id)
+        except HTTPException:
+            return
+        if not await current_access(db, job, session):
+            job.status = "obsolete"
+            await db.commit()
+            return
+        job.failure = generation_failure
+        job.status = "error" if result is None else "no_match" if result["method"] == "not_found" else "answered"
+        job.result_json = {**result, "citations": [c for c in citations if c["id"] in result["source_ids"]]} if result else None
+        await db.flush()
+        await append_event(db, session.id, "knowledge.answer", job_json(job), "knowledge-answer:" + job.id)
+        await db.commit()
+
+
+async def agent_loop(app):
+    from sqlalchemy.exc import SQLAlchemyError
+    while True:
+        try:
+            identifier = await claim_job(app)
+            if identifier:
+                await process_job(app, identifier)
+                continue
+        except SQLAlchemyError as error:
+            logging.getLogger(__name__).warning("Knowledge database unavailable: %s", type(error).__name__)
+        except Exception as error:
+            logging.getLogger(__name__).error("Knowledge job failed: %s", type(error).__name__)
+        await asyncio.sleep(0.3)
+
+
+async def stop_agents(tasks):
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@asynccontextmanager
+async def running_agents(app):
+    tasks = [asyncio.create_task(agent_loop(app)) for _ in range(2)]
+    try:
+        yield
+    finally:
+        await stop_agents(tasks)

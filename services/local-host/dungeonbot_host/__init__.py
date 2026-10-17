@@ -1,0 +1,1 @@
+"""DungeonBot local compute application."""

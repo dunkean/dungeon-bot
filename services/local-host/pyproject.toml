@@ -1,0 +1,16 @@
+[project]
+name = "dungeonbot-host"
+version = "0.1.0"
+description = "Local DungeonBot compute host and outbound lobby bridge"
+requires-python = ">=3.12,<3.13"
+dependencies = ["fastapi==0.143.0", "starlette==1.8.0", "uvicorn[standard]==0.34.2", "httpx==0.28.1", "websockets==15.0.1", "cryptography==50.0.2"]
+
+[project.scripts]
+dungeonbot-host = "dungeonbot_host.main:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.package-data]
+dungeonbot_host = ["dashboard.html"]

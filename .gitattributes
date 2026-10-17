@@ -1,0 +1,2 @@
+# Vendored hashes refer to the exact upstream bytes, including line endings.
+knowledge/systems/** -text -whitespace

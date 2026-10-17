@@ -7,14 +7,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env.gpu", extra="ignore", hide_input_in_errors=True)
     app_mode: Literal["production", "demo", "test"] = "production"
+    demo_transcript: str | None = Field(None, max_length=1000)
     service_secret: str = ""
     vm_url: str = "https://vm.internal"
     vm_ca_file: str | None = None
-    vm_private_transport: Literal["tls", "wireguard", "loopback"] = "tls"
+    vm_private_transport: Literal["tls", "wireguard", "loopback", "local_host"] = "tls"
     worker_event_key: str = ""
     event_spool_dir: str = "data/worker-events"
     asr_backend: Literal["voxtral_realtime", "qwen3_asr", "faster_whisper", "mock"] = "voxtral_realtime"
     asr_model: str = "mistralai/Voxtral-Mini-4B-Realtime-2602"
+    asr_language: Literal["fr", "en", "auto"] = "fr"
     voxtral_url: str = "ws://127.0.0.1:8000/v1/realtime"
     voxtral_api_key: str = ""
     qwen_url: str = "ws://127.0.0.1:8001/internal/realtime"
@@ -33,6 +35,9 @@ class WorkerSettings(BaseSettings):
     # Starting calibration parameters, never advertised as measured universal thresholds.
     speaker_min_cosine: float = Field(0.78, ge=0, le=1)
     speaker_min_margin: float = Field(0.10, ge=0, le=1)
+    anonymous_speaker_refinement: bool = True
+    anonymous_speaker_match_cosine: float = Field(0.78, ge=0, le=1)
+    anonymous_speaker_separate_cosine: float = Field(0.65, ge=0, le=1)
     minimum_embedding_seconds: float = Field(1.5, ge=1, le=10)
     fusion_min_cosine: float = Field(0.88, ge=0, le=1)
     fusion_min_correlation: float = Field(0.60, ge=0, le=1)
@@ -66,6 +71,16 @@ class WorkerSettings(BaseSettings):
 
     @model_validator(mode="after")
     def safe_mode(self):
+        if self.anonymous_speaker_separate_cosine >= self.anonymous_speaker_match_cosine:
+            raise ValueError("Anonymous speaker separation must be below the match threshold")
+        if self.vm_private_transport == "local_host":
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(self.vm_url)
+            if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.username or parsed.path not in {"", "/"}:
+                raise ValueError("Local host event bridge must use http://127.0.0.1")
+            if self.remote_llm_enabled or self.llm_provider == "remote":
+                raise ValueError("Local host forbids remote inference")
         if self.app_mode == "production":
             if len(self.service_secret) < 32:
                 raise ValueError("SERVICE_SECRET must contain at least 32 characters")

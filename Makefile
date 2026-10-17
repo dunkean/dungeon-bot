@@ -1,8 +1,27 @@
 SHELL := /bin/bash
-PYTHONPATH := apps/api:packages/contracts:services/gpu-worker:services/text-processing
+PYTHONPATH := apps/api:packages/contracts:packages/knowledge:services/gpu-worker:services/text-processing
 export PYTHONPATH
 
 .PHONY: setup api worker web text-correction text-routing test check contracts fixture multimic-fixtures gpu-install qwen-install deploy-check
+.PHONY: host host-install host-e2e knowledge-import dd5-demo dd5-check
+knowledge-import:
+	uv run python scripts/fetch_srd_2024.py
+
+.PHONY: knowledge-import-2014 knowledge-check
+knowledge-import-2014:
+	uv run python scripts/fetch_srd.py
+knowledge-check:
+	uv run python scripts/fetch_srd_2024.py --offline
+dd5-demo:
+	uv run python scripts/run_dd5_demo.py
+dd5-check:
+	uv run python scripts/run_dd5_demo.py --verify
+host:
+	bash scripts/start_local_host.sh
+host-install:
+	bash scripts/install_local_host.sh
+host-e2e:
+	uv run python scripts/run_host_e2e.py
 setup:
 	uv sync
 	uv run python scripts/setup_local.py --mode demo
@@ -22,8 +41,8 @@ test:
 	uv run pytest -q
 	cd apps/web && npm test
 check:
-	uv run ruff check apps/api packages/contracts services/gpu-worker services/qwen-asr services/text-processing deploy scripts tests
-	uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts
+	uv run ruff check apps/api packages/contracts packages/knowledge services/gpu-worker services/qwen-asr services/text-processing services/local-host deploy scripts tests
+	uv run mypy apps/api/dungeonbot packages/contracts/dungeonbot_contracts packages/knowledge/dungeonbot_knowledge
 	uv run python scripts/generate_contracts.py --check
 	cd apps/web && npm run typecheck && npm run build
 contracts:

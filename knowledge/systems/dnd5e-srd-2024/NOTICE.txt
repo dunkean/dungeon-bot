@@ -1,0 +1,7 @@
+This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+Source database: https://github.com/5e-bits/5e-srd-api
+Pinned source commit: 97fb4736205be88b7ba73128c0822e5d1a80642e
+Structured data language: English only. The official French PDF is linked in the manifest, not included in this package.
+Three supplementary records reproduce official SRD 5.2.1 excerpts: Concentration in English (PDF page 179) and French (PDF page 190), and Exhaustion in French (PDF page 192). PDF line wrapping and discretionary hyphenation have been removed. These excerpts do not provide complete French coverage.
+The community database has not been certified as a complete representation of every passage of the official SRD.

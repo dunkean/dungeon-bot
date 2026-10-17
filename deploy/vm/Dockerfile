@@ -13,9 +13,11 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
 COPY apps/api apps/api
 COPY packages/contracts packages/contracts
+COPY packages/knowledge packages/knowledge
+COPY knowledge knowledge
 COPY scripts/database_backup.py scripts/manage.py scripts/
 COPY deploy/runtime_entry.py deploy/runtime_entry.py
-ENV PATH=/app/.venv/bin:/usr/lib/postgresql/16/bin:$PATH PYTHONPATH=apps/api:packages/contracts PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PATH=/app/.venv/bin:/usr/lib/postgresql/16/bin:$PATH PYTHONPATH=apps/api:packages/contracts:packages/knowledge PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 RUN useradd --uid 10001 --no-create-home app && mkdir -p /app/data && chown app /app/data
 USER 10001
 ENTRYPOINT ["python", "deploy/runtime_entry.py"]

@@ -23,6 +23,10 @@ class FakeGPU:
     async def control(self, data):
         return {"flushed": True}
 
+    async def knowledge(self, data):
+        first = data["citations"][0]
+        return {"answer": first["excerpt"], "source_ids": [first["id"]], "method": "extractive", "model": None}
+
     async def enroll(self, pcm, person_id):
         return {
             "accepted": True,

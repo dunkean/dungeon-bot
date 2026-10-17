@@ -7,11 +7,16 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from .builtin_plugins import installed
 from .config import Settings, settings
 from .db import Database
 from .exports import export_slots
 from .gpu import GPUClient, worker_compatible
+from .host_transport import HostBroker
+from .local_hosts import router as local_host_router
 from .personal import router as personal_router
+from .plugins import mount
+from .plugins import router as plugins_router
 from .privacy import command_loop
 from .realtime import router as websocket_router
 from .request_audit import audit_request, configure_request_audit
@@ -20,10 +25,11 @@ from .routes import internal, router
 from .security import RateLimiter
 
 
-def create_app(config: Settings | None = None, gpu=None):
+def create_app(config: Settings | None = None, gpu=None, plugins=None):
     configure_private_logging()
     configure_request_audit()
     config = config or settings()
+    plugins = plugins if plugins is not None else installed()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -37,20 +43,26 @@ def create_app(config: Settings | None = None, gpu=None):
             await db.commit()
         task = asyncio.create_task(retention_loop(app))
         privacy_task = asyncio.create_task(command_loop(app))
-        yield
-        task.cancel()
-        privacy_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-        with contextlib.suppress(asyncio.CancelledError):
-            await privacy_task
-        await app.state.gpu.close()
-        await app.state.db.engine.dispose()
+        try:
+            async with plugins.running(app):
+                yield
+        finally:
+            task.cancel()
+            privacy_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            with contextlib.suppress(asyncio.CancelledError):
+                await privacy_task
+            await app.state.gpu.close()
+            await app.state.hosts.close()
+            await app.state.db.engine.dispose()
 
     app = FastAPI(title="DungeonBot", version="0.1.0", lifespan=lifespan)
     app.state.config = config
-    app.state.db = Database(config)
+    app.state.plugins = plugins
+    app.state.db = Database(config, plugins)
     app.state.gpu = gpu or GPUClient(config)
+    app.state.hosts = HostBroker()
     app.state.limiter = RateLimiter()
     app.state.audio_devices = set()
     app.state.export_slots = export_slots()
@@ -89,6 +101,8 @@ def create_app(config: Settings | None = None, gpu=None):
         return JSONResponse({"detail": "Erreur interne ; transmettez la référence à l’opérateur", "request_id": request_id},
                             status_code=500, headers={"X-Request-ID": request_id, "Cache-Control": "no-store"})
 
+    app.include_router(local_host_router)
+    app.include_router(plugins_router)
     app.include_router(router)
     app.include_router(personal_router)
     app.include_router(internal)
@@ -108,14 +122,15 @@ def create_app(config: Settings | None = None, gpu=None):
             db_ready = True
         except Exception:
             db_ready = False
-        health = await app.state.gpu.health()
+        health = await app.state.gpu.health() if config.server_worker_enabled else {"ready": False}
         gpu_ready = health.get("ready", False) and worker_compatible(config, health.get("mode"))
-        okay = db_ready and gpu_ready
+        okay = db_ready and (gpu_ready or not config.server_worker_enabled)
         return JSONResponse(
             {"ready": okay, "database": db_ready, "gpu": gpu_ready, "mode": config.app_mode},
             status_code=200 if okay else 503,
         )
 
+    mount(app, plugins)
     return app
 
 

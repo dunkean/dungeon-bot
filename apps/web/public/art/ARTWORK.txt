@@ -1,0 +1,7 @@
+DungeonBot / Valombre harbor
+Generated with the built-in ImageGen tool for this application.
+Asset: valombre-harbor.png
+Art direction: night-blue campaign journal, mist, aged brass, readable negative space.
+
+Prompt:
+Use case: stylized-concept. Asset type: production background illustration for an elegant French tabletop RPG campaign app, not a UI mockup. Create an original cinematic fantasy illustration, wide landscape composition around 2:1. A weathered lighthouse crowns a rocky island above the misty fishing port of Valombre at blue hour. On the right half: winding narrow stone houses and harbor, deep indigo sea, ancient lighthouse with a small warm brass-gold beacon, distant mountains barely visible. Left third is mostly dark calm sea and layered atmospheric blue fog with quiet negative space, intended for accessible white HTML title overlay. Painterly mature editorial fantasy art, richly detailed architecture but restrained, delicate grain, hand-painted oil and ink, exceptional art direction; feel like a beautiful illustrated RPG campaign book. Deep ink blue, slate, muted teal water, tiny warm amber windows. Dramatic but peaceful, mysterious, inviting. Full bleed landscape. No people in foreground, no dragon, no dice, no ornate frames, no words, no letters, no logos, no watermark, no interface. Keep key lighthouse readable when cropped to a shallow wide banner.
