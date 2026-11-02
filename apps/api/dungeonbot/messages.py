@@ -6,7 +6,7 @@ from pydantic import Field
 from sqlalchemy import and_, func, or_, select
 
 from . import models as m
-from .domain import lock_session, session_access
+from .domain import MANAGERS, lock_session, session_access
 from .routes import DB, Actor
 from .schemas import Input
 from .security import aware, now
@@ -51,9 +51,10 @@ async def list_messages(session_id: UUID, db: DB, actor: Actor, before: UUID | N
 
 @router.post("", status_code=201)
 async def send_message(session_id: UUID, data: SendMessage, request: Request, db: DB, actor: Actor):
-    await session_access(db, str(session_id), actor, manage=True)
+    _, _, manager = await session_access(db, str(session_id), actor)
     request.app.state.limiter.check(f"private-message:{actor.person.id}", 30, 60)
     await lock_session(db, str(session_id))
+    _, _, manager = await session_access(db, str(session_id), actor)
     existing = await db.scalar(select(m.PrivateMessage).where(m.PrivateMessage.session_id == str(session_id),
         m.PrivateMessage.sender_person_id == actor.person.id, m.PrivateMessage.client_id == str(data.client_id)))
     if existing:
@@ -61,10 +62,20 @@ async def send_message(session_id: UUID, data: SendMessage, request: Request, db
             raise HTTPException(409, "Cet identifiant d’envoi a déjà été utilisé")
         return message_json(existing)
     recipient = await db.scalar(select(m.SessionParticipant).where(m.SessionParticipant.session_id == str(session_id),
-        m.SessionParticipant.person_id == str(data.recipient_person_id), m.SessionParticipant.left_at.is_(None),
-        m.SessionParticipant.is_player.is_(True)))
+        m.SessionParticipant.person_id == str(data.recipient_person_id), m.SessionParticipant.left_at.is_(None)))
     if not recipient:
-        raise HTTPException(422, "Choisissez un joueur présent dans cette partie")
+        raise HTTPException(422, "Choisissez un destinataire présent dans cette partie")
+    recipient_person = await db.get(m.Person, recipient.person_id)
+    recipient_member = await db.scalar(select(m.CampaignMembership).join(m.Session,
+        m.Session.campaign_id == m.CampaignMembership.campaign_id).where(m.Session.id == str(session_id),
+        m.CampaignMembership.user_id == recipient_person.user_id)) if recipient_person and recipient_person.user_id else None
+    recipient_manager = recipient.role in MANAGERS or (recipient_member and recipient_member.role in MANAGERS)
+    if not manager and not recipient_manager:
+        raise HTTPException(403, "Un joueur peut écrire uniquement au MD")
+    if manager and not (recipient.is_player or recipient_manager):
+        raise HTTPException(422, "Choisissez un joueur ou un MD présent dans cette partie")
+    if not recipient_person or not data.body.strip():
+        raise HTTPException(422, "Écrivez un message")
     row = m.PrivateMessage(session_id=str(session_id), sender_person_id=actor.person.id,
                           recipient_person_id=recipient.person_id, body=data.body, client_id=str(data.client_id))
     db.add(row)

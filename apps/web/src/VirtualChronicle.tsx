@@ -18,8 +18,8 @@ export default function VirtualChronicle({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parent.current,
-    estimateSize: () => 180,
-    overscan: 4,
+    estimateSize: () => 36,
+    overscan: 12,
     getItemKey: (index) => rows[index].utterance_id,
   });
   const last = rows[rows.length - 1];

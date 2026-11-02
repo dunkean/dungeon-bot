@@ -13,12 +13,24 @@ type Message = {
 export function PrivateMessages({
   session,
   personId,
+  initialRecipient = "",
 }: {
   session: Session;
   personId: string;
+  initialRecipient?: string;
 }) {
   const client = useQueryClient();
-  const [recipient, setRecipient] = useState("");
+  const recipients = session.participants.filter(
+    (p) =>
+      p.person.id !== personId &&
+      (session.can_manage
+        ? p.is_player || p.roles.includes("gm")
+        : p.roles.includes("gm")),
+  );
+  const [recipient, setRecipient] = useState(
+    initialRecipient ||
+      (!session.can_manage ? recipients[0]?.person.id || "" : ""),
+  );
   const [body, setBody] = useState("");
   const [before, setBefore] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -36,7 +48,6 @@ export function PrivateMessages({
       ),
     refetchInterval: 2000,
   });
-  const players = session.participants.filter((p) => p.is_player);
   const name = (id: string) =>
     session.participants.find((p) => p.person.id === id)?.person.display_name ||
     "Participant";
@@ -47,74 +58,79 @@ export function PrivateMessages({
   }
   return (
     <section className="panel private-messages" aria-label="Messages privés">
-      <div className="eyebrow">Les secrets de la table</div>
-      <h2>Messages du MD</h2>
+      <h2>{session.can_manage ? "Messages privés" : "Écrire au MD"}</h2>
       <p className="muted">
         Seuls l’expéditeur et le destinataire peuvent lire chaque message.
       </p>
-      {session.can_manage && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            setError("");
-            try {
-              const text = body.trim();
-              if (
-                !pending.current ||
-                pending.current.body !== text ||
-                pending.current.recipient_person_id !== recipient
-              ) {
-                pending.current = {
-                  client_id: crypto.randomUUID(),
-                  body: text,
-                  recipient_person_id: recipient,
-                };
-              }
-              await api(
-                `/sessions/${session.id}/private-messages`,
-                "POST",
-                pending.current,
-              );
-              pending.current = null;
-              setBody("");
-              setBefore(null);
-              await refresh();
-            } catch (e) {
-              setError((e as Error).message);
-            } finally {
-              setBusy(false);
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError("");
+          try {
+            const text = body.trim();
+            if (
+              !pending.current ||
+              pending.current.body !== text ||
+              pending.current.recipient_person_id !== recipient
+            ) {
+              pending.current = {
+                client_id: crypto.randomUUID(),
+                body: text,
+                recipient_person_id: recipient,
+              };
             }
-          }}
+            await api(
+              `/sessions/${session.id}/private-messages`,
+              "POST",
+              pending.current,
+            );
+            pending.current = null;
+            setBody("");
+            setBefore(null);
+            await refresh();
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label htmlFor="private-recipient">
+          {session.can_manage ? "Destinataire" : "MD destinataire"}
+        </label>
+        <select
+          id="private-recipient"
+          value={recipient}
+          onChange={(e) => setRecipient(e.target.value)}
+          required
         >
-          <label htmlFor="private-recipient">Joueur destinataire</label>
-          <select
-            id="private-recipient"
-            value={recipient}
-            onChange={(e) => setRecipient(e.target.value)}
-            required
-          >
-            <option value="">Choisir un joueur</option>
-            {players.map((p) => (
-              <option key={p.person.id} value={p.person.id}>
-                {p.person.display_name}
-              </option>
-            ))}
-          </select>
-          <label htmlFor="private-body">Message confidentiel</label>
-          <textarea
-            id="private-body"
-            value={body}
-            maxLength={4000}
-            required
-            onChange={(e) => setBody(e.target.value)}
-            placeholder="Tu reconnais le symbole gravé sur la porte…"
-          />
-          <button disabled={busy || !recipient || !body.trim()}>
-            Envoyer en privé
-          </button>
-        </form>
-      )}
+          <option value="">
+            {session.can_manage ? "Choisir un destinataire" : "Choisir un MD"}
+          </option>
+          {recipients.map((p) => (
+            <option key={p.person.id} value={p.person.id}>
+              {p.person.display_name}
+            </option>
+          ))}
+        </select>
+        <label htmlFor="private-body">Message confidentiel</label>
+        <textarea
+          id="private-body"
+          value={body}
+          maxLength={4000}
+          required
+          onChange={(e) => setBody(e.target.value)}
+          placeholder={
+            session.can_manage
+              ? "Tu reconnais le symbole gravé sur la porte…"
+              : "Je voudrais tenter une action discrète…"
+          }
+        />
+        <button disabled={busy || !recipient || !body.trim()}>
+          Envoyer en privé
+        </button>
+      </form>
       {(error || query.error) && (
         <p role="alert" className="alert">
           {error || query.error?.message}

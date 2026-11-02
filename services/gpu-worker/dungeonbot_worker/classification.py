@@ -106,6 +106,9 @@ class Classifier:
             self.last_failure = reason
             return fallback
         schema = Interpretation.model_json_schema()
+        # Large maxLength values expand into unsupported repetition grammars in
+        # local llama.cpp servers. Keep the limit in Pydantic validation below.
+        schema["properties"]["clean_text"].pop("maxLength", None)
         for field in ("correction", "routing"):
             schema["properties"].pop(field, None)
         schema["$defs"] = {"Category": schema["$defs"]["Category"]}

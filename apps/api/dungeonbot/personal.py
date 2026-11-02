@@ -60,6 +60,7 @@ async def personal_export(request: Request, db: DB, actor: Actor):
     participants = list((await db.scalars(select(m.SessionParticipant).where(m.SessionParticipant.person_id == actor.person.id))).all())
     utterances = list((await db.scalars(select(m.Utterance).where(m.Utterance.person_id == actor.person.id))).all())
     from .assistant_data import memory_json
+    from .knowledge import job_json
     from .messages import message_json
     messages = (await db.scalars(select(m.PrivateMessage).where(or_(
         m.PrivateMessage.sender_person_id == actor.person.id,
@@ -73,6 +74,9 @@ async def personal_export(request: Request, db: DB, actor: Actor):
             "legal_text_hash": row.legal_text_hash} for row in consents],
         "voice_profiles": voices,
         "private_messages": [message_json(row) for row in messages],
+        "private_agent_questions": [job_json(row) for row in (await db.scalars(select(m.KnowledgeJob).where(
+            m.KnowledgeJob.person_id == actor.person.id, m.KnowledgeJob.visibility == "private")
+            .order_by(m.KnowledgeJob.created_at, m.KnowledgeJob.id))).all()],
         "authored_campaign_memories": [item for item in [await memory_json(db, row) for row in
             (await db.scalars(select(m.CampaignMemory).where(m.CampaignMemory.author_person_id == actor.person.id))).all()]
             if item is not None],

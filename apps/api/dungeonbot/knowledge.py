@@ -33,10 +33,11 @@ def job_json(job):
             "person_id": job.person_id, "question": job.question, "agent": job.agent,
             "base_id": job.base_id, "base_revision": job.base_revision, "source_revision": job.source_revision,
             "status": job.status, "result": job.result_json, "failure": job.failure,
+            "visibility": job.visibility,
             "created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat()}
 
 
-async def enqueue(db, session, question, *, utterance=None, actor=None):
+async def enqueue(db, session, question, *, utterance=None, actor=None, private=False):
     if not knowledge_active(db, session) or not session.knowledge_base_id or not session.knowledge_revision:
         return []
     question = question.strip()[:2000]
@@ -73,11 +74,12 @@ async def enqueue(db, session, question, *, utterance=None, actor=None):
             person_id=actor.person.id if actor else (utterance.person_id if utterance else None),
             auth_session_id=actor.auth.id if actor else None, dedupe_key=key,
             base_id=session.knowledge_base_id, base_revision=session.knowledge_revision,
-            agent=agent, question=question, source_hash=source_hash,
+            agent=agent, question=question, source_hash=source_hash, visibility="private" if private else "table",
             source_revision=utterance.revision if utterance else None)
         db.add(job)
         await db.flush()
-        await append_event(db, session.id, "knowledge.queued", job_json(job), "knowledge-queued:" + job.id)
+        if not private:
+            await append_event(db, session.id, "knowledge.queued", job_json(job), "knowledge-queued:" + job.id)
         jobs.append(job)
     return jobs
 
@@ -96,13 +98,35 @@ async def bases(db: DB, actor: Actor):
 async def answers(session_id: UUID, db: DB, actor: Actor):
     session, _, _ = await session_access(db, str(session_id), actor)
     jobs = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.session_id == session.id,
-        m.KnowledgeJob.status != "obsolete").order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
+        m.KnowledgeJob.visibility == "table", m.KnowledgeJob.status != "obsolete")
+        .order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
     return {"base": next((base for base in catalog_for(db).list() if base["id"] == session.knowledge_base_id), None),
             "items": [job_json(job) for job in jobs], "last_seq": session.event_seq}
 
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/questions", status_code=202)
 async def ask(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor):
+    return await submit_question(session_id, data, request, db, actor)
+
+
+@router.get("/api/v1/sessions/{session_id}/knowledge/private-questions")
+async def private_answers(session_id: UUID, db: DB, actor: Actor):
+    session, _, manager = await session_access(db, str(session_id), actor)
+    condition = [m.KnowledgeJob.session_id == session.id, m.KnowledgeJob.visibility == "private"]
+    if not manager:
+        condition.append(m.KnowledgeJob.person_id == actor.person.id)
+    jobs = (await db.scalars(select(m.KnowledgeJob).where(*condition)
+        .order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
+    return {"items": [job_json(job) for job in jobs]}
+
+
+@router.post("/api/v1/sessions/{session_id}/knowledge/private-questions", status_code=202)
+async def ask_private(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor):
+    return await submit_question(session_id, data, request, db, actor, private=True)
+
+
+async def submit_question(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor,
+                          *, private: bool = False):
     await session_access(db, str(session_id), actor)
     request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
     session = await lock_session(db, str(session_id))
@@ -112,7 +136,7 @@ async def ask(session_id: UUID, data: Question, request: Request, db: DB, actor:
         raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
     if session.status not in {"LIVE", "PAUSED", "ENDED"}:
         raise HTTPException(409, "Le créateur doit d’abord lancer la partie")
-    jobs = await enqueue(db, session, data.question, actor=actor)
+    jobs = await enqueue(db, session, data.question, actor=actor, private=private)
     await db.commit()
     return {"items": [job_json(job) for job in jobs]}
 
@@ -236,7 +260,8 @@ async def process_job(app, identifier):
         job.status = "error" if result is None else "no_match" if result["method"] == "not_found" else "answered"
         job.result_json = {**result, "citations": [c for c in citations if c["id"] in result["source_ids"]]} if result else None
         await db.flush()
-        await append_event(db, session.id, "knowledge.answer", job_json(job), "knowledge-answer:" + job.id)
+        if job.visibility == "table":
+            await append_event(db, session.id, "knowledge.answer", job_json(job), "knowledge-answer:" + job.id)
         await db.commit()
 
 

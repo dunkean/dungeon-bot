@@ -294,6 +294,10 @@ async def test_assistant_validates_local_destination_and_source_ids():
         with pytest.raises(ValueError, match="source absente"):
             await assist(engine, question)
         assert requests[0]["messages"][1]["content"].find("Une clé de cuivre.") != -1
+        output = requests[0]["response_format"]
+        assert output["type"] == "json_schema" and output["json_schema"]["strict"] is True
+        assert output["json_schema"]["schema"]["properties"]["sources"]["items"]["enum"] == [excerpt_id]
+        assert "maxLength" not in output["json_schema"]["schema"]["properties"]["answer"]
         config.llm_base_url = "https://8.8.8.8/v1"
         with pytest.raises(ValueError, match="local"):
             await assist(engine, question)

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import secrets
 from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.convertors import StringConvertor, register_url_convertor
 
 from . import models as m
 from . import schemas as s
@@ -46,6 +48,14 @@ from .security import (
     password_hasher,
     secret,
 )
+
+
+class SessionActionConvertor(StringConvertor):
+    # Match only lifecycle commands so plugin paths can reach their own routers.
+    regex = "ready|start|pause|resume|stop"
+
+
+register_url_convertor("session_action", SessionActionConvertor())
 
 router = APIRouter(prefix="/api/v1")
 internal = APIRouter(prefix="/internal")
@@ -604,7 +614,10 @@ async def edit_participant(
 @router.post("/sessions/{session_id}/invite", status_code=201)
 async def invite(session_id: UUID, data: s.InviteCreate, request: Request, db: DB, actor: Actor):
     session, _, _ = await session_access(db, str(session_id), actor, True)
-    token = secret()
+    if session.status in {"STOPPING", "ENDED"}:
+        raise HTTPException(409, "Cette partie est terminée")
+    # A compact bearer invitation still carries 120 bits of random entropy.
+    token = secrets.token_urlsafe(15)
     invitation = m.Invitation(
         session_id=session.id,
         token_hash=digest(token),
@@ -616,9 +629,10 @@ async def invite(session_id: UUID, data: s.InviteCreate, request: Request, db: D
     # URL fragment avoids sending invitation tokens in HTTP/access logs or Referer.
     return {
         "id": invitation.id,
-        "url": f"{request.app.state.config.public_origin}/join#{token}",
+        "url": f"{request.app.state.config.public_origin}/j#{token}",
         "token": token,
         "expires_at": invitation.expires_at.isoformat(),
+        "max_uses": invitation.max_uses,
     }
 
 
@@ -841,7 +855,7 @@ async def ticket(session_id: UUID, data: s.TicketCreate, request: Request, db: D
     return {"ticket": token, "expires_in": request.app.state.config.ticket_ttl_seconds}
 
 
-@router.post("/sessions/{session_id}/{action}")
+@router.post("/sessions/{session_id}/{action:session_action}")
 async def transition(
     session_id: UUID,
     action: Literal["ready", "start", "pause", "resume", "stop"],

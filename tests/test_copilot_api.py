@@ -91,7 +91,7 @@ async def test_lexicon_corrects_future_automatic_text_without_overwriting_raw_or
     assert created.status_code == 201, created.text
     identifier = str(uuid4())
     payload = {"session_id":session_id,"event_type":"utterance.final","utterance_id":identifier,
-        "revision":1,"idempotency_key":"lexicon:1","text":"Neira attend au port.",
+        "revision":1,"idempotency_key":"lexicon:event:1","text":"Neira attend au port.",
         "sources":[{"stream_id":device_id,"source_start_sample":0,"source_end_sample":16000}]}
     headers = {"Authorization":"Bearer " + app.state.config.service_secret}
     response = await client.post("/internal/worker-events", json=payload, headers=headers)
@@ -101,7 +101,7 @@ async def test_lexicon_corrects_future_automatic_text_without_overwriting_raw_or
         assert row.text == "Néra attend au port." and row.raw_text == "Neira attend au port."
         row.text, row.human_locked_at, row.status = "Nom choisi par le MD.", m.now(), "HUMAN_CORRECTED"
         await db.commit()
-    assert (await client.post("/internal/worker-events", json={**payload,"revision":2,"idempotency_key":"lexicon:2"}, headers=headers)).status_code == 200
+    assert (await client.post("/internal/worker-events", json={**payload,"revision":2,"idempotency_key":"lexicon:event:2"}, headers=headers)).status_code == 200
     async with app.state.db.sessions() as db:
         assert (await db.get(m.Utterance, identifier)).text == "Nom choisi par le MD."
 

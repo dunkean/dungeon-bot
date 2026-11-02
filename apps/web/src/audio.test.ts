@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Resampler } from "../public/audio/resampler.js";
-import { encodePacket } from "./audio";
+import { encodePacket, Microphone } from "./audio";
 import { applyEvent } from "./timeline";
 import type { Event, Utterance } from "./api";
 function tone(frequency: number, rate: number) {
@@ -22,6 +22,34 @@ function rms(values: number[]) {
   );
 }
 describe("capture audio", () => {
+  it("pauses only this microphone and preserves mute across a session resume", async () => {
+    vi.stubGlobal("WebSocket", { OPEN: 1 });
+    try {
+      const listener = vi.fn();
+      const mic = new Microphone(listener);
+      const send = vi.fn();
+      const track = { enabled: true };
+      mic.media = { getAudioTracks: () => [track] } as unknown as MediaStream;
+      mic.socket = { readyState: 1, send } as unknown as WebSocket;
+      mic.sessionId = "session";
+      mic.deviceId = "device";
+      mic.enabled = true;
+      mic.setMuted(true);
+      expect(track.enabled).toBe(false);
+      expect(mic.state.muted).toBe(true);
+      await mic.connect("session", "device");
+      expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({ type: "mute" });
+      expect(mic.state.status).toBe("Mon enregistrement en pause");
+      mic.setMuted(false);
+      expect(track.enabled).toBe(true);
+      expect(mic.needsAlignment).toBe(true);
+      expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({
+        type: "unmute",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it.each([44100, 48000, 16000])(
     "resamples %i Hz with stable count",
     (rate) => {

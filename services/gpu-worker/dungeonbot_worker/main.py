@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -298,7 +299,8 @@ def create_app(config=None):
             raise HTTPException(503, "Pile IA locale indisponible")
         try:
             return await assist(app.state.engine, data)
-        except (ValueError, httpx.HTTPError):
+        except (ValueError, httpx.HTTPError) as error:
+            logging.getLogger(__name__).warning("Local assistant failed: %s", type(error).__name__)
             raise HTTPException(503, "Assistant local indisponible ou réponse non vérifiable") from None
 
     @app.post("/internal/knowledge", dependencies=[Depends(authenticate)])

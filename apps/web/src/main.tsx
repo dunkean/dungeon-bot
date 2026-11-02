@@ -23,6 +23,8 @@ import { pcmWav } from "./pcm";
 import { AudioPlayback } from "./AudioPlayback";
 import { SessionData } from "./SessionData";
 import { LocalHost } from "./LocalHost";
+import { LobbyInvite } from "./LobbyInvite";
+import { PrivateChannel } from "./PrivateChannel";
 import { LobbyRoles } from "./LobbyRoles";
 import { LocalAssistant } from "./LocalAssistant";
 import { KnowledgeSelect } from "./Knowledge";
@@ -43,6 +45,8 @@ import {
 import "./style.css";
 import "./rpg.css";
 import "./copilot.css";
+import "./chronicle.css";
+import "./privateChannel.css";
 
 const QRCodeSVG = lazy(() =>
   import("qrcode.react").then((module) => ({ default: module.QRCodeSVG })),
@@ -159,7 +163,7 @@ function App() {
           </button>
         </div>
       )}
-      {path === "/join" ? (
+      {path === "/join" || path === "/j" ? (
         <GuestJoin action={action} />
       ) : me.isPending ? (
         <p>Ouverture du grimoire…</p>
@@ -634,8 +638,8 @@ function GuestJoin({ action }: { action: Action }) {
       <p className="eyebrow">UNE PLACE À VOTRE TABLE</p>
       <h1>Rejoindre la partie</h1>
       <p>
-        Chaque personne saisit son identité et choisit personnellement ses
-        consentements. Aucun compte nécessaire.
+        Un pseudo suffit pour entrer dans le lobby, sans compte ni validation du
+        MD. Vous pourrez ensuite configurer votre microphone et votre voix.
       </p>
       <form
         onSubmit={(e) => {
@@ -651,13 +655,19 @@ function GuestJoin({ action }: { action: Action }) {
                 character_name: f.get("character") || null,
               },
             );
-            navigate("/sessions/" + joined.session_id);
+            navigate("/sessions/" + joined.session_id + "?setup=1");
           });
         }}
       >
         <label>
           Votre pseudo
-          <input name="name" required maxLength={100} />
+          <input
+            name="name"
+            required
+            maxLength={100}
+            autoComplete="nickname"
+            autoFocus
+          />
         </label>
         <label>
           Votre personnage (facultatif)
@@ -1067,6 +1077,9 @@ function SessionPage({
     refetchInterval: 5000,
   });
   const [workspace, setWorkspace] = useState<WorkspaceArea>("play");
+  const [joining, setJoining] = useState(
+    () => new URLSearchParams(location.search).get("setup") === "1",
+  );
   const extensions = usePlugins(id);
   const copilotEnabled = !!extensions.data?.items.some(
     (p) => p.id === "gm-assistant" && p.enabled,
@@ -1103,7 +1116,9 @@ function SessionPage({
   useEffect(() => {
     if (!s || openedWorkspace.current) return;
     openedWorkspace.current = true;
-    if (["DRAFT", "READY"].includes(s.status)) setWorkspace("settings");
+    if (joining || ["DRAFT", "READY"].includes(s.status))
+      setWorkspace("settings");
+    if (joining) history.replaceState({}, "", location.pathname);
   }, [s]);
   const restoredDevice = useRef(false);
   const appliedPrivacy = useRef(0);
@@ -1303,21 +1318,10 @@ function SessionPage({
               Terminer et finaliser
             </button>
           )}
-          <button
-            className="subtle"
-            onClick={() =>
-              action(async () => {
-                const invite = await api<{ url: string }>(
-                  `/sessions/${id}/invite`,
-                  "POST",
-                  { max_uses: 1, expires_hours: 24 },
-                );
-                setInviteURL(invite.url);
-              })
-            }
-          >
-            Inviter un joueur
-          </button>
+          <LobbyInvite
+            id={id}
+            disabled={["STOPPING", "ENDED"].includes(s.status)}
+          />
           <details className="invitation-history">
             <summary>Invitations</summary>
             <Invitations id={id} action={action} />
@@ -1326,6 +1330,33 @@ function SessionPage({
       )}
       <SessionTabs session={s} value={workspace} onChange={setWorkspace} />
       <div className="session-workspace" hidden={workspace !== "settings"}>
+        {joining && (
+          <section
+            className="join-setup"
+            aria-label="Préparer ma participation"
+          >
+            <h2>Bienvenue à la table</h2>
+            <p>
+              Acceptez la capture dans vos consentements, puis autorisez et
+              testez votre microphone. Vous pouvez aussi configurer votre voix
+              pour être reconnu.
+            </p>
+            <div className="lobby-invite-actions">
+              <Link to={`/profile?session=${id}`}>
+                Configurer ma voix (facultatif)
+              </Link>
+              <button
+                className="subtle"
+                onClick={() => {
+                  setJoining(false);
+                  setWorkspace("play");
+                }}
+              >
+                Aller à la partie
+              </button>
+            </div>
+          </section>
+        )}
         <div className="record-bar" role="status">
           <span
             className={
@@ -1534,7 +1565,9 @@ function SessionPage({
                     className="subtle"
                     onClick={() => mic.current?.setMuted(!mic.current.muted)}
                   >
-                    Couper / réactiver mon micro
+                    {capture.muted
+                      ? "Reprendre mon enregistrement"
+                      : "Mettre mon enregistrement en pause"}
                   </button>
                 )}
                 <button
@@ -1601,12 +1634,9 @@ function SessionPage({
         <div className="live-workspace">
           <section className="panel transcript">
             <div className="title-row">
-              <div>
-                <span className="section-label">
-                  <span className="connection-dot" /> Le fil de la partie
-                </span>
-                <h2>La chronique</h2>
-              </div>
+              <h2>
+                <span aria-hidden="true">#</span> La chronique
+              </h2>
               <div className="chips">
                 {["json", "md", "txt"].map((format) => (
                   <a
@@ -1663,8 +1693,7 @@ function SessionPage({
               </div>
             </details>
             <p className="muted transcript-count">
-              {transcript.data?.length || 0} réplique(s) chargée(s). Recherche
-              et filtres sur toute la chronique.
+              {transcript.data?.length || 0} réplique(s) chargée(s)
             </p>
             {transcript.hasOlder && (
               <button
@@ -1684,6 +1713,17 @@ function SessionPage({
                   : "Les premières répliques apparaîtront ici. Aucune transcription inventée lorsque le GPU est indisponible."}
               </p>
             )}
+            <PrivateChannel
+              key={`${id}:${transcript.privacyEpoch}`}
+              session={s}
+              personId={me.person.id}
+              muted={!!capture.muted}
+              onToggleCapture={
+                deviceId && s.status !== "ENDED"
+                  ? () => mic.current?.setMuted(!mic.current.muted)
+                  : undefined
+              }
+            />
             <TranscriptRows
               copilotEnabled={copilotEnabled}
               key={`${id}:${transcript.privacyEpoch}:${filter}:${speaker}:${query}`}
@@ -1791,8 +1831,9 @@ function UtteranceRow({
   return (
     <article
       className={"utterance " + (u.status === "PARTIAL" ? "partial" : "")}
+      data-category={u.category}
     >
-      <div className="utterance-meta">
+      <div className="utterance-line">
         <time>
           {[
             Math.floor(u.start_ms / 3600000),
@@ -1802,27 +1843,48 @@ function UtteranceRow({
             .map((part) => String(part).padStart(2, "0"))
             .join(":")}
         </time>
-        <strong>{p?.person.display_name || anonymousVoice}</strong>
-        {character && <span>{character.name}</span>}
-        <span className="badge">{labels[u.category]}</span>
-        <span>
-          {u.status === "HUMAN_CORRECTED"
-            ? u.needs_review
-              ? "Attribution contestée"
-              : "Corrigée"
-            : u.status === "PARTIAL"
-              ? "Provisoire"
-              : "Finale"}
-        </span>
-        {u.needs_review && <span className="uncertain">À vérifier</span>}
-        {u.overlap && <span className="uncertain">Voix simultanées</span>}
+        <strong
+          className="utterance-speaker"
+          title={
+            character
+              ? `${character.name} · ${p?.person.display_name || anonymousVoice}`
+              : p?.person.display_name || anonymousVoice
+          }
+        >
+          {character?.name ||
+            p?.person.display_name ||
+            (speakerNumber ? `Voix ${speakerNumber}` : anonymousVoice)}
+        </strong>
+        <p className="utterance-text">
+          {!["IN_CHARACTER", "UNKNOWN"].includes(u.category) && (
+            <span className="utterance-category">{labels[u.category]} </span>
+          )}
+          {u.text ||
+            "Fragment de voix simultanée non séparé — attribution à vérifier."}
+          {u.status === "HUMAN_CORRECTED" && (
+            <span className="utterance-status"> · Corrigée</span>
+          )}
+          {u.status === "PARTIAL" && (
+            <span className="utterance-status"> · Provisoire</span>
+          )}
+          {u.needs_review && <span className="uncertain"> · À vérifier</span>}
+          {u.overlap && <span className="uncertain"> · Voix simultanées</span>}
+        </p>
       </div>
-      <p>
-        {u.text ||
-          "Fragment de voix simultanée non séparé — attribution à vérifier."}
-      </p>
       <details className="utterance-tools">
-        <summary>Sources et corrections</summary>
+        <summary
+          aria-label="Sources et corrections"
+          title="Sources et corrections"
+        >
+          ⋯
+        </summary>
+        <div className="utterance-context">
+          {p?.person.display_name || anonymousVoice}
+          {character && ` · ${character.name}`} · {labels[u.category]}
+          {u.status === "HUMAN_CORRECTED" &&
+            u.needs_review &&
+            " · Attribution contestée"}
+        </div>
         <div className="utterance-foot">
           <span>
             {u.sources.length} source(s) · confiance{" "}
@@ -1875,17 +1937,17 @@ function UtteranceRow({
             label="Réécouter ce passage"
           />
         )}
+        {audit && (
+          <details className="utterance-audit" open>
+            <summary>ASR brut et audit</summary>
+            {audit.map((r) => (
+              <p key={r.revision}>
+                v{r.revision} · {r.source_type} : {r.text}
+              </p>
+            ))}
+          </details>
+        )}
       </details>
-      {audit && (
-        <details open>
-          <summary>ASR brut et audit</summary>
-          {audit.map((r) => (
-            <p key={r.revision}>
-              v{r.revision} · {r.source_type} : {r.text}
-            </p>
-          ))}
-        </details>
-      )}
     </article>
   );
 }
@@ -2092,7 +2154,7 @@ function TranscriptRows({
       : [];
   return (
     <>
-      <div className="chips">
+      <div className="transcript-reading-controls">
         <label className="check">
           <input
             type="checkbox"

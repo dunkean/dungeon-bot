@@ -1,0 +1,148 @@
+.private-channel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-block: 1px solid var(--line);
+}
+.private-channel button {
+  min-height: 32px;
+  padding: 4px 8px;
+  margin: 0;
+  font-size: 12px;
+}
+.private-channel > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.private-inbox {
+  display: grid;
+  gap: 4px;
+  margin: 5px 0;
+}
+.private-inbox button {
+  display: flex;
+  justify-content: flex-start;
+  min-width: 0;
+  gap: 8px;
+  border: 0;
+  border-left: 2px solid #b8a7e4;
+  background: #b8a7e409;
+  color: var(--paper);
+  margin: 0;
+  padding: 5px 8px;
+  min-height: 30px;
+  font-size: 11px;
+  text-align: left;
+}
+.private-inbox .message-notice {
+  border-color: var(--brass);
+}
+.private-inbox span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.private-inbox strong,
+.private-inbox small {
+  flex-shrink: 0;
+}
+.private-dialog {
+  width: min(94vw, 720px);
+  padding: 18px;
+}
+.private-dialog h2 {
+  font:
+    600 20px/1.3 "Segoe UI",
+    sans-serif;
+  margin-bottom: 8px;
+}
+.private-dialog > p {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.private-dialog .private-messages > h2,
+.private-dialog .private-messages > .muted {
+  display: none;
+}
+.private-dialog form {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  margin: 8px 0 12px;
+}
+.private-dialog label {
+  font-size: 12px;
+}
+.private-dialog input,
+.private-dialog select,
+.private-dialog textarea {
+  min-height: 36px;
+  padding: 8px;
+  margin: 4px 0 10px;
+}
+.private-dialog .knowledge-card {
+  padding: 10px;
+  margin: 8px 0;
+  border-left: 2px solid var(--brass);
+}
+.private-dialog .knowledge-answer {
+  font:
+    14px/1.5 "Segoe UI",
+    sans-serif;
+}
+.private-close {
+  margin: 0 0 12px;
+}
+.private-dialog .private-messages {
+  border: 0;
+  padding: 0;
+  background: none;
+  margin: 0;
+}
+.private-dialog textarea {
+  min-height: 75px;
+}
+.private-record {
+  border-left: 2px solid #b8a7e4;
+  padding: 8px 12px;
+  margin-top: 10px;
+  background: #ffffff04;
+  font-size: 13px;
+}
+.private-record-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.private-record p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.private-answer {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.private-record details {
+  padding: 6px 0;
+  background: none;
+  margin: 0;
+}
+.personal-mic-pause {
+  border-color: var(--teal);
+}
+@media (max-width: 640px) {
+  .private-inbox button {
+    flex-wrap: wrap;
+  }
+  .private-inbox span {
+    flex-basis: 100%;
+    order: 1;
+  }
+}

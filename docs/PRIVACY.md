@@ -1,5 +1,28 @@
 # Effacement et rétention
 
+## Échanges hors conversation
+
+Le bouton « Mettre mon enregistrement en pause » coupe le microphone de cet appareil :
+ses pistes audio sont désactivées et ses paquets PCM ne sont plus envoyés. La partie et
+les autres appareils continuent. Une reprise de partie par le MD conserve cette pause
+personnelle. Un autre microphone partagé peut toujours capter les voix à proximité.
+
+Les messages joueur–MD sont conservés en base, avec l’expéditeur, le destinataire,
+l’heure et un accusé de lecture. Seuls ces deux destinataires peuvent les consulter ;
+un autre MD ou un fournisseur de calcul ne reçoit pas automatiquement le message.
+
+Les questions privées à l’agent documentaire et leurs réponses sourcées sont conservées
+dans `knowledge_jobs` avec `visibility=private`. Le joueur auteur et les MD actuels du
+lobby peuvent les consulter. La vue MD les distingue des messages directs et du fil
+parlé. Les questions publiques et celles issues de la transcription restent publiques.
+
+Ces deux historiques privés sont exclus des événements partagés, snapshots et exports
+de chronique, ainsi que du contexte de l’assistant de transcription. L’export personnel
+inclut les messages envoyés/reçus et les questions privées de la personne. Son effacement
+supprime ces données, y compris dans la vue MD. Ils suivent aussi la suppression de la
+partie et sa rétention de chronique. Les cinquante dernières questions privées sont
+consultables dans le lobby ; leur conservation en base n’est pas limitée à cette vue.
+
 ## Parcours individuels
 
 `GET /api/v1/me/export` télécharge l'identité, les consentements, les références vocales personnelles (embeddings et éventuels extraits PCM) et les répliques attribuées à cette personne. Aucun mot de passe, jeton, secret de chiffrement ou profil d'autrui n'est exporté. Les enregistrements de micros mélangés ne sont pas inclus. Une réplique UNKNOWN ne peut pas être attribuée personnellement avec certitude.

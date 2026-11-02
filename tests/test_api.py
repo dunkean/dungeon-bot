@@ -148,6 +148,30 @@ async def test_invitation_limits(client, app, invalid):
         ).status_code == 410
 
 
+async def test_short_table_invitation_admits_players_directly_with_a_shared_limit(client, app):
+    _, session_id = await lobby(client)
+    response = await client.post(f"/api/v1/sessions/{session_id}/invite", json={"max_uses": 2})
+    assert response.status_code == 201
+    invite = response.json()
+    assert len(invite["token"]) == 20
+    assert invite["url"] == f"http://test/j#{invite['token']}"
+    assert invite["max_uses"] == 2
+    for name in ("Alice", "Bob"):
+        async with Browser(transport=httpx.ASGITransport(app=app), base_url="http://test") as guest:
+            joined = await guest.post("/api/v1/invitations/redeem", json={
+                "token": invite["token"], "display_name": name,
+            })
+            assert joined.status_code == 200
+            assert (await guest.get("/api/v1/me")).json()["user_id"] is None
+            state = await guest.get(f"/api/v1/sessions/{session_id}")
+            assert state.status_code == 200 and state.json()["can_manage"] is False
+            assert not any(consent["granted"] for consent in (await guest.get("/api/v1/consents/me")).json())
+    async with Browser(transport=httpx.ASGITransport(app=app), base_url="http://test") as guest:
+        assert (await guest.post("/api/v1/invitations/redeem", json={
+            "token": invite["token"], "display_name": "Charlie",
+        })).status_code == 410
+
+
 async def test_guest_shared_device_individual_consent(client, app):
     _, session_id = await lobby(client)
     invite = (await client.post(f"/api/v1/sessions/{session_id}/invite", json={})).json()

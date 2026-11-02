@@ -1,0 +1,234 @@
+/* A conversation log: one baseline per reply, details only on request. */
+@media (min-width: 1100px) {
+  .play-layout {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+}
+.transcript {
+  padding: 12px 14px;
+  border-radius: 4px;
+}
+.transcript .title-row {
+  margin-bottom: 0;
+  gap: 12px;
+}
+.transcript h2 {
+  margin: 0;
+  font:
+    600 15px/1.5 "Segoe UI",
+    sans-serif;
+  letter-spacing: 0;
+}
+.transcript h2 > span {
+  color: var(--teal);
+  margin-right: 3px;
+}
+.transcript .title-row .chips {
+  max-width: none;
+  font-size: 11px;
+  gap: 10px;
+}
+.transcript-filters {
+  margin: 0;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.transcript-filters > summary {
+  min-height: 28px;
+  cursor: pointer;
+}
+.transcript-count {
+  margin: 4px 0;
+  font-size: 11px;
+}
+.transcript-reading-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+.transcript-reading-controls .check {
+  font-size: 12px;
+}
+.transcript-reading-controls > button {
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  margin: 0;
+  min-height: 28px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.transcript-scroll {
+  padding-right: 2px;
+  scrollbar-gutter: stable;
+}
+.transcript .utterance {
+  position: relative;
+  padding: 3px 0;
+  border: 0;
+}
+.transcript .utterance:hover,
+.transcript .utterance:focus-within {
+  background: #ffffff05;
+}
+.utterance-line {
+  display: grid;
+  grid-template-columns: 8ch minmax(8ch, 13ch) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 10px;
+  padding-right: 30px;
+  font:
+    14px/1.5 "Segoe UI",
+    sans-serif;
+}
+.utterance-line time {
+  color: #8ea4ae;
+  font:
+    11px/1.5 Consolas,
+    "Liberation Mono",
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.utterance-line .utterance-speaker {
+  color: var(--teal);
+  font-weight: 600;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.utterance-line .utterance-text {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--paper);
+}
+.utterance-category,
+.utterance-status,
+.utterance-text .uncertain {
+  font-size: 11px;
+}
+.utterance-category {
+  color: var(--muted);
+}
+.utterance-category::before {
+  content: "[";
+}
+.utterance-category::after {
+  content: "] ";
+}
+.utterance-status {
+  color: var(--muted);
+}
+.utterance[data-category="GM_NARRATION"] .utterance-speaker {
+  color: var(--brass);
+}
+.utterance.partial .utterance-text {
+  color: var(--muted);
+}
+.transcript .utterance-tools {
+  margin: 0;
+  padding: 0;
+}
+.utterance-tools > summary {
+  position: absolute;
+  right: 0;
+  top: 0;
+  display: flex;
+  justify-content: center;
+  width: 28px;
+  min-height: 28px;
+  border-radius: 3px;
+  cursor: pointer;
+  color: var(--muted);
+  font:
+    18px/1 "Segoe UI",
+    sans-serif;
+  list-style: none;
+}
+.utterance-tools > summary::-webkit-details-marker {
+  display: none;
+}
+.utterance-tools > summary::before {
+  content: none;
+}
+.utterance-tools > summary:hover,
+.utterance-tools[open] > summary {
+  color: var(--paper);
+  background: #ffffff12;
+}
+.utterance-tools > summary:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: -2px;
+}
+.utterance-tools[open] {
+  border-left: 2px solid var(--line);
+  margin: 6px 30px 6px 8ch;
+  padding: 6px 10px;
+  background: var(--ink);
+}
+.utterance-context {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.utterance-tools .utterance-foot {
+  margin-top: 4px;
+  gap: 4px 10px;
+  font-size: 11px;
+}
+.utterance-tools .utterance-foot button {
+  margin: 0;
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.utterance-audit {
+  margin: 8px 0 0;
+  padding: 8px;
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .transcript {
+    padding: 10px 8px;
+  }
+  .transcript .title-row .chips {
+    font-size: 10px;
+    gap: 6px;
+  }
+  .utterance-line {
+    display: block;
+    font-size: 14px;
+  }
+  .utterance-line time {
+    font-size: 10px;
+    margin-right: 8px;
+  }
+  .utterance-line .utterance-speaker {
+    display: inline-block;
+    max-width: 14ch;
+    vertical-align: bottom;
+    margin-right: 6px;
+    text-align: left;
+    font-size: 12px;
+  }
+  .utterance-line .utterance-speaker::after {
+    content: ":";
+  }
+  .utterance-line .utterance-text {
+    display: inline;
+  }
+  .utterance-tools[open] {
+    margin-left: 0;
+    margin-right: 0;
+  }
+  .utterance-tools > summary {
+    width: 30px;
+    min-height: 32px;
+  }
+}

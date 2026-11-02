@@ -46,9 +46,14 @@ async def assist(engine, request):
         'Réponds en JSON strict : {"answer":"texte", "sources":["identifiant fourni"]}.'
     )
     headers = {"Authorization": "Bearer " + config.llm_api_key} if config.llm_api_key else {}
+    schema = AssistantAnswer.model_json_schema()
+    # Enforce the large text limit on the answer, without expanding the decoder grammar.
+    schema["properties"]["answer"].pop("maxLength", None)
+    schema["properties"]["sources"]["items"]["enum"] = [str(excerpt.id) for excerpt in request.excerpts]
     response = await engine.classifier.http.post(config.llm_base_url.rstrip("/") + "/chat/completions",
         headers=headers, timeout=30, json={"model": config.llm_model, "temperature": 0, "max_tokens": 1000,
-        "response_format": {"type": "json_object"}, "messages": [
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "gm_assistant_answer", "strict": True, "schema": schema}}, "messages": [
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps(request.model_dump(mode="json"), ensure_ascii=False)},
         ]})

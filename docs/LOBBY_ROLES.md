@@ -7,11 +7,43 @@ pour piloter et la machine de calcul sont des choses distinctes.
 | --- | --- | --- | --- |
 | MJ | Prépare et dirige la partie, choisit les références, gère les invitations | Navigateur sur PC ou tablette | Démarrage/pause/arrêt, réglages, délégation, assistant MJ |
 | Fournisseur de calcul | Prépare les modèles, valide GPU/ASR/diarisation/LLM et connecte sa machine | PC équipé du logiciel Hôte | Appairage et calcul pour ce lobby, sans commandes MJ |
-| Joueur | Incarne un personnage et participe à la table | Navigateur sur PC, tablette ou téléphone | Personnage, microphone et consentements personnels |
+| Joueur | Incarne un personnage et participe à la table | Navigateur sur PC, tablette ou téléphone | Personnage, microphone, pause personnelle, consentements, questions privées à l’agent et messages au MD |
 
 Un MJ peut aussi être joueur et fournir le calcul. Un joueur peut fournir
 son GPU pendant que le MJ dirige depuis une tablette. Le fournisseur peut
 être extérieur à la table et ne pas avoir de compte joueur.
+
+## Échanges privés et pause personnelle
+
+Dans le fil de la partie, chaque joueur dispose des boutons **Mettre mon enregistrement
+en pause**, **Question à l’agent** et **Message au MD**. La pause concerne son appareil
+uniquement. Les questions privées à l’agent documentaire et leurs réponses sont visibles
+par leur auteur et les MD ; les messages directs uniquement par les deux interlocuteurs.
+Le MD les voit dans deux lignes distinctes, « Agent privé » et « Message au MD », et peut
+ouvrir leur historique ou répondre au joueur. Ces échanges sont conservés séparément
+de la chronique parlée et ne sont pas diffusés aux autres joueurs.
+
+## Inviter directement les joueurs
+
+Dans le lobby, le MD utilise **Inviter des joueurs**, choisit le nombre
+d'inscriptions et la validité, puis **Générer le lien d’invitation**. Un même
+lien court et son QR code accueillent toute la table : douze inscriptions
+et 24 heures par défaut, configurables de 1 à 50 inscriptions et de 1 heure
+à 7 jours. Le lien peut être copié, partagé depuis un navigateur compatible
+ou désactivé par le MD ; l'historique des invitations reste disponible.
+
+Le lien est hébergé par DungeonBot, sous la forme `/j#code`, sans service de
+raccourcissement externe. Les anciens liens `/join#code` restent valables.
+Le secret aléatoire est conservé uniquement sous forme de hash en base et
+reste dans le fragment d'URL, absent des journaux HTTP.
+
+Un joueur suit le lien ou scanne le QR code, saisit son pseudo et rejoint
+immédiatement le lobby. Aucun compte, e-mail ou accord du MD n'est demandé.
+Il arrive dans la configuration de sa participation : consentements personnels,
+test du microphone et accès à la configuration de sa voix. L'empreinte vocale
+reste facultative et chaque consentement est donné par la personne concernée.
+Il conserve le statut d'invité et sa durée d'accès habituelle ; un compte
+déjà connecté garde son identité.
 
 ## Fournisseur participant
 

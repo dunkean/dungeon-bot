@@ -42,13 +42,17 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   const sessionURL = page.url();
   await page
     .getByRole("button", {
-      name: "Créer une invitation à usage unique",
+      name: "Inviter des joueurs",
       exact: true,
     })
     .click();
-  const invitation = page.locator(".invitation a");
-  await expect(invitation).toBeVisible();
-  const url = await invitation.getAttribute("href");
+  const dialog = page.getByRole("dialog", { name: "Inviter à votre table" });
+  await dialog.getByLabel("Nombre de joueurs").fill("1");
+  await dialog
+    .getByRole("button", { name: "Générer le lien d’invitation" })
+    .click();
+  const url = await dialog.getByLabel("Lien court du lobby").inputValue();
+  await dialog.getByRole("button", { name: "Fermer l’invitation" }).click();
   const guestContext = await browser.newContext();
   const guest = await guestContext.newPage();
   await guest.goto(url!);
@@ -103,6 +107,12 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
       .filter({ hasText: "[DÉMO] Je tente de crocheter la serrure." })
       .first(),
   ).toBeVisible({ timeout: 30000 });
+  await page
+    .locator(".utterance")
+    .filter({ hasText: "[DÉMO] Je tente de crocheter la serrure." })
+    .first()
+    .getByText("⋯", { exact: true })
+    .click();
   await page
     .locator(".utterance")
     .filter({ hasText: "[DÉMO] Je tente de crocheter la serrure." })

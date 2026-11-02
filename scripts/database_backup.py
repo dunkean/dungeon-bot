@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "apps/api"), str(ROOT / "packages/contracts")]
+sys.path[:0] = [str(ROOT / path) for path in ("apps/api", "packages/contracts", "packages/knowledge")]
 
 from dungeonbot.backup import (  # noqa: E402
     backup_key,
@@ -130,7 +130,7 @@ async def restore(args, config):
         restored_journal = ErasureJournal(journal_destination, config.voice_encryption_key)
         # Migrate a historical snapshot before applying current erasure logic.
         env = os.environ.copy()
-        env.update(DATABASE_URL=target_url, APP_MODE="test", PYTHONPATH=str(ROOT / "apps/api") + ":" + str(ROOT / "packages/contracts"))
+        env.update(DATABASE_URL=target_url, APP_MODE="test", PYTHONPATH=os.pathsep.join(str(ROOT / path) for path in ("apps/api", "packages/contracts", "packages/knowledge")))
         migrated = subprocess.run([sys.executable, "-m", "alembic", "-c", str(ROOT / "apps/api/alembic.ini"), "upgrade", "head"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if migrated.returncode:
             raise RuntimeError("Restore migration failed; target remains closed")

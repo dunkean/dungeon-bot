@@ -19,6 +19,7 @@ async def test_model_probe_and_structured_response_are_distinct_from_configurati
             return httpx.Response(200, json={"data": [{"id": "test-model"}]})
         body = json.loads(request.content)
         assert body["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
+        assert "maxLength" not in body["response_format"]["json_schema"]["schema"]["properties"]["clean_text"]
         result = Interpretation(clean_text="Euh, je perds -2 points.", category="RULES_MECHANICS")
         return httpx.Response(200, json={"choices": [{"message": {"content": result.model_dump_json()}}]})
 

@@ -4,6 +4,7 @@ export type CaptureState = {
   level: number;
   warning: string | null;
   mode?: string;
+  muted?: boolean;
 };
 export function encodePacket(
   sequence: number,
@@ -170,7 +171,12 @@ export class Microphone {
     ) {
       this.needsAlignment = true;
       this.control("resume");
-      this.update({ status: "Reprise du microphone…" });
+      if (this.muted) this.control("mute");
+      this.update({
+        status: this.muted
+          ? "Mon enregistrement en pause"
+          : "Reprise du microphone…",
+      });
       return;
     }
     this.sessionId = sessionId;
@@ -236,8 +242,12 @@ export class Microphone {
           case "connected":
             this.streamConfirmed = true;
             this.retry = 0;
+            if (this.muted || document.hidden) this.control("mute");
             this.update({
-              status: "CAPTURE EN COURS",
+              status: this.muted
+                ? "Mon enregistrement en pause"
+                : "CAPTURE EN COURS",
+              muted: this.muted,
               warning: null,
               mode: event.mode,
             });
@@ -299,15 +309,19 @@ export class Microphone {
   }
   setMuted(muted: boolean) {
     this.muted = muted;
+    this.media?.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
     if (!muted) this.needsAlignment = true;
     if (this.socket?.readyState === WebSocket.OPEN)
       this.socket.send(JSON.stringify({ type: muted ? "mute" : "unmute" }));
     this.update({
       status: muted
-        ? "Microphone muet"
+        ? "Mon enregistrement en pause"
         : this.enabled
           ? "Reprise du microphone…"
           : "Microphone prêt",
+      muted,
     });
   }
   pause() {
