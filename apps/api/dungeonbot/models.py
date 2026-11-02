@@ -176,6 +176,7 @@ class KnowledgeJob(Entity, Base):
     base_revision: Mapped[str] = mapped_column(String(100))
     agent: Mapped[str] = mapped_column(String(20))
     visibility: Mapped[str] = mapped_column(String(16), default="table", server_default="table")
+    model_tier: Mapped[str] = mapped_column(String(10), default="fast", server_default="fast")
     question: Mapped[str] = mapped_column(Text)
     source_hash: Mapped[str] = mapped_column(String(64))
     source_revision: Mapped[int | None] = mapped_column(Integer)

@@ -18,7 +18,7 @@ OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
 # Sensible defaults; override with LLM_FAST_MODEL / LLM_SMART_MODEL.
 DEFAULT_MODELS = {
-    "anthropic": {"fast": "claude-haiku-4-5-20251001", "smart": "claude-haiku-4-5-20251001"},
+    "anthropic": {"fast": "claude-haiku-4-5-20251001", "smart": "claude-sonnet-4-6"},
     "openai": {"fast": "gpt-4.1-mini", "smart": "gpt-4.1"},
     "local": {"fast": "qwen3:4b", "smart": "qwen3:4b"},
 }

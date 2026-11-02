@@ -19,6 +19,11 @@ BASE = "dnd5e-srd-2024"
 LEGACY_BASE = "dnd5e-srd-2014"
 
 
+@pytest.fixture
+def auto_knowledge(monkeypatch):
+    monkeypatch.setenv("DUNGEONBOT_AUTO_KNOWLEDGE", "1")
+
+
 def request_for(question="Comment fonctionne la concentration ?", agent="rules"):
     base = catalog().get(BASE)
     hits = catalog().search(BASE, question, agent=agent)
@@ -72,7 +77,7 @@ def test_conservative_question_routing_parallel_agents():
     assert QuestionRouter.route("Décris ce dragon et ses dégâts, quelle est son histoire ?") == ["rules", "lore"]
 
 
-async def test_fused_source_removes_an_already_published_answer(app, client):
+async def test_fused_source_removes_an_already_published_answer(app, client, auto_knowledge):
     _, session_id = await lobby(client)
     await prepare(client, session_id)
     await client.post(f"/api/v1/sessions/{session_id}/start")
@@ -156,7 +161,7 @@ async def test_legacy_lobby_keeps_its_edition_and_agents_after_default_upgrade(a
                for citation in answer["result"]["citations"])
 
 
-async def test_final_transcript_enqueues_agents_without_blocking_audio_and_deduplicates(app, client):
+async def test_final_transcript_enqueues_agents_without_blocking_audio_and_deduplicates(app, client, auto_knowledge):
     _, session_id = await lobby(client)
     device = await prepare(client, session_id)
     await client.post(f"/api/v1/sessions/{session_id}/start")
@@ -190,7 +195,7 @@ async def test_final_transcript_enqueues_agents_without_blocking_audio_and_dedup
 
 
 @pytest.mark.parametrize("erase", [False, True])
-async def test_changed_or_erased_source_is_not_published(app, client, erase):
+async def test_changed_or_erased_source_is_not_published(app, client, erase, auto_knowledge):
     _, session_id = await lobby(client)
     await prepare(client, session_id)
     await client.post(f"/api/v1/sessions/{session_id}/start")
@@ -240,3 +245,28 @@ async def test_local_knowledge_generator_rejects_invented_sources_and_remote_des
         assert "concentration" in result.answer.lower()
     finally:
         await classifier.close()
+
+
+async def test_table_talk_does_not_trigger_agents_by_default(app, client, monkeypatch):
+    from dungeonbot import knowledge
+
+    monkeypatch.delenv("DUNGEONBOT_AUTO_KNOWLEDGE", raising=False)
+
+    class Utterance:
+        id, revision, superseded_by = "u", 1, None
+
+    class Session:
+        id = "s"
+        knowledge_base_id = "b"
+        knowledge_revision = "r"
+
+    monkeypatch.setattr(knowledge, "knowledge_active", lambda db, session: True)
+
+    class DB:
+        async def scalars(self, *args):
+            class R:
+                def all(self):
+                    return []
+            return R()
+
+    assert await knowledge.enqueue(DB(), Session(), "Comment fonctionne la concentration ?", utterance=Utterance()) == []

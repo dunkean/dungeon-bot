@@ -8,6 +8,8 @@ from uuid import UUID
 import httpx
 from dungeonbot_contracts import WorkerEvent
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 
@@ -30,6 +32,7 @@ class Claim(BaseModel):
 class AssistantQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=2000)
+    model: Literal["fast", "smart"] = "fast"
 
 
 class HostAnswer(BaseModel):
@@ -69,7 +72,7 @@ async def assistant(session_id: UUID, data: AssistantQuestion, request: Request,
     await db.commit()
     try:
         if use_cloud:
-            result = await cloud_agents.gm_assist(data.question, list(reversed(excerpts)))
+            result = await cloud_agents.gm_assist(data.question, list(reversed(excerpts)), tier=data.model)
         else:
             result = await request.app.state.hosts.get(session.id).rpc("assistant", {
                 "question": data.question, "excerpts": list(reversed(excerpts))})

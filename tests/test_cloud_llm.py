@@ -131,3 +131,20 @@ async def test_real_cloud_routing_smoke():
         result = await interpreter.classify(raw, [], session_id="smoke", speaker="Joueur")
         assert result.category in expected, (raw, result)
     await interpreter.close()
+
+
+@pytest.mark.asyncio
+async def test_gm_assistant_tier_selects_model(monkeypatch):
+    from dungeonbot import cloud_agents
+
+    models = []
+
+    def handler(request):
+        models.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json=anthropic_reply(json.dumps({"answer": "Résumé.", "sources": ["u1"]}),
+                                                        model=models[-1]))
+
+    monkeypatch.setattr(cloud_agents, "client", lambda: make_client(handler))
+    fast = await cloud_agents.gm_assist("Résume", [{"id": "u1", "text": "x"}])
+    smart = await cloud_agents.gm_assist("Résume", [{"id": "u1", "text": "x"}], tier="smart")
+    assert models == ["haiku", "sonnet"] and fast["sources"] == ["u1"] and smart["model"] == "sonnet"

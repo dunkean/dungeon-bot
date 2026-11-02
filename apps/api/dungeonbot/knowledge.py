@@ -2,6 +2,8 @@
 import asyncio
 import contextlib
 import logging
+import os
+from typing import Literal
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
@@ -35,11 +37,11 @@ def job_json(job):
             "person_id": job.person_id, "question": job.question, "agent": job.agent,
             "base_id": job.base_id, "base_revision": job.base_revision, "source_revision": job.source_revision,
             "status": job.status, "result": job.result_json, "failure": job.failure,
-            "visibility": job.visibility,
+            "visibility": job.visibility, "model_tier": job.model_tier,
             "created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat()}
 
 
-async def enqueue(db, session, question, *, utterance=None, actor=None, private=False):
+async def enqueue(db, session, question, *, utterance=None, actor=None, private=False, tier="fast"):
     if not knowledge_active(db, session) or not session.knowledge_base_id or not session.knowledge_revision:
         return []
     question = question.strip()[:2000]
@@ -56,11 +58,10 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
                                f"knowledge-invalidated:{utterance.id}:{utterance.revision}")
         if utterance.superseded_by:
             return []
-    if actor is None and utterance is not None and cloud_agents.enabled():
-        # With the cloud text model, automatic lookups wait for its classification:
-        # only table talk about rules/mechanics that sounds like a question.
-        if str(utterance.category or "") != "RULES_MECHANICS":
-            return []
+    if actor is None and os.environ.get("DUNGEONBOT_AUTO_KNOWLEDGE", "0") != "1":
+        # Rules/lore questions are explicit only (button in the UI): no automatic lookups
+        # from table talk, so no surprise API cost and no noise in the journal.
+        return []
     agents = QuestionRouter.route(question, explicit=actor is not None)
     if not agents:
         return []
@@ -77,7 +78,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
         return []
     jobs = []
     for agent in agents:
-        key = digest(f"{session.id}:{utterance.id if utterance else secret()}:{source_hash}:{session.knowledge_base_id}:{session.knowledge_revision}:{agent}")
+        key = digest(f"{session.id}:{utterance.id if utterance else secret()}:{source_hash}:{session.knowledge_base_id}:{session.knowledge_revision}:{agent}:{tier}")
         if await db.scalar(select(m.KnowledgeJob.id).where(m.KnowledgeJob.dedupe_key == key)):
             continue
         job = m.KnowledgeJob(session_id=session.id, utterance_id=utterance.id if utterance else None,
@@ -85,6 +86,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
             auth_session_id=actor.auth.id if actor else None, dedupe_key=key,
             base_id=session.knowledge_base_id, base_revision=session.knowledge_revision,
             agent=agent, question=question, source_hash=source_hash, visibility="private" if private else "table",
+            model_tier="smart" if tier == "smart" and actor else "fast",
             source_revision=utterance.revision if utterance else None)
         db.add(job)
         await db.flush()
@@ -97,6 +99,8 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=2000)
+    # "smart" = Sonnet (better reasoning, ~5x the cost); default fast = Haiku.
+    model: Literal["fast", "smart"] = "fast"
 
 
 @router.get("/api/v1/knowledge/bases")
@@ -146,7 +150,7 @@ async def submit_question(session_id: UUID, data: Question, request: Request, db
         raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
     if session.status not in {"LIVE", "PAUSED", "ENDED"}:
         raise HTTPException(409, "Le créateur doit d’abord lancer la partie")
-    jobs = await enqueue(db, session, data.question, actor=actor, private=private)
+    jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model)
     await db.commit()
     return {"items": [job_json(job) for job in jobs]}
 
@@ -229,7 +233,7 @@ async def process_job(app, identifier):
         session_id = session.id
         local_host = session.settings_json.get("compute_mode") == "local_host"
         store = catalog_for(db)
-        explicit = job.utterance_id is None
+        tier = job.model_tier if job.model_tier in {"fast", "smart"} else "fast"
         context = []
         if cloud_agents.enabled():
             rows = (await db.scalars(select(m.Utterance).where(m.Utterance.session_id == session.id,
@@ -247,7 +251,7 @@ async def process_job(app, identifier):
             try:
                 generated = await cloud_agents.answer_question(
                     store, request["base_id"], request["revision"], request["question"], request["agent"],
-                    citations, context, tier="smart" if explicit else "fast")
+                    citations, context, tier=tier)
                 extra = [Citation.model_validate(c).model_dump() for c in generated.pop("citations")]
                 answer = KnowledgeAnswer.model_validate({**generated, "citations": []})
                 known = {c["id"]: c for c in [*citations, *extra]}

@@ -204,6 +204,7 @@ export function KnowledgeSettings({
 export function KnowledgePanel({ session }: { session: Session }) {
   const client = useQueryClient();
   const [question, setQuestion] = useState("");
+  const [deep, setDeep] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const query = useQuery({
@@ -237,6 +238,7 @@ export function KnowledgePanel({ session }: { session: Session }) {
             try {
               await api(`/sessions/${session.id}/knowledge/questions`, "POST", {
                 question,
+                model: deep ? "smart" : "fast",
               });
               setQuestion("");
               await client.invalidateQueries({
@@ -258,6 +260,14 @@ export function KnowledgePanel({ session }: { session: Session }) {
             placeholder="Comment fonctionne la concentration ?"
             disabled={!enabled}
           />
+          <label className="deep-toggle">
+            <input
+              type="checkbox"
+              checked={deep}
+              onChange={(event) => setDeep(event.target.checked)}
+            />{" "}
+            Réponse approfondie (Sonnet, plus lent et plus cher)
+          </label>
           <button disabled={!enabled || busy || !question.trim()}>
             Consulter les références
           </button>

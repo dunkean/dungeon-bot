@@ -49,6 +49,7 @@ export function PrivateChannel({
   const messagesEnabled = enabled("private-messages");
   const [mode, setMode] = useState<"agent" | "messages" | null>(null);
   const [question, setQuestion] = useState("");
+  const [deep, setDeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [recipient, setRecipient] = useState("");
@@ -180,7 +181,10 @@ export function PrivateChannel({
                   setBusy(true);
                   setError("");
                   try {
-                    await api(path, "POST", { question: question.trim() });
+                    await api(path, "POST", {
+                      question: question.trim(),
+                      model: deep ? "smart" : "fast",
+                    });
                     setQuestion("");
                     await client.invalidateQueries({
                       queryKey: ["private-questions", session.id, personId],
@@ -203,6 +207,14 @@ export function PrivateChannel({
                   required
                   placeholder="Comment fonctionne la concentration ?"
                 />
+                <label className="deep-toggle">
+                  <input
+                    type="checkbox"
+                    checked={deep}
+                    onChange={(event) => setDeep(event.target.checked)}
+                  />{" "}
+                  Réponse approfondie (Sonnet)
+                </label>
                 <button
                   disabled={
                     busy ||

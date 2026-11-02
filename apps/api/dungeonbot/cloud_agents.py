@@ -123,10 +123,10 @@ async def answer_question(store, base_id: str, revision: str, question: str, age
             "model": result.model or llm.model(tier), "citations": used}
 
 
-async def gm_assist(question: str, excerpts: list[dict[str, Any]], roster_hint: str = "") -> dict[str, Any]:
+async def gm_assist(question: str, excerpts: list[dict[str, Any]], roster_hint: str = "", tier: str = "fast") -> dict[str, Any]:
     llm = client()
     payload = {"question_du_mj": question, "repliques": excerpts, **({"table": roster_hint} if roster_hint else {})}
-    result = await llm.chat(system=ASSISTANT_SYSTEM, tier="smart", max_tokens=1500, timeout=60,
+    result = await llm.chat(system=ASSISTANT_SYSTEM, tier=tier, max_tokens=1500, timeout=60,
                             messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
     data = extract_json(result.text)
     allowed = {str(e["id"]) for e in excerpts}
@@ -134,4 +134,4 @@ async def gm_assist(question: str, excerpts: list[dict[str, Any]], roster_hint: 
     if not answer:
         raise LLMError("empty_answer")
     return {"answer": answer[:6000], "sources": [s for s in (str(x) for x in data.get("sources") or []) if s in allowed][:80],
-            "model": result.model or llm.model("smart")}
+            "model": result.model or llm.model(tier)}

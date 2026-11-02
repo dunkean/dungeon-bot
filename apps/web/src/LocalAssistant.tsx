@@ -10,6 +10,7 @@ type Answer = {
 };
 export function LocalAssistant({ id, ready }: { id: string; ready: boolean }) {
   const [question, setQuestion] = useState("");
+  const [deep, setDeep] = useState(false);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -21,6 +22,7 @@ export function LocalAssistant({ id, ready }: { id: string; ready: boolean }) {
       setAnswer(
         await api<Answer>(`/sessions/${id}/assistant`, "POST", {
           question: value,
+          model: deep ? "smart" : "fast",
         }),
       );
     } catch (error) {
@@ -31,7 +33,7 @@ export function LocalAssistant({ id, ready }: { id: string; ready: boolean }) {
   }
   return (
     <section className="panel">
-      <h2>Assistant du MJ · IA locale</h2>
+      <h2>Assistant du MJ</h2>
       <p className="muted">
         Posez une question sur les derniers échanges finalisés. Les propositions
         restent à votre appréciation.
@@ -74,8 +76,16 @@ export function LocalAssistant({ id, ready }: { id: string; ready: boolean }) {
           onChange={(event) => setQuestion(event.target.value)}
           placeholder="Qu’avons-nous appris sur la porte oubliée ?"
         />
+        <label className="deep-toggle">
+          <input
+            type="checkbox"
+            checked={deep}
+            onChange={(event) => setDeep(event.target.checked)}
+          />{" "}
+          Réponse approfondie (Sonnet)
+        </label>
         <button disabled={busy || !ready || !question.trim()}>
-          {busy ? "Réflexion sur le PC du MJ…" : "Demander à l’assistant"}
+          {busy ? "Réflexion…" : "Demander à l’assistant"}
         </button>
       </form>
       {answer && (
