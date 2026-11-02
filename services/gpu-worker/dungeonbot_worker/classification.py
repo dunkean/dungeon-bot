@@ -51,11 +51,17 @@ class Classifier:
         self.accepted = 0
         self.fallbacks = 0
         self.text_services = None
+        self.cloud = None
+        if config.text_processing_mode == "cloud":
+            from .cloud_text import CloudInterpreter
+            self.cloud = CloudInterpreter(config)
         if config.text_processing_mode == "split":
             from .text_services import TextServices
             self.text_services = TextServices(config)
 
     def health(self):
+        if self.cloud:
+            return self.cloud.health()
         if self.text_services:
             return self.text_services.health()
         return {
@@ -74,6 +80,9 @@ class Classifier:
         Core audio readiness is independent: unavailable classification keeps the
         raw transcript and UNKNOWN instead of stopping audio ingestion.
         """
+        if self.cloud:
+            await self.cloud.probe()
+            return
         if self.text_services:
             await self.text_services.probe()
             return
@@ -93,6 +102,10 @@ class Classifier:
             self.last_failure = "model_probe_failed"
 
     async def classify(self, raw, dictionary, remote_opt_in=False, context=None):
+        if self.cloud:
+            context = context or {}
+            return await self.cloud.classify(raw, dictionary, session_id=str(context.get("session_id", "")),
+                                             speaker=context.get("speaker") or "?", roster=context.get("roster"))
         if self.text_services:
             return await self.text_services.classify(raw, dictionary, remote_opt_in, context)
         fallback = Interpretation(clean_text=raw)
@@ -197,6 +210,8 @@ class Classifier:
             return failed("timeout")
 
     async def close(self):
+        if self.cloud:
+            await self.cloud.close()
         if self.text_services:
             await self.text_services.close()
         await self.http.aclose()

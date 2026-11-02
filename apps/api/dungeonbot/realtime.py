@@ -151,6 +151,20 @@ async def audio_gap(ws, session_id, device_id, reason, start_ms=None, end_ms=Non
     await ws.send_json({"type": "gap", **payload})
 
 
+async def session_roster(db, session_id):
+    """Names only (no identifiers beyond person ids) so the text model can label speakers."""
+    rows = (await db.execute(
+        select(m.SessionParticipant, m.Person, m.Character)
+        .join(m.Person, m.Person.id == m.SessionParticipant.person_id)
+        .outerjoin(m.Character, m.Character.id == m.SessionParticipant.character_id)
+        .where(m.SessionParticipant.session_id == session_id, m.SessionParticipant.left_at.is_(None))
+    )).all()
+    return [{"person_id": participant.person_id, "name": person.display_name[:60],
+             "character": character.name[:60] if character else None,
+             "role": "gm" if participant.role in {"owner", "co_gm", "moderator"} else "player"}
+            for participant, person, character in rows][:60]
+
+
 async def worker_hello(ws, session_id, device_id, actor):
     async with ws.app.state.db.sessions() as db:
         session = await db.get(m.Session, session_id)
@@ -190,6 +204,7 @@ async def worker_hello(ws, session_id, device_id, actor):
             "candidates": candidates,
             "remote_llm_opt_in": session.settings_json.get("remote_llm_opt_in", False),
             "dictionary": campaign.settings_json.get("dictionary", []),
+            "roster": await session_roster(db, session_id),
             "mode": ws.app.state.config.app_mode,
         }
 

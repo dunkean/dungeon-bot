@@ -314,7 +314,11 @@ export function KnowledgePanel({ session }: { session: Session }) {
                 <p className="muted">
                   {job.result.method === "local_llm"
                     ? `Synthèse IA locale · ${job.result.model}`
-                    : job.result.method === "not_found"
+                    : job.result.method === "cloud_llm"
+                      ? `Réponse IA appuyée sur la base · ${job.result.model}`
+                      : job.result.method === "llm_knowledge"
+                        ? `Connaissances de l’IA (hors base, à vérifier) · ${job.result.model}`
+                        : job.result.method === "not_found"
                       ? "Aucune source suffisante retrouvée"
                       : "Extraits réels de la base · sans génération IA"}
                 </p>

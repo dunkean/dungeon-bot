@@ -79,7 +79,17 @@ def worker_environment(root, directory, state, port, *, demo=False):
     # Keep ASR/text endpoints on this PC, regardless of inherited worker settings.
     env.update({"LLM_BASE_URL": "http://127.0.0.1:11434/v1", "LLM_MODEL": "qwen3:4b",
                 "VOXTRAL_URL": "ws://127.0.0.1:8000/v1/realtime", "QWEN_URL": "ws://127.0.0.1:8001/internal/realtime"})
+    if not demo and cloud_text_enabled(env):
+        # Live correction + in/out-of-game routing through Anthropic/OpenAI; no local LLM needed.
+        env.update({"TEXT_PROCESSING_MODE": "cloud", "LLM_PROVIDER": "disabled"})
     return env
+
+
+def cloud_text_enabled(env=None):
+    env = env if env is not None else os.environ
+    if env.get("DUNGEONBOT_TEXT_LLM", "cloud").lower() == "local":
+        return False
+    return bool(env.get("ANTHROPIC_API_KEY") or env.get("OPENAI_API_KEY"))
 
 
 def create_app(bridge, *, root=None, port=8095, launch_worker=False, llm_url="http://127.0.0.1:11434/v1", llm_model="qwen3:4b", state_dir=None, allow_loopback_site=False):
@@ -102,7 +112,7 @@ def create_app(bridge, *, root=None, port=8095, launch_worker=False, llm_url="ht
             log = log_path.open("w")
             log_path.chmod(0o600)
             ollama = root / "data/local-host/runtime/bin/ollama"
-            if not bridge.demo and llm_url == "http://127.0.0.1:11434/v1" and ollama.exists():
+            if not bridge.demo and not cloud_text_enabled() and llm_url == "http://127.0.0.1:11434/v1" and ollama.exists():
                 async with httpx.AsyncClient(trust_env=False) as http:
                     try:
                         await http.get("http://127.0.0.1:11434/api/version", timeout=2)
@@ -111,7 +121,8 @@ def create_app(bridge, *, root=None, port=8095, launch_worker=False, llm_url="ht
                             env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1",
                                  "OLLAMA_MODELS": str(directory / "ollama-models")}, stdout=log, stderr=log)
             env = worker_environment(root, directory, state, port, demo=bridge.demo)
-            env.update({"LLM_BASE_URL": llm_url, "LLM_MODEL": llm_model})
+            if not cloud_text_enabled(env):
+                env.update({"LLM_BASE_URL": llm_url, "LLM_MODEL": llm_model})
             cuda_libs = list((root / "services/gpu-worker/.venv/lib").glob("python*/site-packages/nvidia/*/lib"))
             if cuda_libs:
                 env["LD_LIBRARY_PATH"] = os.pathsep.join([*(str(path) for path in cuda_libs), env.get("LD_LIBRARY_PATH", "")])

@@ -47,7 +47,10 @@ async def assistant(session_id: UUID, data: AssistantQuestion, request: Request,
 
     if not registry_for(db).enabled("gm-assistant", session.settings_json):
         raise HTTPException(409, "Plugin Assistant du MD désactivé")
-    if session.settings_json.get("compute_mode") != "local_host":
+    from . import cloud_agents
+
+    use_cloud = cloud_agents.enabled()
+    if not use_cloud and session.settings_json.get("compute_mode") != "local_host":
         raise HTTPException(409, "Appairez un PC hôte pour utiliser l’assistant local")
     request.app.state.limiter.check(f"assistant:{actor.person.id}", 10, 60)
     rows = await material(db, session.id, 80)
@@ -65,13 +68,16 @@ async def assistant(session_id: UUID, data: AssistantQuestion, request: Request,
     before = session.event_seq
     await db.commit()
     try:
-        result = await request.app.state.hosts.get(session.id).rpc("assistant", {
-            "question": data.question, "excerpts": list(reversed(excerpts))})
+        if use_cloud:
+            result = await cloud_agents.gm_assist(data.question, list(reversed(excerpts)))
+        else:
+            result = await request.app.state.hosts.get(session.id).rpc("assistant", {
+                "question": data.question, "excerpts": list(reversed(excerpts))})
         result = HostAnswer.model_validate(result).model_dump(mode="json")
         if not set(result["sources"]) <= {excerpt["id"] for excerpt in excerpts}:
             raise ValueError("Unprovided sources")
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(503, "Assistant local indisponible") from None
+    except (httpx.HTTPError, ValueError, cloud_agents.LLMError):
+        raise HTTPException(503, "Assistant indisponible") from None
     db.expire_all()
     actor = await authenticate(request, db)
     session, _, _ = await session_access(db, str(session_id), actor, True)

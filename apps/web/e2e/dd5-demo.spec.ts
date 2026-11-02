@@ -24,7 +24,7 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
   if (real) {
     expect(health.mode).toBe("production");
     expect(health.checks.gpu).toBe(true);
-    expect(health.checks.llm_local).toBe(true);
+    expect(health.checks.llm).toBe(true);
   } else {
     expect(health.mode).toBe("demo");
     await expect(

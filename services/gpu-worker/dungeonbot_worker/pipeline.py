@@ -127,6 +127,8 @@ class SessionPipeline:
             await asyncio.gather(*cancelled, return_exceptions=True)
         for device in devices:
             await device.abort()
+        if getattr(self.classifier, "cloud", None) and sessions:
+            self.classifier.cloud.forget(sessions)
         for session_id, fusion in list(self.fusions.items()):
             affected = session_id in sessions or any(
                 any(str(source["stream_id"]) in streams for source in turn.sources)
@@ -237,9 +239,11 @@ class SessionPipeline:
     async def interpret(self, device, evidence, expected_text):
         context = {"session_id": device.session_id, "utterance_id": evidence.utterance_id,
                    "source_revision": self.revisions.get(evidence.utterance_id, 1)}
+        if self.config.text_processing_mode == "cloud":
+            context.update(speaker=device.speaker_label(evidence), roster=device.roster)
         interpretation = await self.classifier.classify(
             expected_text, device.dictionary, device.remote_opt_in,
-            **({"context": context} if self.config.text_processing_mode == "split" else {}),
+            **({"context": context} if self.config.text_processing_mode in {"split", "cloud"} else {}),
         )
         async with self.lock:
             if device.erased or evidence.text != expected_text:
@@ -249,6 +253,7 @@ class SessionPipeline:
             )
             values = self.values(evidence)
             values["model_id"] = (
+                getattr(self.classifier, "cloud", None).client.config.fast_model if getattr(self.classifier, "cloud", None) else
                 self.config.text_routing_model if self.config.text_processing_mode == "split" else
                 self.config.llm_model if self.config.llm_provider != "disabled" else "classification-disabled"
             )
@@ -272,6 +277,8 @@ class DevicePipeline:
         self.sample_period_ms = hello.get("sample_period_ms", 1 / 16)
         self.candidates = hello["candidates"]
         self.dictionary = hello.get("dictionary", [])
+        self.roster = hello.get("roster", [])
+        self.people = {entry.get("person_id"): entry for entry in self.roster if entry.get("person_id")}
         self.remote_opt_in = hello.get("remote_llm_opt_in", False)
         self.tracker = PacketTracker()
         self.diar = engine.diar.open()
@@ -286,6 +293,18 @@ class DevicePipeline:
         self.preroll = bytearray()
         self.anchor_reset = False
         self.speakers = AnonymousSpeakers(engine.config.anonymous_speaker_match_cosine, engine.config.anonymous_speaker_separate_cosine)
+
+    def speaker_label(self, evidence):
+        entry = self.people.get(evidence.person_id) if evidence.person_id else None
+        if entry:
+            name = entry.get("name") or "?"
+            if entry.get("character"):
+                name += f" (joue {entry['character']})"
+            if entry.get("role") == "gm":
+                name += " [MJ]"
+            return name
+        local = (evidence.sources[0].get("local_speaker_id") if evidence.sources else None) or "?"
+        return f"Voix non identifiée {str(evidence.stream_id)[:4]}-{local}"
 
     def to_ms(self, sample):
         return max(0, self.anchor_ms + (sample - self.anchor_sample) * self.sample_period_ms)

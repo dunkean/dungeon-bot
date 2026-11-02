@@ -54,6 +54,7 @@ class Hello(BaseModel):
     sample_period_ms: float = Field(1 / 16, ge=0.9995 / 16, le=1.0005 / 16)
     remote_llm_opt_in: bool = False
     dictionary: list[str] = Field(default_factory=list, max_length=100)
+    roster: list[dict[str, str | None]] = Field(default_factory=list, max_length=60)
     mode: Literal["production", "demo", "test"]
 
 

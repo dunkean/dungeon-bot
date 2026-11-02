@@ -258,7 +258,9 @@ export function PrivateChannel({
                             ? "Extraits de référence · sans synthèse IA"
                             : item.result.method === "not_found"
                               ? "Information non trouvée dans la base"
-                              : "Réponse de l’agent"}
+                              : item.result.method === "llm_knowledge"
+                                ? "Connaissances de l’IA (hors base, à vérifier)"
+                                : "Réponse de l’agent, appuyée sur la base"}
                         </small>
                         {!!item.result.citations.length && (
                           <details>

@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select, true, update
 
+from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
 from .domain import append_event, lock_session, session_access
@@ -21,6 +22,7 @@ from .routes import DB, Actor
 from .security import Principal, aware, digest, now, secret
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -54,9 +56,17 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
                                f"knowledge-invalidated:{utterance.id}:{utterance.revision}")
         if utterance.superseded_by:
             return []
+    if actor is None and utterance is not None and cloud_agents.enabled():
+        # With the cloud text model, automatic lookups wait for its classification:
+        # only table talk about rules/mechanics that sounds like a question.
+        if str(utterance.category or "") != "RULES_MECHANICS":
+            return []
     agents = QuestionRouter.route(question, explicit=actor is not None)
     if not agents:
         return []
+    if cloud_agents.enabled():
+        # One agent call searches rules and lore itself.
+        agents = agents[:1]
     count = await db.scalar(select(func.count()).select_from(m.KnowledgeJob).where(
         m.KnowledgeJob.session_id == session.id, m.KnowledgeJob.status.in_(["queued", "running"])))
     global_count = await db.scalar(select(func.count()).select_from(m.KnowledgeJob).where(
@@ -219,6 +229,13 @@ async def process_job(app, identifier):
         session_id = session.id
         local_host = session.settings_json.get("compute_mode") == "local_host"
         store = catalog_for(db)
+        explicit = job.utterance_id is None
+        context = []
+        if cloud_agents.enabled():
+            rows = (await db.scalars(select(m.Utterance).where(m.Utterance.session_id == session.id,
+                m.Utterance.status != "PARTIAL", m.Utterance.superseded_by.is_(None))
+                .order_by(m.Utterance.start_ms.desc()).limit(10))).all()
+            context = [(row.text or row.raw_text)[:300] for row in reversed(rows) if (row.text or row.raw_text)]
     try:
         if store.get(request["base_id"])["revision"] != request["revision"]:
             raise ValueError("Base snapshot differs")
@@ -226,7 +243,20 @@ async def process_job(app, identifier):
         citations = [Citation.model_validate({k: v for k, v in hit.items() if k not in {"score", "record_id"}}).model_dump() for hit in hits]
         result = extractive(citations)
         generation_failure = None
-        if citations:
+        if cloud_agents.enabled():
+            try:
+                generated = await cloud_agents.answer_question(
+                    store, request["base_id"], request["revision"], request["question"], request["agent"],
+                    citations, context, tier="smart" if explicit else "fast")
+                extra = [Citation.model_validate(c).model_dump() for c in generated.pop("citations")]
+                answer = KnowledgeAnswer.model_validate({**generated, "citations": []})
+                known = {c["id"]: c for c in [*citations, *extra]}
+                citations = [known[i] for i in answer.source_ids]
+                result = answer.model_dump(mode="json", exclude={"citations"})
+            except (cloud_agents.LLMError, ValueError, KeyError, TypeError) as error:
+                generation_failure = "cloud_" + type(error).__name__
+                log.warning("Cloud knowledge agent failed: %s", error)
+        elif citations:
             payload = KnowledgeRequest(**request, citations=citations).model_dump(mode="json")
             try:
                 if local_host:

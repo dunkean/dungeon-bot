@@ -237,7 +237,7 @@ async def test_mock_worker_cannot_pass_production_host_preflight():
     try:
         health = await bridge.health()
         assert not health["ready"]
-        assert not health["checks"]["gpu"] and not health["checks"]["llm_local"] and not health["checks"]["inference_locale"]
+        assert not health["checks"]["gpu"] and not health["checks"]["llm"] and not health["checks"]["inference_locale"]
     finally:
         await bridge.close()
 

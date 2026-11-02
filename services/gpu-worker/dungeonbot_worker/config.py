@@ -60,7 +60,11 @@ class WorkerSettings(BaseSettings):
     remote_llm_enabled: bool = False
     remote_llm_provider_label: str = ""
     llm_timeout_seconds: float = 3
-    text_processing_mode: Literal["legacy", "split"] = "legacy"
+    text_processing_mode: Literal["legacy", "split", "cloud"] = "legacy"
+    # Cloud LLM (Anthropic/OpenAI) for live correction, routing, GM assistant and rules agent.
+    cloud_timeout_seconds: float = Field(12, gt=0, le=60)
+    cloud_concurrency: int = Field(8, ge=1, le=32)
+    cloud_context_lines: int = Field(14, ge=0, le=60)
     text_correction_url: str = "http://127.0.0.1:8003"
     text_routing_url: str = "http://127.0.0.1:8004"
     text_routing_model: str = "openjev"
@@ -79,7 +83,7 @@ class WorkerSettings(BaseSettings):
             parsed = urlsplit(self.vm_url)
             if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.username or parsed.path not in {"", "/"}:
                 raise ValueError("Local host event bridge must use http://127.0.0.1")
-            if self.remote_llm_enabled or self.llm_provider == "remote":
+            if (self.remote_llm_enabled or self.llm_provider == "remote") and self.text_processing_mode != "cloud":
                 raise ValueError("Local host forbids remote inference")
         if self.app_mode == "production":
             if len(self.service_secret) < 32:
@@ -92,7 +96,7 @@ class WorkerSettings(BaseSettings):
                 raise ValueError("loopback transport is development only")
             if "mock" in {self.asr_backend, self.diar_backend, self.embedding_backend}:
                 raise ValueError("mock models forbidden in production")
-        if (self.llm_provider == "remote" or (self.text_processing_mode == "split" and self.remote_llm_enabled)) and (
+        if self.text_processing_mode != "cloud" and (self.llm_provider == "remote" or (self.text_processing_mode == "split" and self.remote_llm_enabled)) and (
             not self.remote_llm_enabled or not self.remote_llm_provider_label
         ):
             raise ValueError("remote LLM requires explicit opt-in and disclosed provider")

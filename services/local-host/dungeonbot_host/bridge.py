@@ -38,7 +38,8 @@ class Bridge:
                            for name in ("asr", "diarization", "embedding", "vad")})
             classifier = data.get("classification") or {}
             checks["gpu"] = data.get("hardware", {}).get("cuda_available") is True
-            checks["llm_local"] = classifier.get("provider") == "local" and classifier.get("available") is True
+            provider = str(classifier.get("provider") or "")
+            checks["llm"] = (provider == "local" or provider.startswith("cloud:")) and classifier.get("available") is True
             checks["inference_locale"] = not data.get("remote_llm", {}).get("enabled", False)
             checks["production"] = data.get("mode") == "production"
         data["checks"] = checks
