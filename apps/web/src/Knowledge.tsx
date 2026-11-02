@@ -205,6 +205,7 @@ export function KnowledgePanel({ session }: { session: Session }) {
   const client = useQueryClient();
   const [question, setQuestion] = useState("");
   const [deep, setDeep] = useState(false);
+  const [auto, setAuto] = useState(!!session.settings.auto_rules_questions);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const query = useQuery({
@@ -228,6 +229,29 @@ export function KnowledgePanel({ session }: { session: Session }) {
       <p className="muted">
         {query.data?.base?.name || "Choisissez une base dans le lobby"}
       </p>
+      {session.can_manage && (
+        <label className="deep-toggle">
+          <input
+            type="checkbox"
+            checked={auto}
+            onChange={async (event) => {
+              const value = event.target.checked;
+              setAuto(value);
+              try {
+                await api(`/sessions/${session.id}/knowledge/auto`, "PUT", {
+                  enabled: value,
+                });
+                await client.invalidateQueries({ queryKey: ["session", session.id] });
+              } catch (failure) {
+                setAuto(!value);
+                setError((failure as Error).message);
+              }
+            }}
+          />{" "}
+          Réponses automatiques : l’agent repère les questions de règles dites à
+          la table et y répond directement (Haiku)
+        </label>
+      )}
       <details className="manual-question">
         <summary>Poser une question aux références</summary>
         <form

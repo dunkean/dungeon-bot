@@ -125,6 +125,7 @@ export type Session = {
   settings: {
     retain_audio: boolean;
     remote_llm_opt_in: boolean;
+    auto_rules_questions?: boolean;
     audio_retention_days: number;
     transcript_retention_days: number | null;
   };

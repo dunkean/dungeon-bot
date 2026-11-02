@@ -58,10 +58,15 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
                                f"knowledge-invalidated:{utterance.id}:{utterance.revision}")
         if utterance.superseded_by:
             return []
-    if actor is None and os.environ.get("DUNGEONBOT_AUTO_KNOWLEDGE", "0") != "1":
-        # Rules/lore questions are explicit only (button in the UI): no automatic lookups
-        # from table talk, so no surprise API cost and no noise in the journal.
-        return []
+    if actor is None:
+        # Automatic answers to rules questions heard at the table: off unless the lobby
+        # manager enables them (env override kept for tests/ops).
+        auto = bool((session.settings_json or {}).get("auto_rules_questions")) if hasattr(session, "settings_json") else False
+        if not auto and os.environ.get("DUNGEONBOT_AUTO_KNOWLEDGE", "0") != "1":
+            return []
+        if cloud_agents.enabled() and str(getattr(utterance, "category", "") or "") not in {"RULES_MECHANICS", "Category.RULES_MECHANICS"}:
+            # The cloud model already sorted the line: only rules talk phrased as a question.
+            return []
     agents = QuestionRouter.route(question, explicit=actor is not None)
     if not agents:
         return []
@@ -116,6 +121,24 @@ async def answers(session_id: UUID, db: DB, actor: Actor):
         .order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
     return {"base": next((base for base in catalog_for(db).list() if base["id"] == session.knowledge_base_id), None),
             "items": [job_json(job) for job in jobs], "last_seq": session.event_seq}
+
+
+class AutoQuestions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@router.put("/api/v1/sessions/{session_id}/knowledge/auto")
+async def set_auto_questions(session_id: UUID, data: AutoQuestions, db: DB, actor: Actor):
+    """Lobby manager switch, usable at any time (also during a live game)."""
+    await session_access(db, str(session_id), actor, True)
+    session = await lock_session(db, str(session_id))
+    session.settings_json = {**session.settings_json, "auto_rules_questions": data.enabled}
+    session.version += 1
+    await append_event(db, session.id, "session.updated", {"id": session.id, "settings": session.settings_json,
+                       "version": session.version}, f"auto-questions:{secret()}")
+    await db.commit()
+    return {"auto_rules_questions": data.enabled}
 
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/questions", status_code=202)
