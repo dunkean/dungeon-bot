@@ -246,6 +246,9 @@ export type TableStatus = {
     speaker_changes?: number;
     discarded?: number;
     last_error?: string | null;
+    summaries?: number;
+    summary?: string;
+    context_chars?: number;
   };
   counters?: {
     utterances?: number;

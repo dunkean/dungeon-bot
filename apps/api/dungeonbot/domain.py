@@ -38,6 +38,30 @@ CLIENT_TUNING_FIELDS = tuple(
 )
 
 
+GAME_CONTEXT_MAX = 4000
+
+
+def game_context(session_settings: dict | None, campaign_settings: dict | None) -> dict[str, str]:
+    """Lobby context of a game: the session's own text, else the campaign's (carried over sessions)."""
+    own = (session_settings or {}).get("game_context")
+    camp = campaign_settings or {}
+    if isinstance(own, dict):
+        return {"context": str(own.get("context") or "")[:GAME_CONTEXT_MAX],
+                "previous": str(own.get("previous") or "")[:GAME_CONTEXT_MAX]}
+    return {"context": str(camp.get("game_context") or "")[:GAME_CONTEXT_MAX],
+            "previous": str(camp.get("last_summary") or "")[:GAME_CONTEXT_MAX]}
+
+
+def game_notes(context: dict[str, str]) -> str:
+    """Single text block for the worker's curation prompt."""
+    parts = []
+    if context.get("context", "").strip():
+        parts.append(context["context"].strip())
+    if context.get("previous", "").strip():
+        parts.append("Résumé des séances précédentes :\n" + context["previous"].strip())
+    return "\n\n".join(parts)
+
+
 def session_tuning(settings: dict | None) -> TableTuning:
     """Stored diff -> full validated tuning. A corrupted field falls back to its default, never to a crash."""
     stored = (settings or {}).get("table_tuning")

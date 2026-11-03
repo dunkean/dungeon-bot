@@ -236,6 +236,10 @@ class TableTuning(BaseModel):
         "curation", "Le LLM peut corriger le locuteur", "Parmi les candidats proposés seulement."))
     cur_drop_noise: bool = Field(True, json_schema_extra=meta(
         "curation", "Marquer le bruit", "Doublons/bruits marqués « écartés » (le brut reste consultable)."))
+    cur_summary_every_s: int = Field(120, ge=0, le=1800, json_schema_extra=meta(
+        "curation", "Résumé de séance", "Toutes les N s, Haiku met à jour un résumé de la séance (scène, PNJ, noms) "
+        "renvoyé au correcteur pour mieux reconnaître les noms et le fil (0 = désactivé, ~0,002 $ par résumé).",
+        unit="s", step=30))
     cur_budget_usd_per_hour: float = Field(3.0, ge=0, le=50, json_schema_extra=meta(
         "curation", "Budget", "Au-delà, la curation se met en pause (0 = illimité).", unit="$/h", step=0.5))
 

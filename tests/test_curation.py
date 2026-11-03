@@ -77,7 +77,8 @@ def make_item(uid, text="je lance une boule de feu", *, person=ALICE, speakers=N
 
 
 def make_tuning(**values):
-    base = {"cur_idle_ms": 100, "cur_max_wait_ms": 300, "cur_batch_max": 6, "cur_budget_usd_per_hour": 0}
+    base = {"cur_idle_ms": 100, "cur_max_wait_ms": 300, "cur_batch_max": 6, "cur_budget_usd_per_hour": 0,
+            "cur_summary_every_s": 0}
     base.update(values)
     return TableTuning(**base)
 
@@ -255,6 +256,48 @@ async def test_alternatives_are_deduplicated_limited_and_filtered_ones_dropped()
     await harness.batcher.flush()
     alts = client.calls[0]["payload"]["lot"][0].get("alt", [])
     assert [alt["x"] for alt in alts] == ["texte c"]  # same as brut -> skipped, filtered -> skipped
+
+
+async def test_game_context_in_system_prompt_and_rolling_session_summary():
+    clock = {"now": 1000.0}
+
+    def handler(payload):
+        if "repliques" in payload:  # summary call
+            assert payload["resume_precedent"] == "" and len(payload["repliques"]) >= 8
+            assert payload["repliques"][0].startswith("Alice (Elara): ")
+            return "Scène : taverne du Poney. PNJ : Gundren Rocherond."
+        return default_reply(payload)
+
+    client = FakeClient(handler)
+    batcher = CurationBatcher("s1", client, lambda result: asyncio.sleep(0), make_tuning(cur_summary_every_s=60),
+                              clock=lambda: clock["now"])
+    batcher.update_context(roster=ROSTER, dictionary=["Elara"], notes="PNJ : Gundren Rocherond, Sildar.")
+    for index in range(9):
+        batcher.add(make_item(f"u-{index}", f"phrase {index}"))
+    await batcher.flush()
+    assert "CONTEXTE DE LA PARTIE" in client.calls[0]["system"] and "Gundren Rocherond, Sildar" in client.calls[0]["system"]
+    assert "resume" not in client.calls[0]["payload"]  # no summary yet
+    assert batcher.summaries == 0  # less than 60 s since the start
+    clock["now"] += 61
+    batcher.add(make_item("u-10", "phrase 10"))
+    await batcher.flush()
+    await wait_for(lambda: batcher.summaries == 1)
+    assert batcher.metrics()["summary"].startswith("Scène : taverne")
+    batcher.add(make_item("u-11", "phrase 11"))
+    await batcher.flush()
+    assert client.calls[-1]["payload"]["resume"].startswith("Scène : taverne")
+    assert list(client.calls[-1]["payload"])[0] == "resume"
+    batcher.set_summary("")
+    batcher.add(make_item("u-12"))
+    await batcher.flush()
+    assert "resume" not in client.calls[-1]["payload"]
+    # summary disabled: never sent, never computed
+    batcher.tuning = make_tuning(cur_summary_every_s=0)
+    batcher.set_summary("x")
+    batcher.add(make_item("u-13"))
+    await batcher.flush()
+    assert "resume" not in client.calls[-1]["payload"]
+    await batcher.close()
 
 
 async def test_history_is_sent_as_context_bounded_and_forget_clears_it():

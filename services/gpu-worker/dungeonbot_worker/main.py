@@ -61,11 +61,13 @@ class Hello(BaseModel):
     # Lobby TableTuning (dungeonbot_contracts.table_tuning); unknown keys ignored. The first hello
     # of a session picks the pipeline from tuning.pipeline_mode ("table" | "legacy").
     tuning: dict[str, Any] = Field(default_factory=dict, max_length=200)
+    # GM lobby context (campaign, characters, places, previous sessions) for the curation prompt.
+    game_context: str = Field("", max_length=9000)
 
 
 class Control(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["stop", "revoke_person", "erase", "refresh_person", "detach", "tuning", "calibration"]
+    action: Literal["stop", "revoke_person", "erase", "refresh_person", "detach", "tuning", "calibration", "context"]
     session_id: UUID | None = None
     person_id: UUID | None = None
     person_ids: list[UUID] = Field(default_factory=list, max_length=1000)
@@ -74,6 +76,7 @@ class Control(BaseModel):
     candidate: Candidate | None = None
     tuning: dict[str, Any] | None = Field(None, max_length=200)
     calibration: dict[str, Any] | None = Field(None, max_length=20)
+    context: str | None = Field(None, max_length=9000)
 
 
 class TableStatusRequest(BaseModel):
@@ -356,6 +359,9 @@ def create_app(config=None):
                 # The VM reconnects the phones with a fresh hello carrying the new tuning.
                 app.state.engine.spawn(close_session_sockets(session_id))
             return result
+        if data.action == "context" and data.session_id:
+            # GM lobby context (campaign, characters, previous sessions): curation prompt, live.
+            return app.state.engine.update_table_context(str(data.session_id), data.context or "")
         if data.action == "calibration" and data.session_id:
             table = app.state.engine.tables.get(str(data.session_id))
             if table is None:

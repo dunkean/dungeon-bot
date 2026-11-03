@@ -252,7 +252,8 @@ async def edit_campaign(campaign_id: UUID, data: s.CampaignEdit, db: DB, actor: 
     if data.name is not None:
         campaign.name = data.name
     if data.settings is not None:
-        campaign.settings_json = data.settings.model_dump()
+        # Keep the keys owned by other screens (lobby game context, last session summary).
+        campaign.settings_json = {**(campaign.settings_json or {}), **data.settings.model_dump()}
     await db.commit()
     return campaign_json(campaign)
 

@@ -316,7 +316,7 @@ class SessionPipeline:
     def merge_people(self, session_id, hello):
         """Union of what the phones of a lobby announced (rosters, consented candidates)."""
         people = self.table_people.setdefault(
-            session_id, {"roster": [], "candidates": [], "dictionary": [], "remote_opt_in": False})
+            session_id, {"roster": [], "candidates": [], "dictionary": [], "remote_opt_in": False, "notes": ""})
         roster = {entry.get("person_id"): entry for entry in people["roster"] if entry.get("person_id")}
         for entry in hello.get("roster", []):
             if entry.get("person_id"):
@@ -329,13 +329,27 @@ class SessionPipeline:
         if hello.get("dictionary"):
             people["dictionary"] = list(hello["dictionary"])[:100]
         people["remote_opt_in"] = bool(hello.get("remote_llm_opt_in", False))
+        if isinstance(hello.get("game_context"), str):
+            people["notes"] = hello["game_context"][:9000]
 
     def push_people(self, session_id):
         table, people = self.tables.get(session_id), self.table_people.get(session_id)
         if table is None or people is None:
             return
         table.set_people(roster=people["roster"], candidates=people["candidates"],
-                         dictionary=people["dictionary"], remote_opt_in=people["remote_opt_in"])
+                         dictionary=people["dictionary"], remote_opt_in=people["remote_opt_in"],
+                         notes=people.get("notes", ""))
+
+    def update_table_context(self, session_id, text):
+        """Control "context": GM lobby notes for the curation prompt (kept for the next hellos too)."""
+        people = self.table_people.setdefault(
+            session_id, {"roster": [], "candidates": [], "dictionary": [], "remote_opt_in": False, "notes": ""})
+        people["notes"] = str(text or "")[:9000]
+        table = self.tables.get(session_id)
+        if table is None:
+            return {"stored": True, "applied": False}
+        table.set_notes(people["notes"])
+        return {"stored": True, "applied": True}
 
     async def table_emit(self, session_id, kind, utterance_id, values):
         """TableDeps.emit: revision + idempotency through event(), then durable delivery."""
@@ -396,7 +410,8 @@ class SessionPipeline:
         batcher = CurationBatcher(session_id, client, publish=table.publish_curation, tuning=tuning)
         people = self.table_people.get(session_id)
         if people:
-            batcher.update_context(roster=people["roster"], dictionary=people["dictionary"])
+            batcher.update_context(roster=people["roster"], dictionary=people["dictionary"],
+                                   notes=people.get("notes", ""))
         return batcher
 
     async def classify_fallback(self, session_id, item: CurationItem) -> CurationResult | None:

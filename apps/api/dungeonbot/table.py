@@ -27,9 +27,12 @@ from sqlalchemy import select
 from . import models as m
 from .consent_checks import consent_active
 from .domain import (
+    GAME_CONTEXT_MAX,
     MANAGERS,
     append_event,
     client_tuning,
+    game_context,
+    game_notes,
     lock_session,
     session_access,
     session_tuning,
@@ -161,6 +164,48 @@ async def put_tuning(session_id: UUID, data: TuningUpdate, request: Request, db:
             else:
                 result["worker"] = "error"
         except httpx.ConnectError:
+            pass
+        except httpx.HTTPError:
+            result["worker"] = "error"
+        return result
+
+
+# --------------------------------------------------------------------------------------------------
+# game context (lobby): campaign/characters/places + summary of the previous sessions
+# --------------------------------------------------------------------------------------------------
+class ContextUpdate(Input):
+    context: str = Field("", max_length=GAME_CONTEXT_MAX)
+    previous: str = Field("", max_length=GAME_CONTEXT_MAX)
+    save_to_campaign: bool = True  # next lobbies of the campaign start from this text
+
+
+@router.get("/sessions/{session_id}/table/context")
+async def get_context(session_id: UUID, db: DB, actor: Actor):
+    session, _, _ = await session_access(db, str(session_id), actor, True)
+    campaign = await db.get(m.Campaign, session.campaign_id)
+    return game_context(session.settings_json, campaign.settings_json if campaign else {})
+
+
+@router.put("/sessions/{session_id}/table/context")
+async def put_context(session_id: UUID, data: ContextUpdate, request: Request, db: DB, actor: Actor):
+    await session_access(db, str(session_id), actor, True)
+    async with session_lock(request.app, str(session_id)):
+        session = await lock_session(db, str(session_id))
+        value = {"context": data.context.strip(), "previous": data.previous.strip()}
+        # Allowed in every status: the GM can add a name or a scene during the game.
+        session.settings_json = {**session.settings_json, "game_context": value}
+        if data.save_to_campaign:
+            campaign = await db.get(m.Campaign, session.campaign_id)
+            if campaign is not None:
+                campaign.settings_json = {**(campaign.settings_json or {}), "game_context": value["context"],
+                                          "last_summary": value["previous"]}
+        await db.commit()
+        result: dict[str, Any] = {**value, "worker": "offline"}
+        try:
+            reply = await compute_control(request.app, session, {
+                "action": "context", "session_id": session.id, "context": game_notes(value)})
+            result["worker"] = "applied" if isinstance(reply, dict) and reply.get("applied") else "stored"
+        except (httpx.ConnectError, HTTPException):
             pass
         except httpx.HTTPError:
             result["worker"] = "error"

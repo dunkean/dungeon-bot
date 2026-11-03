@@ -29,6 +29,7 @@ import { LobbyRoles } from "./LobbyRoles";
 import { LocalAssistant } from "./LocalAssistant";
 import { KnowledgeSelect } from "./Knowledge";
 import { TableConsole } from "./TableConsole";
+import { GameContextPanel } from "./GameContext";
 import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { UtteranceDetails } from "./UtteranceDetails";
@@ -1364,6 +1365,7 @@ function SessionPage({
           </details>
         </section>
       )}
+      {s.can_manage && <GameContextPanel session={s} />}
       {s.can_manage && (
         <TableConsole key={`${id}:${transcript.privacyEpoch}`} session={s} />
       )}

@@ -74,9 +74,13 @@ class FakeTable:
     def gap(self, stream_id):
         self.gaps.append(stream_id)
 
-    def set_people(self, *, roster, candidates, dictionary, remote_opt_in):
+    def set_people(self, *, roster, candidates, dictionary, remote_opt_in, notes=None):
         self.people = {"roster": roster, "candidates": candidates, "dictionary": dictionary,
                        "remote_opt_in": remote_opt_in}
+        self.notes = notes
+
+    def set_notes(self, notes):
+        self.notes = notes
 
     def revoke_person(self, person_id):
         self.revoked.append(person_id)

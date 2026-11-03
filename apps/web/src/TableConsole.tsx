@@ -1113,6 +1113,8 @@ function Dashboard({
                     `${cur?.input_tokens ?? 0} / ${cur?.output_tokens ?? 0}`,
                   ],
                   ["Coût cumulé", fmtNum(cur?.cost_usd, 3, "$")],
+                  ["Résumés de séance", cur?.summaries],
+                  ["Contexte MJ (caractères)", cur?.context_chars],
                 ]}
               />
               {cur?.last_error && (

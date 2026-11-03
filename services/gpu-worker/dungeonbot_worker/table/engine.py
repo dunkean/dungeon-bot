@@ -116,6 +116,7 @@ class TableSession:
         self.roster: list[dict] = []
         self.candidates: list[dict] = []
         self.dictionary: list[str] = []
+        self.notes = ""  # GM lobby context (campaign, characters, previous sessions)
         self.remote_opt_in = False
         self.presence = PresenceModel(tuning)
         self.segmenter = Segmenter(tuning, [], self._expected_db)
@@ -178,7 +179,7 @@ class TableSession:
             return
         with contextlib.suppress(Exception):
             self.archive.update_meta(phones={sid: {"owner": p.owner} for sid, p in self.phones.items()},
-                                     roster=self.roster, tuning=self.tuning.model_dump())
+                                     roster=self.roster, tuning=self.tuning.model_dump(), context=self.notes)
 
     def _archive_decision(self, record: dict) -> None:
         if self.archive is not None and self.tuning.archive_decisions:
@@ -282,19 +283,29 @@ class TableSession:
         return list(self.presence.people)
 
     def set_people(self, *, roster: list[dict], candidates: list[dict], dictionary: list[str],
-                   remote_opt_in: bool) -> None:
+                   remote_opt_in: bool, notes: str | None = None) -> None:
         self.roster = [dict(entry) for entry in (roster or []) if isinstance(entry, dict) and entry.get("person_id")]
         for entry in self.roster:
             entry["person_id"] = str(entry["person_id"])
         self.candidates = [dict(c, person_id=str(c.get("person_id"))) for c in (candidates or []) if c.get("person_id")]
         self.dictionary = [str(word) for word in (dictionary or [])][:200]
         self.remote_opt_in = bool(remote_opt_in)
+        if notes is not None:
+            self.notes = str(notes)[:9000]
         self.identity.set_candidates(self.candidates)
         owners = [p.owner for p in self.phones.values() if p.owner]
         self.presence.set_people([entry["person_id"] for entry in self.roster] + owners)
         if self.batcher is not None:
             with contextlib.suppress(Exception):
-                self.batcher.update_context(roster=self.roster, dictionary=self.dictionary)
+                self.batcher.update_context(roster=self.roster, dictionary=self.dictionary, notes=self.notes)
+        self._archive_meta()
+
+    def set_notes(self, notes: str) -> None:
+        """GM lobby context changed mid-game: next curation batches use it (cached system prompt)."""
+        self.notes = str(notes or "")[:9000]
+        if self.batcher is not None:
+            with contextlib.suppress(Exception):
+                self.batcher.update_context(roster=self.roster, dictionary=self.dictionary, notes=self.notes)
         self._archive_meta()
 
     def revoke_person(self, person_id: str) -> None:
@@ -461,7 +472,7 @@ class TableSession:
             self.batcher = factory(self) if factory else None
             if self.batcher is not None:
                 with contextlib.suppress(Exception):
-                    self.batcher.update_context(roster=self.roster, dictionary=self.dictionary)
+                    self.batcher.update_context(roster=self.roster, dictionary=self.dictionary, notes=self.notes)
                 self._spawn(self.batcher.start(), self._other_tasks)
         return self.batcher
 
@@ -558,6 +569,7 @@ class TableSession:
         self.phones.clear()
         self.order.clear()
         self.roster, self.candidates, self.dictionary = [], [], []
+        self.notes = ""
         self._finals.clear()
         self._final_started.clear()
         self._last_text.clear()

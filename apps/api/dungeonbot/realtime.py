@@ -13,7 +13,15 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from . import models as m
-from .domain import append_event, event_json, lock_session, session_access, session_tuning
+from .domain import (
+    append_event,
+    event_json,
+    game_context,
+    game_notes,
+    lock_session,
+    session_access,
+    session_tuning,
+)
 from .gpu import worker_compatible
 from .host_transport import session_health
 from .routes import check_device_consents, cipher
@@ -208,6 +216,8 @@ async def worker_hello(ws, session_id, device_id, actor):
             "candidates": candidates,
             "remote_llm_opt_in": session.settings_json.get("remote_llm_opt_in", False),
             "dictionary": campaign.settings_json.get("dictionary", []),
+            **({"game_context": notes} if (notes := game_notes(
+                game_context(session.settings_json, campaign.settings_json))) else {}),
             "roster": await session_roster(db, session_id),
             "mode": ws.app.state.config.app_mode,
             # Full validated tuning (defaults merged): the worker decides the pipeline from it and
