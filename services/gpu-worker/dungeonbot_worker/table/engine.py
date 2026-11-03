@@ -30,6 +30,7 @@ from .presence import ANON, PresenceModel
 from .ring import PhoneRing
 from .scheduler import PRIORITY_ALTERNATIVE, PRIORITY_FINAL, PRIORITY_PARTIAL, ASRDropped, ASRJob
 from .segmenter import ClosedTrack, Segmenter, Track, ms_to_slots
+from .trust import SpeakerTrust
 from .types import Alternative, CurationItem, CurationResult, SpeakerCandidate
 
 if TYPE_CHECKING:
@@ -49,6 +50,7 @@ NOISE_SYNC_S = 1.0
 MAX_TEXT = 12000
 MAX_SOURCES = 24
 EXTRA_RING_S = 10.0               # ring >= seg_max_s + this, so a closing track is always in RAM
+TRUST_PROFILE_CLEAR = 0.6         # level profile "clear" enough to count as one of the two trust sources
 PROFILE_WEIGHT = 0.75             # utterance-level level-profile posterior vs mean of frame posteriors
 
 
@@ -118,6 +120,8 @@ class TableSession:
         self.presence = PresenceModel(tuning)
         self.segmenter = Segmenter(tuning, [], self._expected_db)
         self.identity = IdentityResolver(tuning, deps.embedding)
+        self.trust = SpeakerTrust(tuning, self.clock)
+        self._trust_ctx: dict[str, tuple[dict, str | None]] = {}
         self.next_slot: int | None = None
         self.batcher: Any = None
         self._batcher_made = False
@@ -340,6 +344,7 @@ class TableSession:
         self.presence.update_tuning(tuning)
         self.segmenter.tuning = tuning
         self.identity.update_tuning(tuning)
+        self.trust.reconfigure(tuning)
         for phone in self.phones.values():
             if "ring_seconds" in changed or "seg_max_s" in changed:
                 phone.ring.resize(max(tuning.ring_seconds, tuning.seg_max_s + EXTRA_RING_S))
@@ -386,6 +391,7 @@ class TableSession:
             person = str(person) if person else None
             self.presence.reset(person)
             self.identity.reset_styles(person)
+            self.trust.reset(person)
             kept = [r for r in self.calibration_results if person is not None and r.get("person_id") != person]
             self.calibration_results = deque(kept, maxlen=CAL_RESULTS_KEPT)
             if self._cal and (person is None or self._cal["person_id"] == person):
@@ -623,7 +629,7 @@ class TableSession:
         self._archive_snapshot_at = now
         with contextlib.suppress(Exception):
             self.archive.decision({"kind": "presence_snapshot", "t_ms": (self.next_slot or 0) * SLOT_MS,
-                                   "presence": self.presence.status(),
+                                   "presence": self.presence.status(), "trust": self.trust.status(),
                                    "phones": {sid: {"level_db": _finite(p.level_db), "snr_db": _finite(p.snr_db),
                                                     "connected": p.connected, "muted": p.muted, "gaps": p.gaps}
                                               for sid, p in self.phones.items()}})
@@ -1013,6 +1019,11 @@ class TableSession:
 
     def _decide(self, track: ClosedTrack, vector: np.ndarray | None) -> IdentityDecision:
         if track.calibration is not None and track.person_id:
+            if self.tuning.trust_enabled and not track.overlap:
+                with contextlib.suppress(Exception):
+                    obs, _ = self.presence.profile_distances(track.levels_for_learning())
+                    self.trust.observe(person=track.person_id, obs=obs, voice_person=None, profile_person=None,
+                                       calibration=True)
             return IdentityDecision(track.person_id, 0.95, "calibration",
                                     [SpeakerCandidate(track.person_id, 0.95, "calibration")])
         source = "presence" if self.tuning.presence_enabled else "owner"
@@ -1022,8 +1033,14 @@ class TableSession:
         if self.tuning.presence_enabled and not track.overlap:
             # utterance-level profile (median levels of the whole track vs each person's row): far more
             # robust than the mean of 20 ms frame posteriors, which flicker between neighbours
-            profile = self.presence.profile_posterior(track.levels_for_learning())
+            obs, row_dist = self.presence.profile_distances(track.levels_for_learning())
+            dist = self.trust.distances(obs, row_dist) if self.tuning.trust_enabled else row_dist
+            profile = self.presence.posterior_from_distances(dist, self.tuning.presence_profile_temp_db)
             if profile:
+                top = max(profile, key=profile.get)
+                self._trust_ctx[track.utterance_id] = (obs, top if profile[top] >= TRUST_PROFILE_CLEAR else None)
+                while len(self._trust_ctx) > 64:
+                    self._trust_ctx.pop(next(iter(self._trust_ctx)))
                 posterior = {k: (1.0 - PROFILE_WEIGHT) * posterior.get(k, 0.0) + PROFILE_WEIGHT * profile.get(k, 0.0)
                              for k in {*posterior, *profile}}
                 self._trace_decision({"kind": "profile", "utterance": track.utterance_id,
@@ -1053,6 +1070,14 @@ class TableSession:
     def _learn(self, track: ClosedTrack, decision: IdentityDecision) -> None:
         tuning = self.tuning
         person = decision.person_id
+        ctx = self._trust_ctx.pop(track.utterance_id, None)
+        if tuning.trust_enabled and ctx is not None and track.calibration is None:
+            outcome = self.trust.observe(person=person, obs=ctx[0], voice_person=decision.voiceprint_person,
+                                         profile_person=ctx[1], overlap=track.overlap)
+            self.counters[f"trust_{outcome}"] += 1
+            self._archive_decision({"kind": "trust", "utterance_id": track.utterance_id, "person_id": person,
+                                    "outcome": outcome, "profile_person": ctx[1],
+                                    "voice_person": decision.voiceprint_person})
         if person is None or track.overlap or track.calibration is not None or not tuning.presence_enabled:
             return
         confident = decision.confidence >= tuning.presence_learn_min_conf
@@ -1199,7 +1224,7 @@ class TableSession:
             "watermark_ms": (self.next_slot or 0) * SLOT_MS,
             "tuning": tuning.model_dump(), "reconnect_pending": self.reconnect_pending,
             "phones": phones, "people": people, "presence": self.presence.status(), "tracks": tracks,
-            "asr": asr, "gpu": gpu,
+            "trust": self.trust.status(), "asr": asr, "gpu": gpu,
             "latency": {"speech_end_to_raw_ms_p50": _percentile(self._speech_end_lag, 50),
                         "speech_end_to_raw_ms_p95": _percentile(self._speech_end_lag, 95),
                         "raw_to_curated_ms_p50": _percentile(self._raw_to_curated, 50),

@@ -164,7 +164,7 @@ async def test_worker_hello_carries_the_full_validated_tuning(app, client):
     assert hello["tuning"] == TableTuning().model_dump()
     await client.put(f"/api/v1/sessions/{session_id}/table/tuning", json={"preset": "qualite"})
     hello = await worker_hello(ws, session_id, device_id, None)
-    assert hello["tuning"]["asr_streams"] == 3 and hello["tuning"]["asr_beam_size"] == 3
+    assert hello["tuning"]["asr_streams"] == 2 and hello["tuning"]["asr_beam_size"] == 5
     # A corrupted stored value can never reach the worker: the hello falls back to valid defaults.
     async with app.state.db.sessions() as db:
         session = await db.get(m.Session, session_id)

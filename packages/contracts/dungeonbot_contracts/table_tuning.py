@@ -91,9 +91,9 @@ class TableTuning(BaseModel):
     asr_beam_size: int = Field(1, ge=1, le=5, json_schema_extra=meta(
         "transcription", "Faisceau (beam)", "1 = rapide ; 5 = ~3-5× plus lent pour un gain faible mesuré.",
         step=1))
-    asr_prompt: Literal["off", "disfluency", "campaign", "both"] = Field("campaign", json_schema_extra=meta(
-        "transcription", "Amorce Whisper", "campaign = noms de la table et lexique ; disfluency = « euh, "
-        "ben » (−5 pts WER sur son propre, + insertions sur téléphone)."))
+    asr_prompt: Literal["off", "disfluency", "campaign", "both"] = Field("off", json_schema_extra=meta(
+        "transcription", "Amorce Whisper", "off mesuré meilleur sur téléphone (−2 à −4 pts d'erreurs vs campaign). "
+        "campaign = noms de la table et lexique ; disfluency = « euh, ben » (aide au micro-casque seulement)."))
     asr_speaker_context: bool = Field(False, json_schema_extra=meta(
         "transcription", "Contexte du locuteur", "Ajoute la dernière réplique du même joueur à l'amorce."))
     asr_temperature_fallback: bool = Field(False, json_schema_extra=meta(
@@ -201,6 +201,18 @@ class TableTuning(BaseModel):
     id_session_styles: bool = Field(True, json_schema_extra=meta(
         "identity", "Voix de calibration", "Utilise les voix joueur/personnage enregistrées au tour de "
         "présentation (en mémoire, effacées en fin de partie)."))
+    presence_profile_temp_db: float = Field(3.0, ge=0.3, le=6.0, json_schema_extra=meta(
+        "presence", "Netteté du profil (dB)", "Écart de profil de niveaux (dB RMS) qui départage deux joueurs : "
+        "plus petit = décision par réplique plus tranchée.", step=0.1))
+    trust_enabled: bool = Field(False, json_schema_extra=meta(
+        "identity", "Cache de confiance", "Garde les répliques validées par deux sources (voix + niveaux, ou "
+        "calibration) comme exemples de position. Mesuré : neutre sur table propre, −2 à −15 pts sur table en "
+        "vrac (désactivé par défaut, à tester en vrai)."))
+    trust_validate_count: int = Field(3, ge=1, le=10, json_schema_extra=meta(
+        "identity", "Validation après N accords", "Accords voix + niveaux consécutifs pour valider un joueur."))
+    trust_horizon_s: float = Field(600.0, ge=30, le=7200, json_schema_extra=meta(
+        "identity", "Mémoire des exemples (s)", "Âge maximal d'une réplique validée utilisée comme exemple.",
+        step=30))
     id_learn_from_voiceprint: bool = Field(True, json_schema_extra=meta(
         "identity", "Apprendre des empreintes sûres", "Une réplique identifiée sûrement met à jour la présence."))
 
@@ -268,8 +280,9 @@ PRESETS: dict[str, dict[str, Any]] = {
                    "cur_max_wait_ms": 1500, "cur_idle_ms": 500, "cur_batch_max": 3, "asr_beam_size": 1},
     },
     "qualite": {
-        "label": "Qualité", "help": "3 téléphones, faisceau 3, amorce complète. Plus de GPU (bruit).",
-        "values": {"asr_streams": 3, "asr_alt_max_gap_db": 10.0, "asr_beam_size": 3, "asr_prompt": "both",
+        "label": "Qualité", "help": "Faisceau 5 (−1 pt d'erreurs mesuré, +25 % GPU), 2 téléphones (le 3e "
+        "n'apporte rien mesuré), sans amorce, Haiku attend un peu plus pour fusionner.",
+        "values": {"asr_streams": 2, "asr_alt_max_gap_db": 10.0, "asr_beam_size": 5, "asr_prompt": "off",
                    "asr_partials_ms": 2500, "cur_alternatives": 3, "cur_max_wait_ms": 3500},
     },
     "eco": {

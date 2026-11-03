@@ -422,6 +422,7 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
         tot_ref += len(ref_words)
     report["wer"] = {"overall": round(tot_err / max(1, tot_ref), 3), "per_speaker": wer, "ref_words": tot_ref,
                      "meaningful": args.asr != "mock"}
+    report["text_quality"] = text_quality(refs, owners, turns, texts, seconds)
 
     # latency / load
     lags = [u["metadata"]["timing"]["speech_end_lag_ms"] for u in utts
@@ -444,8 +445,68 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
     if args.dump_text:
         report["hypotheses"] = [{"start_ms": u["start_ms"], "end_ms": u["end_ms"], "person_id": u.get("person_id"),
                                  "primary_stream_id": u.get("primary_stream_id"), "overlap": u.get("overlap"),
-                                 "text": u["text"]} for u in utts]
+                                 "text": u["text"],
+                                 "alternatives": (u.get("metadata") or {}).get("alternatives")} for u in utts]
     return report
+
+
+def text_quality(refs, owners, turns, texts, seconds, edge_s: float = 0.15) -> dict:
+    """Speaker-agnostic text diagnostics from the reference word timestamps.
+
+    global_wer   all hypotheses in time order vs all reference words in time order (attribution-free)
+    local_*      per utterance: reference words (any speaker) whose midpoint is inside [start, end] +/- edge
+                 vs the chosen text / the best phone alternative (oracle) / the loudest phone alternative
+    missed_share reference words not inside any utterance window (segmentation / VAD loss)
+    clean/mixed  local WER of utterances whose reference speech is >= 90 % one speaker vs the others
+    """
+    ref = []
+    for spk in owners:
+        for seg in refs.get(spk, []):
+            if seg["start"] >= seconds:
+                continue
+            for w in seg.get("words") or []:
+                mid = (w["start"] + w["end"]) / 2
+                if mid < seconds:
+                    ref.extend((mid, tok, spk) for tok in norm_words(w["word"]))
+    ref.sort()
+    if not ref:
+        return {}
+    mids = np.array([r[0] for r in ref])
+    covered = np.zeros(len(ref), dtype=bool)
+    acc = Counter()
+    for u in texts:
+        a, b = u["start_ms"] / 1000 - edge_s, u["end_ms"] / 1000 + edge_s
+        i0, i1 = int(np.searchsorted(mids, a)), int(np.searchsorted(mids, b))
+        covered[i0:i1] = True
+        local = [ref[i][1] for i in range(i0, i1)]
+        hyp = norm_words(u["text"])
+        err = edit_distance(local, hyp)
+        alts = [x for x in ((u.get("metadata") or {}).get("alternatives") or []) if x.get("text")]
+        alt_errs = [edit_distance(local, norm_words(x["text"])) for x in alts] or [err]
+        loud = max(alts, key=lambda x: x.get("level_db") or -1e9) if alts else None
+        loud_err = edit_distance(local, norm_words(loud["text"])) if loud else err
+        _, share = majority_speaker(turns, u["start_ms"] / 1000, u["end_ms"] / 1000)
+        kind = "clean" if share >= 0.9 else "mixed"
+        acc["ref"] += len(local)
+        acc["hyp"] += len(hyp)
+        acc["err"] += err
+        acc["oracle"] += min(alt_errs)
+        acc["loud"] += loud_err
+        acc[f"{kind}_ref"] += len(local)
+        acc[f"{kind}_err"] += err
+        acc[f"{kind}_n"] += 1
+    hyp_all = [w for u in sorted(texts, key=lambda u: u["start_ms"]) for w in norm_words(u["text"])]
+    ref_all = [r[1] for r in ref]
+    g = edit_distance(ref_all, hyp_all)
+
+    def rate(e, n):
+        return round(acc[e] / max(1, acc[n]), 3)
+    return {"global_wer": round(g / max(1, len(ref_all)), 3), "ref_words": len(ref_all), "hyp_words": len(hyp_all),
+            "missed_share": round(float(1 - covered.mean()), 3),
+            "local_wer": rate("err", "ref"), "local_wer_oracle_alt": rate("oracle", "ref"),
+            "local_wer_loudest": rate("loud", "ref"), "local_hyp_ref_ratio": rate("hyp", "ref"),
+            "clean_wer": rate("clean_err", "clean_ref"), "clean_n": acc["clean_n"],
+            "mixed_wer": rate("mixed_err", "mixed_ref"), "mixed_n": acc["mixed_n"]}
 
 
 async def main():
@@ -483,7 +544,8 @@ async def main():
         for scenario in args.scenarios:
             report = await replay(args, meeting, scenario, turns, refs)
             summary = {k: report[k] for k in ("meeting", "scenario", "phones", "speech_coverage",
-                                              "duplicate_time_share", "attribution", "wer", "latency", "asr_load")
+                                              "duplicate_time_share", "attribution", "wer", "text_quality",
+                                              "latency", "asr_load")
                        if k in report}
             print(json.dumps(summary, ensure_ascii=False), flush=True)
             reports.append(report)

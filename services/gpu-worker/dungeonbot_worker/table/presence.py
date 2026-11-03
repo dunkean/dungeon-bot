@@ -544,21 +544,36 @@ class PresenceModel:
         distance over reliable phones; softmax(-d^2 / (2 T^2)). Integrating over the whole track is
         much more robust than per-frame fits (one 20 ms frame is mostly syllable noise).
         """
+        obs, dist = self.profile_distances(levels)
+        return self.posterior_from_distances(dist, temperature_db)
+
+    def profile_distances(self, levels: dict[str, tuple[float, float]]
+                          ) -> tuple[dict[str, float], dict[str, float]]:
+        """({reliable phone: speech dB relative to the loudest}, {person: RMS dB distance to their row})."""
         rel = {p: v for p, v in self.measured(levels).items() if p in self.phones}
         reliable = [p for p, (_, ok) in rel.items() if ok]
         if len(reliable) < 2 or not self.people:
-            return {}
+            return {}, {}
         idx = [self.phones.index(p) for p in reliable]
         obs = np.array([rel[p][0] for p in reliable])
         obs = obs - obs.max()
         eff = self.effective_db()[:, idx]
         eff = eff - eff.max(axis=1, keepdims=True)
-        dist2 = ((eff - obs[None, :]) ** 2).mean(axis=1)
-        logits = -dist2 / (2.0 * temperature_db ** 2)
+        dist = np.sqrt(((eff - obs[None, :]) ** 2).mean(axis=1))
+        return ({p: float(v) for p, v in zip(reliable, obs, strict=True)},
+                {person: float(d) for person, d in zip(self.people, dist, strict=True)})
+
+    @staticmethod
+    def posterior_from_distances(dist: dict[str, float], temperature_db: float = 3.0) -> dict[str, float]:
+        if not dist:
+            return {}
+        people = list(dist)
+        d = np.array([dist[k] for k in people])
+        logits = -(d ** 2) / (2.0 * temperature_db ** 2)
         logits -= logits.max()
         post = np.exp(logits)
         post /= post.sum()
-        return {person: float(p) for person, p in zip(self.people, post, strict=True)}
+        return {person: float(p) for person, p in zip(people, post, strict=True)}
 
     def estimate_profile(self, power: np.ndarray, noise: np.ndarray, mask: np.ndarray, speech: bool,
                          window: int) -> FrameEstimate:
