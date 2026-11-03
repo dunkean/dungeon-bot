@@ -81,6 +81,8 @@ class SessionPipeline:
             raise RuntimeError("Stream already connected")
         stream = DevicePipeline(self, hello)
         self.streams[stream_id] = stream
+        self.fusions.setdefault(stream.session_id, Fusion(self.config)).set_owner(
+            stream_id, hello.get("owner_person_id"), stream.candidates)
         return stream
 
     async def stop(self, session_id):
@@ -109,6 +111,9 @@ class SessionPipeline:
             for stream in self.streams.values():
                 if stream.session_id in session_ids:
                     stream.candidates.append(candidate)
+                    fusion = self.fusions.get(stream.session_id)
+                    if fusion and stream.owner_person_id == person_id:
+                        fusion.set_owner(stream.stream_id, person_id, stream.candidates)
 
     async def erase(self, person_ids=(), stream_ids=(), session_ids=()):
         streams = set(stream_ids)
@@ -150,6 +155,7 @@ class SessionPipeline:
             turn.person_id, turn.confidence, _ = match_speaker(
                 turn.embedding, usable, self.config.speaker_min_cosine, self.config.speaker_min_margin
             )
+        voiceprint_match = turn.person_id
         evidence = TurnEvidence(
             turn.utterance_id,
             device.stream_id,
@@ -164,6 +170,7 @@ class SessionPipeline:
             quality(audio),
             [device.source(turn)],
             turn.overlap,
+            attribution="voiceprint" if turn.person_id else None,
         )
         if turn.embedding is not None and self.config.anonymous_speaker_refinement and self.config.embedding_backend != "mock":
             turn.refined_speaker, evidence.diarization = device.speakers.assign(turn.local_speaker, turn.embedding)
@@ -172,6 +179,7 @@ class SessionPipeline:
             if device.erased:
                 return
             fusion = self.fusions.setdefault(device.session_id, Fusion(self.config))
+            fusion.set_owner(device.stream_id, device.owner_person_id, device.candidates)
             canonical, superseded = fusion.fuse(evidence)
             values = self.values(canonical)
             await self.delivery.publish(
@@ -188,7 +196,7 @@ class SessionPipeline:
                         metadata={"superseded_by": canonical.utterance_id},
                     )
                 )
-            if turn.person_id:
+            if voiceprint_match:
                 await self.delivery.publish(
                     self.event(
                         device.session_id,
@@ -233,7 +241,10 @@ class SessionPipeline:
             "needs_review": True,  # Classification is still pending.
             "model_id": evidence.model_id,
             "timing_precision": "segment",
-            "metadata": {"diarization": evidence.diarization} if evidence.diarization else {},
+            "metadata": {
+                **({"diarization": evidence.diarization} if evidence.diarization else {}),
+                **({"attribution": evidence.attribution} if evidence.attribution else {}),
+            },
         }
 
     async def interpret(self, device, evidence, expected_text):
@@ -250,6 +261,7 @@ class SessionPipeline:
                 return
             interpretation.needs_review = (
                 interpretation.needs_review or evidence.person_id is None or evidence.overlap
+                or evidence.attribution != "voiceprint"
             )
             values = self.values(evidence)
             values["model_id"] = (
@@ -276,6 +288,7 @@ class DevicePipeline:
         self.uncertainty = hello["alignment_uncertainty_ms"]
         self.sample_period_ms = hello.get("sample_period_ms", 1 / 16)
         self.candidates = hello["candidates"]
+        self.owner_person_id = hello.get("owner_person_id")
         self.dictionary = hello.get("dictionary", [])
         self.roster = hello.get("roster", [])
         self.people = {entry.get("person_id"): entry for entry in self.roster if entry.get("person_id")}

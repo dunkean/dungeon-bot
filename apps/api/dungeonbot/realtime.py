@@ -194,8 +194,12 @@ async def worker_hello(ws, session_id, device_id, actor):
                         "embeddings": json.loads(cipher(ws).decrypt(profile.embedding_ciphertext)),
                     }
                 )
-        # Physical identity may be matched to any consented session candidate, never to phone ownership.
+        # Physical identity may be matched to any consented session candidate. Phone ownership is
+        # only a reviewable fallback hint when no voiceprint matches (table phones hear everyone).
+        device = await db.get(m.CaptureDevice, device_id)
+        owner = await db.get(m.SessionParticipant, device.owner_participant_id) if device else None
         return {
+            "owner_person_id": owner.person_id if owner and owner.left_at is None else None,
             "type": "hello",
             "schema_version": 1,
             "session_id": session_id,

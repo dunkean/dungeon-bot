@@ -89,12 +89,89 @@ def test_unknown_and_ambiguous_profiles():
     assert match_speaker([1, 0], candidates[:1], 0.78, 0.1)[0] == "a"
 
 
-def test_weak_waveform_evidence_and_overlaps_not_fused():
+def table(stream, text, start=0, end=2000, gain=0.1, vector=None, person=None, overlap=False):
+    audio = np.random.default_rng(len(stream)).normal(0, gain, end - start).astype(np.float32)
+    turn = evidence(stream, person, vector, start, overlap=overlap)
+    turn.end_ms, turn.text, turn.audio = end, text, audio
+    turn.embedding = None if vector is None else np.array(vector, dtype=np.float32)
+    turn.attribution = "voiceprint" if person else None
+    turn.speaker_confidence = 0.9 if person else 0.0
+    return turn
+
+
+def test_table_phones_same_words_merge_without_waveform_or_voiceprint():
+    # Every phone hears everybody: reverb kills waveform correlation, overlap flags and short
+    # turns remove embeddings. Same time + same words must still give ONE utterance.
     fusion = Fusion(config())
-    fusion.fuse(evidence())
-    fusion.fuse(evidence("b", tone=997))
-    fusion.fuse(evidence("c", overlap=True))
-    assert len(fusion.recent) == 3
+    fusion.fuse(table("a", "je lance les dés pour l'initiative"))
+    fusion.fuse(table("b", "je lance les dés pour initiative", start=80, end=2100, overlap=True))
+    result, superseded = fusion.fuse(table("c", "lance les dés pour l'initiative", start=150))
+    assert len(fusion.recent) == 1 and superseded is not None
+    assert {s["stream_id"] for s in result.sources} == {"a", "b", "c"}
+    assert result.text == "je lance les dés pour l'initiative"
+
+
+def test_simultaneous_different_words_on_different_phones_survive():
+    fusion = Fusion(config())
+    fusion.fuse(table("a", "j'attaque le gobelin avec mon épée"))
+    fusion.fuse(table("b", "attends il reste des chips"))
+    assert len(fusion.recent) == 2
+
+
+def test_clearly_different_voices_never_merge_even_with_same_words():
+    fusion = Fusion(config())
+    fusion.fuse(table("a", "oui", vector=[1, 0]))
+    fusion.fuse(table("b", "oui", vector=[0, 1]))
+    assert len(fusion.recent) == 2
+
+
+def test_empty_overlap_fragment_is_absorbed_by_transcribed_speech():
+    fusion = Fusion(config())
+    fusion.fuse(table("a", "on ouvre la porte du donjon"))
+    result, superseded = fusion.fuse(table("b", "", start=200, end=1800, overlap=True))
+    assert len(fusion.recent) == 1 and superseded is not None
+    assert result.text == "on ouvre la porte du donjon" and not result.overlap
+
+
+def test_two_transcribed_turns_of_one_phone_stay_distinct():
+    fusion = Fusion(config())
+    fusion.fuse(table("a", "on y va"))
+    fusion.fuse(table("a", "on y va", start=500, end=2500))
+    assert len(fusion.recent) == 2
+
+
+def warm_levels(fusion, streams, gains):
+    for i in range(6):
+        for stream, gain in zip(streams, gains):
+            fusion.stream_levels[stream].append(10 * np.log10(gain ** 2))
+
+
+def test_dominant_phone_owner_is_a_reviewable_fallback():
+    cfg = config()
+    cfg.phone_owner_attribution = True
+    fusion = Fusion(cfg)
+    candidates = [{"person_id": "alice"}, {"person_id": "bob"}]
+    fusion.set_owner("a", "alice", candidates)
+    fusion.set_owner("b", "bob", candidates)
+    # Phone b is usually 4x louder (gain): calibrated levels must not just pick the loudest.
+    warm_levels(fusion, ["a", "b"], [0.05, 0.2])
+    fusion.fuse(table("a", "je fouille le coffre", gain=0.1))  # +6 dB above a's usual level
+    result, _ = fusion.fuse(table("b", "je fouille le coffre", gain=0.2))  # b at its usual level
+    assert result.person_id == "alice" and result.attribution == "phone_level"
+    assert result.speaker_confidence <= 0.5
+
+
+def test_voiceprint_beats_dominant_phone_and_unenrolled_owner_is_never_used():
+    cfg = config()
+    cfg.phone_owner_attribution = True
+    fusion = Fusion(cfg)
+    fusion.set_owner("a", "alice", [{"person_id": "alice"}])
+    fusion.set_owner("b", "mallory", [{"person_id": "alice"}])  # not enrolled/consented
+    assert fusion.owners == {"a": "alice"}
+    warm_levels(fusion, ["a", "b"], [0.05, 0.05])
+    fusion.fuse(table("a", "je fouille le coffre", gain=0.2))
+    result, _ = fusion.fuse(table("b", "je fouille le coffre", gain=0.05, vector=[0, 1], person="bob"))
+    assert result.person_id == "bob" and result.attribution == "voiceprint"
 
 
 def test_choose_clipping_snr_not_loudest_source():

@@ -55,6 +55,8 @@ class Hello(BaseModel):
     remote_llm_opt_in: bool = False
     dictionary: list[str] = Field(default_factory=list, max_length=100)
     roster: list[dict[str, str | None]] = Field(default_factory=list, max_length=60)
+    # Owner of the phone: reviewable fallback attribution only when no voiceprint matches.
+    owner_person_id: UUID | None = None
     mode: Literal["production", "demo", "test"]
 
 

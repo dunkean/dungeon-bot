@@ -33,7 +33,8 @@ class WorkerSettings(BaseSettings):
     embedding_sha256: str = ""
     embedding_device: str = "cuda:0"
     # Starting calibration parameters, never advertised as measured universal thresholds.
-    speaker_min_cosine: float = Field(0.78, ge=0, le=1)
+    # 0.55 measured on simulated table phones (scripts/eval_table.py): impostor p99 <= 0.44.
+    speaker_min_cosine: float = Field(0.55, ge=0, le=1)
     speaker_min_margin: float = Field(0.10, ge=0, le=1)
     anonymous_speaker_refinement: bool = True
     anonymous_speaker_match_cosine: float = Field(0.78, ge=0, le=1)
@@ -42,6 +43,15 @@ class WorkerSettings(BaseSettings):
     fusion_min_cosine: float = Field(0.88, ge=0, le=1)
     fusion_min_correlation: float = Field(0.60, ge=0, le=1)
     fusion_min_time_overlap: float = Field(0.50, ge=0, le=1)
+    # Table phones all hear everybody: duplicates are recognised by overlapping time + same words.
+    fusion_min_text_similarity: float = Field(0.60, ge=0, le=1)
+    # Two clearly different voices never merge even with identical words ("oui" said by two players).
+    fusion_voice_veto_cosine: float = Field(0.60, ge=0, le=1)
+    # When no voiceprint matches, the phone whose level is highest relative to its own usual level
+    # (by this margin) suggests its owner, marked needs_review. Never used when a voiceprint matched.
+    # Off by default: on simulated tables it was wrong ~40% of the time (phones pushed around).
+    phone_owner_attribution: bool = False
+    phone_owner_min_margin_db: float = Field(4.0, ge=0, le=30)
     fusion_window_ms: float = 2000
     fusion_finalize_retention_seconds: float = Field(15, ge=2, le=30)
     asr_finalize_timeout_seconds: float = Field(20, ge=2, le=60)
