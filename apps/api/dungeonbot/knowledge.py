@@ -171,8 +171,8 @@ async def submit_question(session_id: UUID, data: Question, request: Request, db
         raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
     if not session.knowledge_base_id:
         raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
-    if session.status not in {"LIVE", "PAUSED", "ENDED"}:
-        raise HTTPException(409, "Le créateur doit d’abord lancer la partie")
+    # Written questions only need the frozen base and the cloud agent, not the GPU:
+    # they are available from the lobby onwards (preparation, rules checks before the game).
     jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model)
     await db.commit()
     return {"items": [job_json(job) for job in jobs]}

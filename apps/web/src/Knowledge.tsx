@@ -216,9 +216,7 @@ export function KnowledgePanel({ session }: { session: Session }) {
       ),
     refetchInterval: 2500,
   });
-  const enabled =
-    !!session.knowledge_base_id &&
-    ["LIVE", "PAUSED", "ENDED"].includes(session.status);
+  const enabled = !!session.knowledge_base_id;
   return (
     <aside
       className="panel knowledge-panel"
@@ -298,7 +296,7 @@ export function KnowledgePanel({ session }: { session: Session }) {
         </form>
       </details>
       {!enabled && (
-        <p className="muted">Le créateur du lobby lance d’abord la partie.</p>
+        <p className="muted">Le créateur du lobby choisit d’abord une base.</p>
       )}
       {(error || query.error) && (
         <p role="alert" className="alert">

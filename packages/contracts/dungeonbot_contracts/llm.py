@@ -36,6 +36,7 @@ class LLMConfig:
     fast_model: str = ""
     smart_model: str = ""
     timeout: float = 30.0
+    workspace_id: str = ""
 
     @classmethod
     def from_env(cls, prefix: str = "") -> LLMConfig:
@@ -53,6 +54,7 @@ class LLMConfig:
         return cls(
             provider=provider,
             api_key=key,
+            workspace_id=env.get("ANTHROPIC_WORKSPACE_ID", ""),
             base_url=env.get(prefix + "LLM_CLOUD_BASE_URL", ""),
             fast_model=env.get("LLM_FAST_MODEL") or defaults["fast"],
             smart_model=env.get("LLM_SMART_MODEL") or defaults["smart"],
@@ -180,6 +182,8 @@ class LLMClient:
                              for t in tools]
         headers = {"x-api-key": self.config.api_key, "anthropic-version": "2023-06-01",
                    "content-type": "application/json"}
+        if self.config.workspace_id:
+            headers["anthropic-workspace-id"] = self.config.workspace_id
         response = await self.http.post(self.config.base_url or ANTHROPIC_URL, json=body, headers=headers,
                                         timeout=timeout or self.config.timeout)
         response.raise_for_status()

@@ -108,7 +108,8 @@ async def test_lobby_database_selection_frozen_and_only_creator_can_start(app, c
     assert (await client.get("/api/v1/knowledge/bases")).json()[0]["id"] == BASE
     assert (await client.post(f"/api/v1/campaigns/{campaign_id}/sessions", json={"title": "Bad", "knowledge_base_id": "other"})).status_code == 422
     assert (await client.patch(f"/api/v1/sessions/{session_id}", json={"knowledge_base_id": "other"})).status_code == 422
-    assert (await client.post(f"/api/v1/sessions/{session_id}/knowledge/questions", json={"question": "Comment fonctionne la concentration ?"})).status_code == 409
+    # Written questions are open from the lobby (no GPU needed).
+    assert (await client.post(f"/api/v1/sessions/{session_id}/knowledge/questions", json={"question": "Comment fonctionne la concentration ?"})).status_code == 202
     async with Browser(transport=httpx.ASGITransport(app=app), base_url="http://test") as other:
         await register(other, "other@example.org", "Autre")
         await other.post(f"/api/v1/sessions/{session_id}/participants")

@@ -219,8 +219,7 @@ export function PrivateChannel({
                   disabled={
                     busy ||
                     !question.trim() ||
-                    !session.knowledge_base_id ||
-                    !["LIVE", "PAUSED", "ENDED"].includes(session.status)
+                    !session.knowledge_base_id
                   }
                 >
                   {busy ? "Envoi…" : "Demander en privé"}
@@ -229,12 +228,6 @@ export function PrivateChannel({
                   <p className="muted">
                     Le MD doit choisir une base de jeu dans les réglages de la
                     table.
-                  </p>
-                )}
-                {["DRAFT", "READY"].includes(session.status) && (
-                  <p className="muted">
-                    Les questions seront disponibles après le démarrage de la
-                    partie.
                   </p>
                 )}
               </form>

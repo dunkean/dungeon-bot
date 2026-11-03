@@ -827,8 +827,15 @@ function Enrollment({ action }: { action: Action }) {
   async function take(testProfile?: string) {
     if ((!attempt && !testProfile) || recording) return;
     setVoiceTest(null);
+    // Same processing as live capture (audio.ts) so the voiceprint matches what the
+    // pipeline will hear during the game.
     const media = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1 },
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+      },
       video: false,
     });
     if (!mounted.current) {
