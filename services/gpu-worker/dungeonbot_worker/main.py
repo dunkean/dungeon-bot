@@ -5,7 +5,7 @@ import contextlib
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
@@ -58,17 +58,59 @@ class Hello(BaseModel):
     # Owner of the phone: reviewable fallback attribution only when no voiceprint matches.
     owner_person_id: UUID | None = None
     mode: Literal["production", "demo", "test"]
+    # Lobby TableTuning (dungeonbot_contracts.table_tuning); unknown keys ignored. The first hello
+    # of a session picks the pipeline from tuning.pipeline_mode ("table" | "legacy").
+    tuning: dict[str, Any] = Field(default_factory=dict, max_length=200)
 
 
 class Control(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["stop", "revoke_person", "erase", "refresh_person", "detach"]
+    action: Literal["stop", "revoke_person", "erase", "refresh_person", "detach", "tuning", "calibration"]
     session_id: UUID | None = None
     person_id: UUID | None = None
     person_ids: list[UUID] = Field(default_factory=list, max_length=1000)
     stream_ids: list[UUID] = Field(default_factory=list, max_length=1000)
     session_ids: list[UUID] = Field(default_factory=list, max_length=1000)
     candidate: Candidate | None = None
+    tuning: dict[str, Any] | None = Field(None, max_length=200)
+    calibration: dict[str, Any] | None = Field(None, max_length=20)
+
+
+class TableStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    trace: bool = False
+
+
+class TranscribeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID | None = None
+    # base64 PCM16 LE mono 16 kHz; 60 s ceiling here, the configured limit is checked after decoding.
+    pcm: str = Field(max_length=2_560_008)
+
+
+def table_backend_factory(config):
+    """(model, compute_type, concurrency) -> Whisper backend of the shared table ASR scheduler."""
+    from .adapters.whisper_table import MockTableASR, TableWhisper
+
+    language = None if config.asr_language == "auto" else config.asr_language
+    if config.asr_backend == "mock":
+        text = config.demo_transcript and "[DÉMO] " + config.demo_transcript
+        return lambda model, compute_type, concurrency: MockTableASR(
+            model, compute_type, concurrency, language, text=text or "[DÉMO] Je tente de crocheter la serrure.")
+    return lambda model, compute_type, concurrency: TableWhisper(
+        model, compute_type, concurrency, language, device=config.table_asr_device)
+
+
+async def start_table_scheduler(config):
+    from .table.scheduler import ASRScheduler
+
+    scheduler = ASRScheduler(
+        table_backend_factory(config), model=config.table_asr_model, compute_type=config.table_asr_compute_type,
+        concurrency=config.table_asr_concurrency, language=None if config.asr_language == "auto" else config.asr_language,
+    )
+    await scheduler.start()
+    return scheduler
 
 
 async def authenticate(request: Request):
@@ -120,14 +162,22 @@ def create_app(config=None):
             await asr.warmup()
             classifier = Classifier(config)
             await classifier.probe()
+            if config.table_enabled:
+                # One Whisper for every table session; the legacy per-phone ASR stays loaded as fallback.
+                try:
+                    app.state.scheduler = await start_table_scheduler(config)
+                except Exception as error:  # legacy pipeline keeps working; health reports the table failure
+                    app.state.table_failure = f"{type(error).__name__}: {str(error)[:300]}"
+                    logging.getLogger(__name__).warning("Table ASR scheduler unavailable: %s", type(error).__name__)
             app.state.engine = SessionPipeline(
-                config, asr, diar, embedding, vad_factory, classifier, delivery
+                config, asr, diar, embedding, vad_factory, classifier, delivery, scheduler=app.state.scheduler
             )
             app.state.models = {
                 "asr": asr.model_id,
                 "diarization": diar.model_id,
                 "embedding": embedding.model_id,
                 "vad": "DEMO-energy" if config.diar_backend == "mock" else "Silero-VAD",
+                **({"table_asr": app.state.scheduler.model_id} if app.state.scheduler else {}),
             }
             if config.vm_private_transport == "local_host" and config.app_mode == "production":
                 import torch
@@ -163,9 +213,14 @@ def create_app(config=None):
             for stream in list(app.state.engine.streams.values()):
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(stream.finish(), 10)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(app.state.engine.close_tables(), 15)
             for task in list(app.state.engine.tasks):
                 task.cancel()
             await app.state.engine.classifier.close()
+        if app.state.scheduler:
+            with contextlib.suppress(Exception):
+                await app.state.scheduler.close()
         with contextlib.suppress(TimeoutError):
             await delivery.drain(3)
         await delivery.close()
@@ -182,6 +237,31 @@ def create_app(config=None):
     app.state.enrollment_lock = asyncio.Lock()
     app.state.knowledge_slots = asyncio.Semaphore(2)
     app.state.audio_queues = {}
+    app.state.scheduler = None
+    app.state.table_failure = None
+    # session_id -> open audio websockets (closed with 1012 when a tuning change needs a reconnection)
+    app.state.audio_sockets = {}
+
+    def table_health():
+        engine, scheduler = app.state.engine, app.state.scheduler
+        if not scheduler:
+            return {"enabled": False, "sessions": 0, "asr": None, "gpu": None,
+                    "failure": app.state.table_failure}
+        metrics = scheduler.metrics()
+        keys = ("model", "compute_type", "model_id", "concurrency", "reloading", "queued", "running", "backlog_ms",
+                "run_ms_p50", "queue_ms_p95", "rtf_p50", "jobs", "errors", "last_error")
+        return {
+            "enabled": True,
+            "default_pipeline": config.table_default_pipeline,
+            "sessions": len(engine.tables) if engine else 0,
+            "asr": {key: metrics.get(key) for key in keys},
+            "gpu": scheduler.gpu(),
+        }
+
+    async def close_session_sockets(session_id, code=1012, reason="Reconfiguration"):
+        for ws in list(app.state.audio_sockets.get(session_id, ())):
+            with contextlib.suppress(Exception):
+                await ws.close(code, reason)
 
     def health():
         delivery = app.state.delivery
@@ -213,6 +293,7 @@ def create_app(config=None):
             "inference_type": "pseudo-streaming fallback"
             if config.asr_backend == "faster_whisper"
             else "native-streaming",
+            "table": table_health(),
         }
 
     @app.get("/health/live")
@@ -261,7 +342,84 @@ def create_app(config=None):
             targets = {key: [str(value) for value in getattr(data, key)] for key in ("person_ids", "stream_ids", "session_ids")}
             await app.state.delivery.erase(**targets)
             return await app.state.engine.erase(**targets)
+        if data.action == "tuning" and data.session_id:
+            from pydantic import ValidationError
+
+            session_id = str(data.session_id)
+            try:
+                result = await app.state.engine.update_table_tuning(session_id, data.tuning or {})
+            except (ValidationError, ValueError):
+                raise HTTPException(422, "Réglages invalides") from None
+            if result is None:
+                raise HTTPException(404, "Pas de chaîne table pour cette session")
+            if result["reconnect"]:
+                # The VM reconnects the phones with a fresh hello carrying the new tuning.
+                app.state.engine.spawn(close_session_sockets(session_id))
+            return result
+        if data.action == "calibration" and data.session_id:
+            table = app.state.engine.tables.get(str(data.session_id))
+            if table is None:
+                raise HTTPException(404, "Pas de chaîne table pour cette session")
+            if not data.calibration or not isinstance(data.calibration.get("op"), str):
+                raise HTTPException(422, "Opération de calibration requise")
+            try:
+                return table.calibration(data.calibration)
+            except (ValueError, KeyError, TypeError):
+                raise HTTPException(422, "Opération de calibration invalide") from None
         raise HTTPException(422, "Identifiant requis")
+
+    @app.post("/internal/table/status", dependencies=[Depends(authenticate)])
+    async def table_status(data: TableStatusRequest):
+        engine = app.state.engine
+        table = engine.tables.get(str(data.session_id)) if engine else None
+        if table is None:
+            raise HTTPException(404, "Pas de chaîne table pour cette session")
+        status = table.status()
+        if data.trace:
+            status = {**status, "trace": table.trace()}
+        return status
+
+    @app.post("/internal/transcribe", dependencies=[Depends(authenticate)])
+    async def transcribe(data: TranscribeRequest):
+        from .table.scheduler import PRIORITY_VOICE_QUESTION, ASRDropped, ASRJob
+
+        scheduler = app.state.scheduler
+        if not app.state.ready or scheduler is None:
+            raise HTTPException(503, "Transcription indisponible")
+        try:
+            pcm = base64.b64decode(data.pcm, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(422, "PCM invalide") from None
+        seconds = len(pcm) / 32000
+        if len(pcm) % 2 or not config.transcribe_min_seconds <= seconds <= config.transcribe_max_seconds:
+            raise HTTPException(
+                422, f"PCM16 16 kHz mono de {config.transcribe_min_seconds:g} à {config.transcribe_max_seconds:g} secondes requis")
+        import numpy as np
+
+        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        pcm = b""
+        session_id = str(data.session_id) if data.session_id else None
+        tuning = app.state.engine.table_tunings.get(session_id) if app.state.engine and session_id else None
+        job = ASRJob(
+            audio=audio,
+            priority=PRIORITY_VOICE_QUESTION,
+            session_id=session_id,
+            prompt=app.state.engine.table_prompt(session_id) if app.state.engine and session_id else None,
+            beam_size=tuning.asr_beam_size if tuning else 1,
+            hallucination_filter=tuning.asr_hallucination_filter if tuning else True,
+            no_speech_drop=tuning.asr_no_speech_drop if tuning else 0.6,
+            logprob_drop=tuning.asr_logprob_drop if tuning else -1.0,
+            label="voice",
+        )
+        try:
+            result = await asyncio.wait_for(scheduler.submit(job), config.transcribe_max_seconds + 30)
+        except (ASRDropped, TimeoutError):
+            raise HTTPException(503, "Transcription interrompue, réessayez") from None
+        except RuntimeError:
+            raise HTTPException(503, "Transcription indisponible") from None
+        return {"text": result.text, "model_id": result.model_id, "queue_ms": round(result.queue_ms),
+                "run_ms": round(result.run_ms), "audio_s": round(result.audio_s, 2),
+                **({"filtered": result.filtered} if result.filtered else {})}
 
     @app.post("/internal/enroll", dependencies=[Depends(authenticate)])
     async def enrollment(request: Request):
@@ -337,6 +495,7 @@ def create_app(config=None):
                 raise ValueError("Production VM cannot use demo worker")
             stream = await app.state.engine.open(hello.model_dump(mode="json"))
             app.state.audio_queues[stream.stream_id] = queue
+            app.state.audio_sockets.setdefault(stream.session_id, set()).add(ws)
             await ws.send_json({"type": "hello_ack", "mode": config.app_mode, "models": app.state.models})
 
             async def reader():
@@ -406,6 +565,11 @@ def create_app(config=None):
                         await task
             if stream:
                 app.state.audio_queues.pop(stream.stream_id, None)
+                sockets = app.state.audio_sockets.get(stream.session_id)
+                if sockets is not None:
+                    sockets.discard(ws)
+                    if not sockets:
+                        app.state.audio_sockets.pop(stream.session_id, None)
                 with contextlib.suppress(Exception):
                     await stream.finish()
             with contextlib.suppress(Exception):

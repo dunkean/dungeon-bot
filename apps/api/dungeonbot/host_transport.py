@@ -62,12 +62,12 @@ class HostPeer:
         self.lock = asyncio.Lock()
         self.closed = False
 
-    async def send(self, message):
+    async def send(self, message, timeout=2):
         if self.closed:
             raise unavailable()
         async with self.lock:
             try:
-                async with asyncio.timeout(2):
+                async with asyncio.timeout(timeout):
                     if isinstance(message, bytes):
                         await self.ws.send_bytes(message)
                     else:
@@ -82,7 +82,10 @@ class HostPeer:
         future = asyncio.get_running_loop().create_future()
         self.pending[ident] = future
         try:
-            await self.send({"type": "rpc", "id": ident, "operation": operation, "payload": payload})
+            # PCM payloads (voice question, enrolment: up to ~1.3 MB base64) need more than 2 s to drain.
+            large = isinstance(payload, dict) and "pcm" in payload
+            await self.send({"type": "rpc", "id": ident, "operation": operation, "payload": payload},
+                            timeout=15 if large else 2)
             async with asyncio.timeout(timeout):
                 result = await future
             if not result.get("ok"):

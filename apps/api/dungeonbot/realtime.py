@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select, update
 
 from . import models as m
-from .domain import append_event, event_json, lock_session, session_access
+from .domain import append_event, event_json, lock_session, session_access, session_tuning
 from .gpu import worker_compatible
 from .host_transport import session_health
 from .routes import check_device_consents, cipher
@@ -210,6 +210,9 @@ async def worker_hello(ws, session_id, device_id, actor):
             "dictionary": campaign.settings_json.get("dictionary", []),
             "roster": await session_roster(db, session_id),
             "mode": ws.app.state.config.app_mode,
+            # Full validated tuning (defaults merged): the worker decides the pipeline from it and
+            # every reconnect (1012 after a non-live change) picks up the current values.
+            "tuning": session_tuning(session.settings_json).model_dump(),
         }
 
 
@@ -310,6 +313,17 @@ async def audio_socket(ws: WebSocket, session_id: str):
             queue.get_nowait()
             queue.task_done()
 
+    async def gpu_send_json(message):
+        """Control frame to the worker. A stream the worker closed (code 1012 after a tuning change,
+        restart...) is dropped here and reopened with a fresh hello on the next audio packet instead of
+        failing the phone's socket."""
+        if not gpu_ws:
+            return
+        try:
+            await gpu_ws.send(json.dumps(message))
+        except (websockets.WebSocketException, OSError):
+            await disconnect_gpu()
+
     try:
         await ws.send_json(
             {
@@ -376,16 +390,16 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     else:
                         await save_retained_audio()
                         update = timeline.update(sample_index, session_ms)
-                        if connected and gpu_ws:
+                        # A dead sender (worker closed the stream, e.g. 1012) is replaced on the next
+                        # packet with a fresh hello carrying the new anchor: skip the alignment frame.
+                        if connected and gpu_ws and sender_task and not sender_task.done():
                             await asyncio.wait_for(queue.join(), 2)
-                            await gpu_ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "alignment",
-                                        **update,
-                                        "alignment_uncertainty_ms": clock.uncertainty_ms,
-                                    }
-                                )
+                            await gpu_send_json(
+                                {
+                                    "type": "alignment",
+                                    **update,
+                                    "alignment_uncertainty_ms": clock.uncertainty_ms,
+                                }
                             )
                         if update["discontinuity"]:
                             tracker = PacketTracker()
@@ -426,7 +440,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                         )
                         await db.commit()
                     if gpu_ws:
-                        await gpu_ws.send(json.dumps({"type": kind}))
+                        await gpu_send_json({"type": kind})
                     last_check = 0
                     await ws.send_json({"type": "ack", "control": kind})
                 elif kind == "close":
@@ -475,7 +489,13 @@ async def audio_socket(ws: WebSocket, session_id: str):
             capture_state = ws.app.state.session_states.get(session_id, capture_state)
             if capture_state != "LIVE" or muted or device_muted:
                 continue
-            if sender_task and sender_task.done():
+            # The worker may close the lobby streams on purpose (code 1012 after a non-live tuning change):
+            # detect it before queueing audio into a dead socket, then reopen with a fresh hello below.
+            if gpu_ws and (
+                (sender_task and sender_task.done())
+                or getattr(gpu_ws, "closed", False) is True
+                or getattr(gpu_ws, "close_code", None) is not None
+            ):
                 await disconnect_gpu()
                 await audio_gap(
                     ws,

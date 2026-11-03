@@ -95,6 +95,8 @@ class Bridge:
             raise ValueError("Flux hors lobby ou capacité dépassée")
         if not (await self.health())["ready"]:
             raise ValueError("Pile locale indisponible")
+        # Remote LLM opt-in stays off on a PC host; the lobby table tuning is forwarded as is
+        # (the worker validates it).
         hello = {**hello, "remote_llm_opt_in": False}
         url = self.worker_url.replace("http://", "ws://") + "/internal/audio"
         stream = await websockets.connect(url, additional_headers=self.headers, proxy=None,
@@ -114,9 +116,13 @@ class Bridge:
             try:
                 async for message in stream:
                     await self.send({"type": "stream", "channel": channel, "data": message})
+            except websockets.ConnectionClosed:
+                pass  # e.g. 1012 after a tuning change: reported below, the site reconnects
             finally:
+                # Forward the worker close code: 1012 = tuning change, the site reconnects the phone.
+                code = getattr(stream, "close_code", None)
                 with contextlib.suppress(Exception):
-                    await self.send({"type": "stream_closed", "channel": channel})
+                    await self.send({"type": "stream_closed", "channel": channel, **({"code": code} if code else {})})
                 await self.close_stream(channel)
 
         async def writer():
@@ -139,11 +145,16 @@ class Bridge:
         if name == "open":
             return await self.open_stream(payload)
         paths = {"control": "/internal/control", "enroll": "/internal/enroll", "voice_test": "/internal/voice-test",
-                 "assistant": "/internal/assistant", "knowledge": "/internal/knowledge"}
+                 "assistant": "/internal/assistant", "knowledge": "/internal/knowledge",
+                 "table_status": "/internal/table/status", "transcribe": "/internal/transcribe"}
         if name not in paths:
             raise ValueError("Opération interdite")
         if name == "control" and payload.get("session_id") not in {None, self.session_id}:
             raise ValueError("Commande hors lobby")
+        if name in {"table_status", "transcribe"}:
+            # Table status / push-to-talk questions only for the paired lobby.
+            if not isinstance(payload, dict) or payload.get("session_id") != self.session_id:
+                raise ValueError("Commande hors lobby")
         if name == "enroll":
             import base64
 

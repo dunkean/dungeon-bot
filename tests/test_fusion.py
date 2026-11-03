@@ -140,6 +140,31 @@ def test_two_transcribed_turns_of_one_phone_stay_distinct():
     assert len(fusion.recent) == 2
 
 
+def test_phone_that_split_a_sentence_has_its_pieces_absorbed():
+    # Phone a transcribes the whole sentence; phone b cut it in two turns. Both pieces must be
+    # absorbed into the single utterance, whatever the arrival order.
+    for order in ("whole_first", "pieces_first"):
+        fusion = Fusion(config())
+        whole = table("a", "je sors mon arc et je tire sur le gobelin de gauche", 0, 4000)
+        first = table("b", "je sors mon arc et je tire", 0, 2000)
+        second = table("b", "sur le gobelin de gauche", 2100, 4000)
+        gone = []
+        arrivals = [whole, first, second] if order == "whole_first" else [first, second, whole]
+        for turn in arrivals:
+            _, superseded = fusion.fuse(turn)
+            gone += ([superseded] if superseded else []) + fusion.absorbed
+        assert len(fusion.recent) == 1, order
+        assert fusion.recent[0].text == "je sors mon arc et je tire sur le gobelin de gauche", order
+        assert len(gone) == 2 and not fusion.recent[0].overlap, order
+
+
+def test_same_phone_consecutive_sentences_are_not_merged_by_the_sweep():
+    fusion = Fusion(config())
+    fusion.fuse(table("a", "on va à la taverne", 0, 2000))
+    fusion.fuse(table("a", "on va à la taverne ce soir", 2200, 4000))
+    assert len(fusion.recent) == 2 and not fusion.absorbed
+
+
 def warm_levels(fusion, streams, gains):
     for i in range(6):
         for stream, gain in zip(streams, gains):

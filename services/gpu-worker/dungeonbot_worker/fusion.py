@@ -33,11 +33,21 @@ class TurnEvidence:
     text_streams: set | None = None
     # Speech level (dB) of this utterance on each phone that heard it.
     levels: dict = field(default_factory=dict)
+    # Union of the time spans of every merged hypothesis (matching only; audio keeps start/end).
+    span: tuple | None = None
 
 
 def temporal_overlap(a, b):
     intersection = max(0, min(a.end_ms, b.end_ms) - max(a.start_ms, b.start_ms))
     return intersection / max(1, min(a.end_ms - a.start_ms, b.end_ms - b.start_ms))
+
+
+def span_overlap(a, b):
+    """Like temporal_overlap, on the union span of everything already merged into a turn."""
+    a0, a1 = a.span or (a.start_ms, a.end_ms)
+    b0, b1 = b.span or (b.start_ms, b.end_ms)
+    intersection = max(0, min(a1, b1) - max(a0, b0))
+    return intersection / max(1, min(a1 - a0, b1 - b0))
 
 
 def correlation(a, b, max_lag_ms=80):
@@ -93,6 +103,15 @@ WORD = re.compile(r"\w+", re.UNICODE)
 
 def words(text):
     return WORD.findall((text or "").lower())
+
+
+def containment(part, whole):
+    """Share of the words of `part` found, in order, in `whole`."""
+    wp, ww = words(part), words(whole)
+    if not wp or not ww:
+        return 0.0
+    matcher = SequenceMatcher(None, wp, ww, autojunk=False)
+    return sum(block.size for block in matcher.get_matching_blocks()) / len(wp)
 
 
 def text_similarity(a, b):
@@ -153,6 +172,8 @@ class Fusion:
         self.recent: list[TurnEvidence] = []
         self.stream_levels: dict[str, deque] = defaultdict(lambda: deque(maxlen=300))
         self.owners: dict[str, str] = {}
+        # Extra ids absorbed by the last fuse() besides the returned superseded one.
+        self.absorbed: list[str] = []
 
     def prune(self):
         self.recent = [
@@ -167,7 +188,7 @@ class Fusion:
 
     def match(self, current, incoming):
         """Return a duplicate score in [0, 1] or None when the two turns must stay apart."""
-        overlap = temporal_overlap(current, incoming)
+        overlap = span_overlap(current, incoming)
         if overlap < self.config.fusion_min_time_overlap:
             return None
         if current.person_id and incoming.person_id and current.person_id != incoming.person_id:
@@ -179,7 +200,15 @@ class Fusion:
         has_current, has_incoming = bool(current.text.strip()), bool(incoming.text.strip())
         if has_current and has_incoming:
             if incoming.stream_id in self.text_streams(current):
-                return None  # two transcribed turns of one phone are distinct speech
+                # Two transcribed turns of one phone are distinct speech, unless this phone cut in
+                # two a sentence that ANOTHER phone transcribed whole: then the fragment is inside
+                # the retained text and is only a duplicate piece of it.
+                if current.stream_id == incoming.stream_id or overlap < 0.8:
+                    return None
+                piece = containment(incoming.text, current.text)
+                if len(words(incoming.text)) < 2 or piece < self.config.fusion_min_text_similarity:
+                    return None
+                return 0.5 * min(overlap, piece)
             similarity = text_similarity(current.text, incoming.text)
             if similarity < self.config.fusion_min_text_similarity:
                 return None
@@ -203,6 +232,8 @@ class Fusion:
         if incoming.text.strip():
             self.stream_levels[incoming.stream_id].append(level_db(incoming.audio))
         incoming.levels.setdefault(incoming.stream_id, level_db(incoming.audio))
+        incoming.span = incoming.span or (incoming.start_ms, incoming.end_ms)
+        self.absorbed = []
         # Only a short finalization horizon keeps waveform/embedding material in memory.
         self.recent = [
             turn for turn in self.recent if turn.end_ms >= incoming.start_ms - self.config.fusion_window_ms
@@ -216,12 +247,38 @@ class Fusion:
         if best is None:
             self.attribute(incoming)
             self.recent.append(incoming)
+            self.sweep(incoming)
             return incoming, None
         current = best
+        self.merge(current, incoming, best_score)
+        self.sweep(current)
+        return current, incoming.utterance_id
+
+    def sweep(self, canonical):
+        """Absorb other retained turns that now duplicate `canonical` (out-of-order arrivals).
+
+        Ids end up in self.absorbed; the caller publishes one superseded event per id.
+        """
+        if not canonical.text.strip():
+            return
+        for other in list(self.recent):
+            if other is canonical:
+                continue
+            score = self.match(canonical, other)
+            if score is None:
+                continue
+            self.recent.remove(other)
+            self.merge(canonical, other, score)
+            self.absorbed.append(other.utterance_id)
+            self.absorbed.extend(other.merged_ids)
+
+    def merge(self, current, incoming, best_score):
         same_device = incoming.stream_id in {source["stream_id"] for source in current.sources}
+        piece = same_device and bool(incoming.text.strip()) and bool(current.text.strip())
         ids = current.merged_ids + [incoming.utterance_id]
         sources = current.sources + incoming.sources
-        chosen = better(incoming, current)
+        # A same-phone fragment of a sentence transcribed whole elsewhere never replaces the text.
+        chosen = current if piece else better(incoming, current)
         other = current if chosen is incoming else incoming
         voiceprint = max((current, incoming), key=lambda t: (t.attribution == "voiceprint", t.speaker_confidence))
         current.text, current.model_id = chosen.text, chosen.model_id
@@ -232,7 +289,8 @@ class Fusion:
         current.start_ms, current.end_ms = chosen.start_ms, chosen.end_ms
         current.quality = chosen.quality
         current.diarization = chosen.diarization or other.diarization
-        current.overlap = (chosen.overlap and other.overlap) or same_device
+        # An empty fragment of the SAME phone is a second voice the merged text cannot contain.
+        current.overlap = (chosen.overlap and other.overlap) or (same_device and not piece)
         if voiceprint.attribution == "voiceprint":
             current.person_id, current.speaker_confidence = voiceprint.person_id, voiceprint.speaker_confidence
             current.attribution = "voiceprint"
@@ -244,8 +302,8 @@ class Fusion:
             source["is_primary"] = source["stream_id"] == chosen.stream_id
             source["duplicate_score"] = round(float(best_score), 3)
         current.sources, current.merged_ids = sources, ids
+        current.span = (min(current.span[0], incoming.span[0]), max(current.span[1], incoming.span[1]))
         self.attribute(current)
-        return current, incoming.utterance_id
 
     def attribute(self, turn):
         """Fallback attribution to the owner of the dominant phone (gain-calibrated level).

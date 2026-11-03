@@ -28,6 +28,16 @@ import { PrivateChannel } from "./PrivateChannel";
 import { LobbyRoles } from "./LobbyRoles";
 import { LocalAssistant } from "./LocalAssistant";
 import { KnowledgeSelect } from "./Knowledge";
+import { TableConsole } from "./TableConsole";
+import { CalibrationBanner } from "./Calibration";
+import { VoiceQuestion } from "./VoiceQuestion";
+import { UtteranceDetails } from "./UtteranceDetails";
+import {
+  captureConstraints,
+  getCaptureConstraints,
+  isDiscarded,
+  useClientTuning,
+} from "./tableTypes";
 import {
   PluginSettings,
   PluginSlot,
@@ -47,6 +57,7 @@ import "./rpg.css";
 import "./copilot.css";
 import "./chronicle.css";
 import "./privateChannel.css";
+import "./tableConsole.css";
 
 const QRCodeSVG = lazy(() =>
   import("qrcode.react").then((module) => ({ default: module.QRCodeSVG })),
@@ -827,14 +838,12 @@ function Enrollment({ action }: { action: Action }) {
   async function take(testProfile?: string) {
     if ((!attempt && !testProfile) || recording) return;
     setVoiceTest(null);
-    // Same processing as live capture (audio.ts) so the voiceprint matches what the
-    // pipeline will hear during the game.
+    // Same processing as live capture (audio.ts, session tuning) so the voiceprint matches
+    // what the pipeline will hear during the game.
     const media = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
+        ...getCaptureConstraints(),
       },
       video: false,
     });
@@ -1111,8 +1120,22 @@ function SessionPage({
   const mic = useRef<Microphone | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [group, setGroup] = useState<string[]>([]);
+  const clientTuning = useClientTuning(
+    id,
+    session.data?.settings,
+    !!session.data?.can_manage,
+  );
+  useEffect(() => {
+    // Capture constraints come from the session tuning (client fields); a change prompts a mic restart.
+    void mic.current?.setConstraints(captureConstraints(clientTuning));
+  }, [
+    clientTuning.capture_echo_cancellation,
+    clientTuning.capture_noise_suppression,
+    clientTuning.capture_auto_gain,
+  ]);
   useEffect(() => {
     const m = new Microphone(setCapture);
+    m.constraints = captureConstraints(clientTuning);
     mic.current = m;
     return () => {
       m.dispose();
@@ -1251,6 +1274,7 @@ function SessionPage({
           <Icon name="compass" size={66} />
         </span>
       </section>
+      <CalibrationBanner session={s} />
       <div className="session-presence">
         <span>
           <span
@@ -1334,6 +1358,9 @@ function SessionPage({
             <Invitations id={id} action={action} />
           </details>
         </section>
+      )}
+      {s.can_manage && (
+        <TableConsole key={`${id}:${transcript.privacyEpoch}`} session={s} />
       )}
       <SessionTabs session={s} value={workspace} onChange={setWorkspace} />
       <div className="session-workspace" hidden={workspace !== "settings"}>
@@ -1731,6 +1758,12 @@ function SessionPage({
                   : undefined
               }
             />
+            {s.own_participant_id && ["LIVE", "PAUSED"].includes(s.status) && (
+              <VoiceQuestion
+                key={`${id}:${transcript.privacyEpoch}`}
+                session={s}
+              />
+            )}
             <TranscriptRows
               copilotEnabled={copilotEnabled}
               key={`${id}:${transcript.privacyEpoch}:${filter}:${speaker}:${query}`}
@@ -1835,10 +1868,16 @@ function UtteranceRow({
   const [audit, setAudit] = useState<
     { revision: number; text: string; source_type: string }[] | null
   >(null);
+  const discarded = isDiscarded(u);
   return (
     <article
-      className={"utterance " + (u.status === "PARTIAL" ? "partial" : "")}
+      className={
+        "utterance " +
+        (u.status === "PARTIAL" ? "partial " : "") +
+        (discarded ? "discarded" : "")
+      }
       data-category={u.category}
+      data-discarded={discarded ? "true" : undefined}
     >
       <div className="utterance-line">
         <time>
@@ -1874,7 +1913,10 @@ function UtteranceRow({
           {u.status === "PARTIAL" && (
             <span className="utterance-status"> · Provisoire</span>
           )}
-          {u.needs_review && <span className="uncertain"> · À vérifier</span>}
+          {discarded && <span className="utterance-status"> · Écartée</span>}
+          {u.needs_review && !discarded && (
+            <span className="uncertain"> · À vérifier</span>
+          )}
           {u.overlap && <span className="uncertain"> · Voix simultanées</span>}
         </p>
       </div>
@@ -1892,6 +1934,7 @@ function UtteranceRow({
             u.needs_review &&
             " · Attribution contestée"}
         </div>
+        <UtteranceDetails u={u} session={session} />
         <div className="utterance-foot">
           <span>
             {u.sources.length} source(s) · confiance{" "}
@@ -2136,7 +2179,7 @@ function CorrectionDialog({
 }
 
 function TranscriptRows({
-  rows,
+  rows: allRows,
   session,
   action,
   copilotEnabled,
@@ -2147,6 +2190,9 @@ function TranscriptRows({
   copilotEnabled?: boolean;
 }) {
   const parent = useRef<HTMLDivElement>(null);
+  const [showDiscarded, setShowDiscarded] = useState(false);
+  const discardedCount = allRows.filter(isDiscarded).length;
+  const rows = showDiscarded ? allRows : allRows.filter((u) => !isDiscarded(u));
   const [follow, setFollow] = useState(session.status === "LIVE");
   const [readingPage, setReadingPage] = useState<number | null>(null);
   const [editing, setEditing] = useState<Utterance | null>(null);
@@ -2173,6 +2219,16 @@ function TranscriptRows({
           />
           Suivre le direct
         </label>
+        {discardedCount > 0 && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={showDiscarded}
+              onChange={(event) => setShowDiscarded(event.target.checked)}
+            />
+            Afficher les écartés ({discardedCount})
+          </label>
+        )}
         <button
           className="subtle"
           onClick={() => {

@@ -250,9 +250,12 @@ async def host_socket(ws: WebSocket):
     async def reader():
         while True:
             raw = await ws.receive_text()
-            if len(raw) > 2_000_000:
+            # RPC results can carry a diagnostic trace (table status): larger bound than events.
+            if len(raw) > 8_000_000:
                 raise ValueError("Host message too large")
             message = json.loads(raw)
+            if message["type"] != "result" and len(raw) > 2_000_000:
+                raise ValueError("Host message too large")
             if message["type"] == "event":
                 events.put_nowait(message)
             else:

@@ -1,4 +1,9 @@
 import { api, APIError } from "./api";
+import {
+  getCaptureConstraints,
+  rememberCaptureConstraints,
+  type CaptureConstraints,
+} from "./tableTypes";
 export type CaptureState = {
   status: string;
   level: number;
@@ -6,6 +11,7 @@ export type CaptureState = {
   mode?: string;
   muted?: boolean;
 };
+export const RESTART_NOTICE = "Redémarrez le micro pour appliquer";
 export function encodePacket(
   sequence: number,
   sampleIndex: number,
@@ -46,6 +52,9 @@ export class Microphone {
   reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   syncTimer: ReturnType<typeof setInterval> | null = null;
   wake: WakeLockSentinel | null = null;
+  /** Browser processing wanted by the session tuning (client fields); defaults are all off. */
+  constraints: CaptureConstraints = getCaptureConstraints();
+  appliedConstraints: CaptureConstraints | null = null;
   constructor(private listener: (state: CaptureState) => void) {}
   update(partial: Partial<CaptureState>) {
     this.state = { ...this.state, ...partial };
@@ -75,19 +84,54 @@ export class Microphone {
         "La liste des microphones a changé. Vérifiez le microphone actif.",
     });
   };
+  /** Releases the capture graph (not the socket) so that prepare() can rebuild it with new constraints. */
+  async teardownMedia() {
+    document.removeEventListener("visibilitychange", this.visibility);
+    navigator.mediaDevices.removeEventListener(
+      "devicechange",
+      this.deviceChanged,
+    );
+    if (this.node) this.node.port.onmessage = null;
+    if (this.media)
+      this.media.getAudioTracks().forEach((track) => (track.onended = null));
+    this.media?.getTracks().forEach((track) => track.stop());
+    this.node?.disconnect();
+    this.source?.disconnect();
+    const context = this.context;
+    if (context) context.onstatechange = null;
+    this.media = null;
+    this.node = null;
+    this.source = null;
+    this.context = null;
+    this.appliedConstraints = null;
+    this.aligned = false;
+    this.anchored = false;
+    await context?.close().catch(() => {});
+    await this.wake?.release().catch(() => {});
+    this.wake = null;
+  }
   async prepare() {
-    if (this.context) return;
+    if (this.context) {
+      const a = this.appliedConstraints;
+      const b = this.constraints;
+      const stale =
+        !!a &&
+        (a.echoCancellation !== b.echoCancellation ||
+          a.noiseSuppression !== b.noiseSuppression ||
+          a.autoGainControl !== b.autoGainControl);
+      if (!stale) return;
+      await this.teardownMedia(); // capture settings changed: reopen the microphone
+    }
     if (!window.isSecureContext)
       throw new Error("HTTPS requis pour accéder au microphone.");
     this.media = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
+        ...this.constraints,
       },
       video: false,
     });
+    this.appliedConstraints = { ...this.constraints };
     this.context = new AudioContext();
     await this.context.resume();
     await this.context.audioWorklet.addModule("/audio/pcm-worklet.js");
@@ -161,6 +205,42 @@ export class Microphone {
       if (navigator.wakeLock)
         this.wake = await navigator.wakeLock.request("screen");
     } catch {}
+  }
+  /**
+   * New capture constraints from the session tuning (`table.tuning` event). Tries to apply them to the live
+   * track; when the browser cannot, asks the user to restart the microphone.
+   */
+  async setConstraints(next: CaptureConstraints) {
+    const same = (a: CaptureConstraints | null, b: CaptureConstraints) =>
+      !!a &&
+      a.echoCancellation === b.echoCancellation &&
+      a.noiseSuppression === b.noiseSuppression &&
+      a.autoGainControl === b.autoGainControl;
+    if (same(this.constraints, next) && same(this.appliedConstraints, next))
+      return;
+    this.constraints = { ...next };
+    rememberCaptureConstraints(this.constraints);
+    const track = this.media?.getAudioTracks()[0];
+    if (!track || same(this.appliedConstraints, next)) return;
+    try {
+      await track.applyConstraints(next);
+      const got = track.getSettings();
+      const matches =
+        (got.echoCancellation ?? next.echoCancellation) ===
+          next.echoCancellation &&
+        (got.noiseSuppression ?? next.noiseSuppression) ===
+          next.noiseSuppression &&
+        (got.autoGainControl ?? next.autoGainControl) === next.autoGainControl;
+      if (matches) {
+        this.appliedConstraints = { ...next };
+        if (this.state.warning?.startsWith(RESTART_NOTICE))
+          this.update({ warning: null });
+        return;
+      }
+    } catch {}
+    this.update({
+      warning: `${RESTART_NOTICE} : les réglages de capture de la table ont changé (Arrêter ce microphone, puis Autoriser et tester mon microphone).`,
+    });
   }
   async connect(sessionId: string, deviceId: string) {
     this.enabled = true;

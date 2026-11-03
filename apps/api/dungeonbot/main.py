@@ -23,6 +23,7 @@ from .request_audit import audit_request, configure_request_audit
 from .retention import retention_loop
 from .routes import internal, router
 from .security import RateLimiter
+from .table import router as table_router
 
 
 def create_app(config: Settings | None = None, gpu=None, plugins=None):
@@ -67,6 +68,8 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.state.audio_devices = set()
     app.state.export_slots = export_slots()
     app.state.session_states = {}
+    app.state.table_calibration = {}  # session id -> calibration round (memory only, mirrored in the ledger)
+    app.state.table_locks = {}
     app.state.privacy_failure = None
 
     @app.middleware("http")
@@ -105,6 +108,7 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.include_router(plugins_router)
     app.include_router(router)
     app.include_router(personal_router)
+    app.include_router(table_router)
     app.include_router(internal)
     app.include_router(websocket_router)
 

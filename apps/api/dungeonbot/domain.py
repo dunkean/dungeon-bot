@@ -1,8 +1,11 @@
+import json
 from typing import Any
 from uuid import UUID
 
 from dungeonbot_contracts import WorkerEvent
+from dungeonbot_contracts.table_tuning import TableTuning, apply_patch
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +29,90 @@ from .models import (
 from .security import Principal
 
 MANAGERS = {"owner", "co_gm", "moderator"}
+
+# Table pipeline tuning. Stored in session.settings_json["table_tuning"] as the DIFF against the
+# defaults (so new defaults reach lobbies that never customised a field); always read through
+# session_tuning() which returns a full, validated TableTuning.
+CLIENT_TUNING_FIELDS = tuple(
+    key for key, field in TableTuning.model_fields.items() if (field.json_schema_extra or {}).get("client")
+)
+
+
+def session_tuning(settings: dict | None) -> TableTuning:
+    """Stored diff -> full validated tuning. A corrupted field falls back to its default, never to a crash."""
+    stored = (settings or {}).get("table_tuning")
+    if not isinstance(stored, dict):
+        return TableTuning()
+    try:
+        return apply_patch(stored)
+    except (ValidationError, ValueError, TypeError):
+        valid = {}
+        for key, value in stored.items():
+            try:
+                apply_patch(valid, {key: value})
+                valid[key] = value
+            except (ValidationError, ValueError, TypeError):
+                continue
+        return apply_patch(valid)
+
+
+def tuning_diff(tuning: TableTuning) -> dict[str, Any]:
+    defaults = TableTuning().model_dump()
+    return {key: value for key, value in tuning.model_dump().items() if defaults[key] != value}
+
+
+def client_tuning(tuning: TableTuning) -> dict[str, Any]:
+    dumped = tuning.model_dump()
+    return {key: dumped[key] for key in CLIENT_TUNING_FIELDS}
+
+
+# Worker metadata kept on the utterance projection (the full payload also stays in the revisions).
+TABLE_METADATA_KEYS = ("pipeline", "attribution", "alternatives", "speakers", "timing", "split", "curation")
+_ALTERNATIVE_KEYS = ("stream_id", "text", "level_db", "snr_db", "avg_logprob", "no_speech_prob", "filtered")
+_SPEAKER_KEYS = ("person_id", "probability", "source")
+_CURATION_KEYS = ("model", "speaker_changed", "discard", "latency_ms", "edits")
+_SCALAR = (str, int, float, bool, type(None))
+
+
+def _pick(item: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        return {}
+    return {key: (item[key][:2000] if isinstance(item[key], str) else item[key])
+            for key in keys if key in item and isinstance(item[key], _SCALAR)}
+
+
+def clean_table_metadata(metadata: Any) -> dict[str, Any]:
+    """Whitelist and bound the worker metadata stored on the projection (no free-form blobs)."""
+    if not isinstance(metadata, dict):
+        return {}
+    cleaned: dict[str, Any] = {}
+    for key in TABLE_METADATA_KEYS:
+        if key not in metadata:
+            continue
+        value = metadata[key]
+        if key == "alternatives" and isinstance(value, list):
+            cleaned[key] = [_pick(item, _ALTERNATIVE_KEYS) for item in value[:6]]
+        elif key == "speakers" and isinstance(value, list):
+            cleaned[key] = [_pick(item, _SPEAKER_KEYS) for item in value[:5]]
+        elif key == "curation" and isinstance(value, dict):
+            cleaned[key] = {k: ([str(e)[:200] for e in v[:20]] if isinstance(v, list) else v)
+                            for k, v in _pick_curation(value).items()}
+        elif key in {"timing", "split"} and isinstance(value, dict):
+            cleaned[key] = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, _SCALAR)}
+        elif isinstance(value, str):
+            cleaned[key] = value[:80]
+    if len(json.dumps(cleaned)) > 20000:
+        cleaned.pop("alternatives", None)
+    return cleaned
+
+
+def _pick_curation(value: dict) -> dict[str, Any]:
+    return {key: value[key] for key in _CURATION_KEYS
+            if key in value and (isinstance(value[key], _SCALAR) or (key == "edits" and isinstance(value[key], list)))}
+
+
+def utterance_discarded(utterance) -> bool:
+    return bool(((getattr(utterance, "metadata_json", None) or {}).get("curation") or {}).get("discard"))
 
 
 async def campaign_access(db: AsyncSession, campaign_id: str, actor: Principal, manage=False):
@@ -186,6 +273,7 @@ async def utterance_json(db, utterance, sources=None):
         "timing_precision": utterance.timing_precision,
         "primary_stream_id": utterance.primary_stream_id,
         "superseded_by": utterance.superseded_by,
+        "metadata": utterance.metadata_json or {},
         "sources": [
             {
                 k: getattr(s, k)
@@ -234,6 +322,11 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
     person_id = str(message.person_id) if message.person_id else None
     character_id = str(message.character_id) if message.character_id else None
     await validate_attribution(db, session, person_id, character_id)
+    # Table pipeline: presence / phone-owner attribution is not biometric, so it only needs the capture
+    # consent and the participation. A voiceprint-based attribution still needs a live voiceprint.
+    biometric = not (
+        message.metadata.get("pipeline") == "table" and "voiceprint" not in str(message.metadata.get("attribution", ""))
+    )
     if person_id:
         current_profile = await db.scalar(
             select(VoiceProfile.id)
@@ -252,7 +345,7 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
             SessionParticipant.session_id == session_id, SessionParticipant.person_id == person_id,
             SessionParticipant.left_at.is_(None),
         ))
-        if not current_profile or not capture or not participant:
+        if (biometric and not current_profile) or not capture or not participant:
             # Reject stale cached biometric attribution after revocation. Human corrections
             # use a separate path and remain possible without voiceprint consent.
             person_id = None
@@ -331,6 +424,13 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
             utterance.primary_stream_id = (
                 str(message.primary_stream_id) if message.primary_stream_id else None
             )
+            table_meta = clean_table_metadata(message.metadata)
+            if message.event_type == "utterance.final":
+                utterance.metadata_json = table_meta
+            elif message.event_type == "utterance.classification":
+                utterance.metadata_json = {**(utterance.metadata_json or {}), **table_meta}
+            elif message.event_type == "utterance.partial" and not utterance.metadata_json:
+                utterance.metadata_json = table_meta
             if message.event_type in {"utterance.partial", "utterance.final"}:
                 # A delayed PARTIAL cannot regress a FINAL projection.
                 if message.event_type == "utterance.final" or utterance.status == "PARTIAL":
@@ -378,7 +478,8 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
     event = await append_event(
         db, session_id, message.event_type, payload, message.idempotency_key, "gpu-worker"
     )
-    if message.event_type in {"utterance.final", "utterance.classification", "utterance.superseded"} and utterance and not obsolete:
+    if (message.event_type in {"utterance.final", "utterance.classification", "utterance.superseded"}
+            and utterance and not obsolete and not utterance_discarded(utterance)):
         from .builtin_plugins import registry_for
 
         await registry_for(db).transcript(db, session, utterance)

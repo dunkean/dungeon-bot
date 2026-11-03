@@ -126,6 +126,8 @@ class UtteranceProjection(BaseModel):
     primary_stream_id: UUID | None
     superseded_by: UUID | None
     sources: list[Source]
+    # Table pipeline: alternatives per phone, speaker candidates, curation outcome (incl. discard).
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class LedgerPayload(BaseModel):

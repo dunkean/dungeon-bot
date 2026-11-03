@@ -17,11 +17,45 @@ class FakeGPU:
     ssl_context = None
     available = True
 
+    def __init__(self):
+        # Table pipeline recording (tests/test_table_api.py): every call is kept, replies are scriptable.
+        self.controls: list[dict] = []
+        self.status_calls: list[dict] = []
+        self.transcribe_calls: list[dict] = []
+        self.control_error: Exception | None = None
+        self.status_reply: dict | None = {"pipeline": "table", "session_id": None, "phones": []}
+        self.status_error: Exception | None = None
+        self.transcript = "Comment fonctionne la concentration ?"
+        self.calibration_results: dict[str, dict] = {}
+
     async def health(self):
         return {"ready": self.available, "mode": "demo", "models": {"asr": "test-fixture"}}
 
     async def control(self, data):
+        self.controls.append(data)
+        if self.control_error:
+            raise self.control_error
+        if data.get("action") == "tuning":
+            return {"applied": sorted(data["tuning"]), "reconnect": False}
+        if data.get("action") == "calibration":
+            op = data["calibration"]
+            if op.get("op") == "end_step":
+                return self.calibration_results.get(op["step_id"]) or {
+                    "ok": True, "speech_s": 12.5, "best_stream_id": "phone-1", "snr_db": 24.0,
+                    "gains_db": {"phone-1": 0.0, "phone-2": -9.0}, "voiceprint": True, "reason": None}
+            return {"ok": True}
         return {"flushed": True}
+
+    async def table_status(self, session_id, trace=False):
+        self.status_calls.append({"session_id": session_id, "trace": trace})
+        if self.status_error:
+            raise self.status_error
+        return {**self.status_reply, "session_id": session_id, **({"trace": {"ticks": []}} if trace else {})}
+
+    async def transcribe(self, pcm, session_id=None):
+        self.transcribe_calls.append({"bytes": len(pcm), "session_id": session_id})
+        return {"text": self.transcript, "model_id": "test-fixture", "queue_ms": 1, "run_ms": 2,
+                "audio_s": len(pcm) / 32000}
 
     async def knowledge(self, data):
         first = data["citations"][0]

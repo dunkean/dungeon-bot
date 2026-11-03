@@ -11,6 +11,12 @@ import {
   snapshotParameters,
   type TimelineFilters,
 } from "./timeline";
+import {
+  calibrationKey,
+  clientTuningKey,
+  normalizeCalibration,
+  pickClientTuning,
+} from "./tableTypes";
 
 /** Atomic snapshot then sequenced replay; never rebuild a long session from event zero. */
 export function useTimeline(id: string, filters: TimelineFilters) {
@@ -91,6 +97,22 @@ export function useTimeline(id: string, filters: TimelineFilters) {
               return;
             }
             lastSeq = event.session_seq;
+            if (event.event_type === "table.tuning") {
+              // Live tuning change: phones pick up their capture / voice-question fields.
+              const payload = event.payload as Record<string, unknown>;
+              client.setQueryData(
+                clientTuningKey(id),
+                pickClientTuning(payload.client ?? payload.tuning),
+              );
+              client.invalidateQueries({ queryKey: ["table-tuning", id] });
+              client.invalidateQueries({ queryKey: ["table-status", id] });
+            }
+            if (event.event_type === "table.calibration") {
+              client.setQueryData(
+                calibrationKey(id),
+                normalizeCalibration(event.payload),
+              );
+            }
             if (event.event_type.startsWith("knowledge.")) {
               client.invalidateQueries({ queryKey: ["knowledge", id] });
             }

@@ -1,5 +1,6 @@
 """Durable, bounded knowledge agents, independent of the live audio relay."""
 import asyncio
+import base64
 import contextlib
 import logging
 import os
@@ -19,8 +20,8 @@ from sqlalchemy import func, or_, select, true, update
 from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
-from .domain import append_event, lock_session, session_access
-from .routes import DB, Actor
+from .domain import append_event, lock_session, session_access, session_tuning
+from .routes import DB, Actor, public_settings
 from .security import Principal, aware, digest, now, secret
 
 router = APIRouter()
@@ -135,7 +136,7 @@ async def set_auto_questions(session_id: UUID, data: AutoQuestions, db: DB, acto
     session = await lock_session(db, str(session_id))
     session.settings_json = {**session.settings_json, "auto_rules_questions": data.enabled}
     session.version += 1
-    await append_event(db, session.id, "session.updated", {"id": session.id, "settings": session.settings_json,
+    await append_event(db, session.id, "session.updated", {"id": session.id, "settings": public_settings(session.settings_json),
                        "version": session.version}, f"auto-questions:{secret()}")
     await db.commit()
     return {"auto_rules_questions": data.enabled}
@@ -163,9 +164,10 @@ async def ask_private(session_id: UUID, data: Question, request: Request, db: DB
 
 
 async def submit_question(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor,
-                          *, private: bool = False):
+                          *, private: bool = False, rate_limited: bool = True):
     await session_access(db, str(session_id), actor)
-    request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
+    if rate_limited:
+        request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
     session = await lock_session(db, str(session_id))
     if not knowledge_active(db, session):
         raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
@@ -176,6 +178,58 @@ async def submit_question(session_id: UUID, data: Question, request: Request, db
     jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model)
     await db.commit()
     return {"items": [job_json(job) for job in jobs]}
+
+
+async def transcribe_question(app, session, pcm: bytes) -> str:
+    """Phone PCM -> lobby compute /internal/transcribe (priority 0 on the worker) -> text."""
+    local_host = session.settings_json.get("compute_mode") == "local_host"
+    try:
+        if local_host:
+            reply = await app.state.hosts.get(session.id).rpc(
+                "transcribe", {"session_id": session.id, "pcm": base64.b64encode(pcm).decode()}, timeout=40)
+        elif app.state.config.server_worker_enabled:
+            reply = await app.state.gpu.transcribe(pcm, session.id)
+        else:
+            raise HTTPException(503, "Calcul hors ligne : la question vocale a besoin du PC hôte")
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code in {400, 413, 422}:
+            raise HTTPException(422, "Question inaudible") from None
+        raise HTTPException(503, "Transcription indisponible") from None
+    except (httpx.HTTPError, TimeoutError):
+        raise HTTPException(503, "Calcul hors ligne : la question vocale a besoin du PC hôte") from None
+    text = reply.get("text") if isinstance(reply, dict) else None
+    return " ".join(text.split())[:2000] if isinstance(text, str) else ""
+
+
+@router.post("/api/v1/sessions/{session_id}/knowledge/voice-question", status_code=202)
+async def voice_question(session_id: UUID, request: Request, db: DB, actor: Actor,
+                         model: Literal["fast", "smart"] | None = None, private: bool = False):
+    """Push-to-talk rules question: PCM16 16 kHz mono body -> transcription -> the usual question path.
+
+    Works outside the LIVE state (like typed questions) as long as the compute is connected.
+    """
+    session, _, _ = await session_access(db, str(session_id), actor)
+    request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
+    tuning = session_tuning(session.settings_json)
+    pcm = await request.body()
+    if len(pcm) > tuning.rag_voice_max_s * 32000:
+        raise HTTPException(413, f"Question vocale limitée à {tuning.rag_voice_max_s} secondes")
+    if len(pcm) < 9600 or len(pcm) % 2:
+        raise HTTPException(422, "PCM16 mono 16 kHz d'au moins 0,3 seconde requis")
+    if not knowledge_active(db, session):
+        raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
+    if not session.knowledge_base_id:
+        raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
+    tier = model or tuning.rag_voice_tier
+    await db.commit()  # no transaction held during the transcription
+    text = await transcribe_question(request.app, session, pcm)
+    if not text:
+        raise HTTPException(422, "Question inaudible")
+    result = await submit_question(session_id, Question(question=text, model=tier), request, db, actor,
+                                   private=private, rate_limited=False)
+    return {"question": text, "jobs": result["items"], "items": result["items"], "tier": tier}
 
 
 async def current_access(db, job, session):

@@ -176,6 +176,13 @@ async def erase_material(db, streams, utterance_ids, sessions, targets=(), user_
     revisions = await db.stream_scalars(select(m.UtteranceRevision).join(m.Utterance).where(m.Utterance.session_id.in_(sessions)))
     async for row in revisions:
         row.metadata_json = redact_json(row.metadata_json, targets)
+    # Table pipeline metadata of the remaining lines can name an erased person (speaker candidates) or phone.
+    remaining = await db.stream_scalars(select(m.Utterance).where(m.Utterance.session_id.in_(sessions)))
+    async for row in remaining:
+        if row.metadata_json:
+            redacted = redact_json(row.metadata_json, targets)
+            if redacted != row.metadata_json:
+                row.metadata_json = redacted
     if user_id:
         revisions = await db.stream_scalars(select(m.UtteranceRevision).where(m.UtteranceRevision.editor_id == user_id))
         async for row in revisions:

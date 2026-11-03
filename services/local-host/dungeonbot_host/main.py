@@ -82,6 +82,27 @@ def worker_environment(root, directory, state, port, *, demo=False):
     if not demo and cloud_text_enabled(env):
         # Live correction + in/out-of-game routing through Anthropic/OpenAI; no local LLM needed.
         env.update({"TEXT_PROCESSING_MODE": "cloud", "LLM_PROVIDER": "disabled"})
+    table_environment(env, demo=demo)
+    return env
+
+
+def table_environment(env, *, demo=False):
+    """Multi-phone table pipeline defaults; explicit TABLE_* / TRANSCRIBE_* values from the shell win.
+
+    DUNGEONBOT_TABLE=off falls back to the legacy per-phone pipeline (the lobby can also choose
+    "legacy" live from its tuning). Demo mode uses the deterministic mock Whisper and keeps the
+    legacy pipeline by default unless DUNGEONBOT_TABLE=on (a lobby tuning can still pick "table").
+    """
+    choice = env.get("DUNGEONBOT_TABLE", "").strip().lower()
+    enabled = choice not in {"off", "0", "false", "legacy"}
+    default_table = enabled and (choice in {"on", "1", "true", "table"} or not demo)
+    env.setdefault("TABLE_ENABLED", "true" if enabled else "false")
+    env.setdefault("TABLE_DEFAULT_PIPELINE", "table" if default_table else "legacy")
+    env.setdefault("TABLE_ASR_MODEL", "large-v3-turbo")
+    env.setdefault("TABLE_ASR_COMPUTE_TYPE", "float16")
+    env.setdefault("TABLE_ASR_CONCURRENCY", "1" if demo else "2")
+    env.setdefault("TABLE_ASR_DEVICE", "cpu" if demo else "cuda")
+    env.setdefault("TRANSCRIBE_MAX_SECONDS", "30")
     return env
 
 

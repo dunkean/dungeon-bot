@@ -25,11 +25,13 @@ from .domain import (
     MANAGERS,
     append_event,
     campaign_access,
+    client_tuning,
     device_access,
     event_json,
     ingest_worker,
     lock_session,
     session_access,
+    session_tuning,
     utterance_json,
     validate_attribution,
 )
@@ -98,13 +100,20 @@ def campaign_json(campaign, membership=None):
     }
 
 
+def public_settings(settings):
+    """Settings as shown to clients: the table tuning is reduced to the phone-side (capture) fields."""
+    shown = {key: value for key, value in settings.items() if key != "table_tuning"}
+    shown["table_tuning_client"] = client_tuning(session_tuning(settings))
+    return shown
+
+
 def session_json(session):
     return {
         "id": session.id,
         "campaign_id": session.campaign_id,
         "title": session.title,
         "status": session.status,
-        "settings": session.settings_json,
+        "settings": public_settings(session.settings_json),
         "knowledge_base_id": session.knowledge_base_id,
         "knowledge_revision": session.knowledge_revision,
         "version": session.version,
@@ -529,12 +538,13 @@ async def edit_session(session_id: UUID, data: s.SessionEdit, db: DB, actor: Act
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
-async def delete_session(session_id: UUID, db: DB, actor: Actor):
+async def delete_session(session_id: UUID, request: Request, db: DB, actor: Actor):
     session, _, _ = await session_access(db, str(session_id), actor, True)
     if session.status in {"LIVE", "PAUSED", "STOPPING"}:
         raise HTTPException(409, "Arrêtez la capture avant suppression")
     await erase_session(db, session.id)
     await db.commit()
+    request.app.state.table_calibration.pop(session.id, None)
 
 
 @router.post("/sessions/{session_id}/participants", status_code=201)
@@ -922,6 +932,8 @@ async def transition(
     )
     await db.commit()
     request.app.state.session_states[session.id] = session.status
+    if action == "stop":
+        request.app.state.table_calibration.pop(session.id, None)
     # Flush requires worker callbacks to acquire session lock; never hold DB transaction during RPC.
     if action == "stop":
         try:

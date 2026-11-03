@@ -1,14 +1,27 @@
 import asyncio
 import contextlib
+import logging
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from functools import partial
 from uuid import uuid4
 
 import numpy as np
 from dungeonbot_contracts.audio import AudioPacket, PacketTracker
+from dungeonbot_contracts.table_tuning import TableTuning, apply_patch, changed_keys
 
 from .adapters.voice import match_speaker, normalize, quality
 from .fusion import Fusion, TurnEvidence
 from .speakers import AnonymousSpeakers
+from .table.types import CurationItem, CurationResult
+
+log = logging.getLogger(__name__)
+# Table utterance ids keep their revision counter while they may still receive events
+# (partial -> final -> classification). Bounded per session; ids only, never text.
+TABLE_REVISION_TTL_SECONDS = 900
+TABLE_REVISION_CAP = 4000
+ASR_RELOAD_KEYS = {"asr_model", "asr_compute_type", "asr_concurrency"}
 
 
 @dataclass
@@ -29,8 +42,27 @@ class Turn:
     refined_speaker: int | None = None
 
 
+def lenient_tuning(current, patch):
+    """Hello tuning: never refuse a microphone for a bad value; invalid keys keep the current value.
+
+    (The API validates before persisting; this only protects against version skew.)
+    """
+    base = current.model_dump() if current is not None else {}
+    try:
+        return apply_patch(base, patch)
+    except ValueError:  # pydantic.ValidationError
+        tuning = apply_patch(base)
+        for key, value in (patch or {}).items():
+            if key in TableTuning.model_fields:
+                with contextlib.suppress(ValueError):
+                    setattr(tuning, key, value)  # validate_assignment=True
+        log.warning("Invalid table tuning keys ignored in hello")
+        return tuning
+
+
 class SessionPipeline:
-    def __init__(self, config, asr, diar, embedding, vad_factory, classifier, delivery):
+    def __init__(self, config, asr, diar, embedding, vad_factory, classifier, delivery, scheduler=None,
+                 table_factory=None):
         self.config, self.asr, self.diar, self.embedding = config, asr, diar, embedding
         self.vad_factory, self.classifier, self.delivery = vad_factory, classifier, delivery
         self.streams = {}
@@ -42,6 +74,19 @@ class SessionPipeline:
         self.tasks = set()
         self.task_devices = {}
         self.task_utterances = {}
+        # Multi-phone table pipeline (docs/TABLE_PIPELINE.md). Without a shared ASR scheduler
+        # (or with table_enabled=false) every session uses the legacy per-phone pipeline.
+        self.scheduler = scheduler
+        self.table_factory = table_factory  # tests: (session_id, tuning, deps) -> TableSession-like
+        self.tables = {}  # session_id -> TableSession
+        self.table_tunings: dict[str, TableTuning] = {}
+        self.table_people = {}  # session_id -> roster / candidates / dictionary / remote_opt_in
+        self.table_utterances: dict[str, OrderedDict] = {}  # session_id -> utterance_id -> last event
+        self.table_close_tasks = {}
+        self.pipeline_switch = {}  # session_id -> monotonic time of a legacy -> table switch request
+        self.retiring = {}  # session_id -> table being flushed/closed outside self.tables (erase must reach it)
+        self.table_lock = asyncio.Lock()
+        self.background = set()
 
     def prune(self):
         active_sessions = {stream.session_id for stream in self.streams.values()}
@@ -54,6 +99,7 @@ class SessionPipeline:
                 retained.update(turn.merged_ids)
             if not fusion.recent and session_id not in active_sessions:
                 self.fusions.pop(session_id, None)
+        retained.update(self.table_retained())
         self.revisions = {key: value for key, value in self.revisions.items() if key in retained}
 
     def next_revision(self, utterance_id):
@@ -79,6 +125,9 @@ class SessionPipeline:
         stream_id = hello["stream_id"]
         if stream_id in self.streams:
             raise RuntimeError("Stream already connected")
+        tuning = await self.table_choice(hello)
+        if tuning is not None:
+            return await self.open_table(hello, tuning)
         stream = DevicePipeline(self, hello)
         self.streams[stream_id] = stream
         self.fusions.setdefault(stream.session_id, Fusion(self.config)).set_owner(
@@ -88,6 +137,9 @@ class SessionPipeline:
     async def stop(self, session_id):
         streams = [stream for stream in self.streams.values() if stream.session_id == session_id]
         await asyncio.gather(*(stream.finish() for stream in streams))
+        table = self.tables.get(session_id)
+        if table is not None:
+            await self.flush_table(table)
         classification_tasks = [task for task, device in list(self.task_devices.items()) if device.session_id == session_id]
         if classification_tasks:
             with contextlib.suppress(TimeoutError):
@@ -104,6 +156,11 @@ class SessionPipeline:
                     turn.person_id, turn.embedding, turn.confidence = None, None, 0
         for fusion in self.fusions.values():
             fusion.revoke(person_id)
+        for session_id, table in self.tables.items():
+            people = self.table_people.get(session_id)
+            if people:
+                people["candidates"] = [c for c in people["candidates"] if str(c.get("person_id")) != person_id]
+            table.revoke_person(person_id)
 
     def refresh_person(self, person_id, candidate, session_ids):
         self.revoke(person_id)
@@ -114,6 +171,12 @@ class SessionPipeline:
                     fusion = self.fusions.get(stream.session_id)
                     if fusion and stream.owner_person_id == person_id:
                         fusion.set_owner(stream.stream_id, person_id, stream.candidates)
+        for session_id in session_ids:
+            people = self.table_people.get(session_id)
+            if session_id in self.tables and people:
+                if candidate:
+                    people["candidates"].append(candidate)
+                self.push_people(session_id)
 
     async def erase(self, person_ids=(), stream_ids=(), session_ids=()):
         streams = set(stream_ids)
@@ -143,7 +206,364 @@ class SessionPipeline:
                 for turn in fusion.recent:
                     self.revisions.pop(turn.utterance_id, None)
                 self.fusions.pop(session_id, None)
+        for session_id in sessions:
+            await self.erase_table(session_id)
         return {"erased": True}
+
+    # --- table pipeline -----------------------------------------------------------------------------
+
+    def table_mode(self, session_id):
+        return self.tables.get(session_id) is not None
+
+    async def table_choice(self, hello):
+        """Validated TableTuning when this hello goes to the table pipeline, else None (legacy).
+
+        The first hello of a session decides; later hellos join whatever the session runs.
+        """
+        if not self.config.table_enabled or self.scheduler is None:
+            return None
+        session_id = hello["session_id"]
+        if session_id in self.tables:
+            return self.table_tunings[session_id]
+        switch = self.pipeline_switch.get(session_id)
+        if switch is not None and time.monotonic() - switch > self.config.stream_flush_timeout_seconds:
+            self.pipeline_switch.pop(session_id, None)
+            switch = None
+        if switch is None and any(stream.session_id == session_id for stream in self.streams.values()):
+            return None  # legacy phones already connected: keep the session homogeneous
+        raw = dict(hello.get("tuning") or {})
+        raw.setdefault("pipeline_mode", self.config.table_default_pipeline)
+        tuning = lenient_tuning(None, raw)
+        return tuning if tuning.pipeline_mode == "table" else None
+
+    def table_deps(self, session_id):
+        from .table.engine import TableDeps
+
+        return TableDeps(
+            config=self.config,
+            embedding=self.embedding,
+            vad_factory=self.vad_factory,
+            scheduler=self.scheduler,
+            emit=partial(self.table_emit, session_id),
+            next_revision_peek=lambda utterance_id: self.revisions.get(utterance_id, 0),
+            curation_factory=partial(self.curation_factory, session_id),
+            classify_fallback=partial(self.classify_fallback, session_id),
+        )
+
+    async def open_table(self, hello, tuning):
+        session_id, stream_id = hello["session_id"], hello["stream_id"]
+        async with self.table_lock:
+            table = self.tables.get(session_id)
+            if table is None:
+                if len(self.tables) >= self.config.max_table_sessions:
+                    raise RuntimeError("Maximum active table sessions reached")
+                factory = self.table_factory
+                if factory is None:
+                    from .table.engine import TableSession
+
+                    factory = TableSession
+                table = factory(session_id, tuning, self.table_deps(session_id))
+                self.tables[session_id] = table
+                self.table_tunings[session_id] = tuning
+                try:
+                    await table.start()
+                except Exception:
+                    self.tables.pop(session_id, None)
+                    self.table_tunings.pop(session_id, None)
+                    raise
+                self.pipeline_switch.pop(session_id, None)
+                self.reconfigure_for(tuning)
+            else:
+                self.cancel_table_close(session_id)
+                # The pipeline of a live table only changes through the "tuning" control.
+                incoming = {k: v for k, v in (hello.get("tuning") or {}).items() if k != "pipeline_mode"}
+                if incoming:
+                    # A reconnecting phone carries the lobby's persisted tuning: apply it live.
+                    current = self.table_tunings[session_id]
+                    updated = lenient_tuning(current, incoming)
+                    if changed_keys(current, updated):
+                        table.update_tuning(updated)
+                        self.table_tunings[session_id] = updated
+                        self.reconfigure_for(updated)
+            stream = DevicePipeline(self, hello, table=table)
+            table.add_phone(stream_id, hello.get("owner_person_id"))
+            self.streams[stream_id] = stream
+            self.merge_people(session_id, hello)
+            self.push_people(session_id)
+        return stream
+
+    def merge_people(self, session_id, hello):
+        """Union of what the phones of a lobby announced (rosters, consented candidates)."""
+        people = self.table_people.setdefault(
+            session_id, {"roster": [], "candidates": [], "dictionary": [], "remote_opt_in": False})
+        roster = {entry.get("person_id"): entry for entry in people["roster"] if entry.get("person_id")}
+        for entry in hello.get("roster", []):
+            if entry.get("person_id"):
+                roster[entry["person_id"]] = entry
+        people["roster"] = list(roster.values())[:60]
+        candidates = {str(c["person_id"]): c for c in people["candidates"]}
+        for candidate in hello.get("candidates", []):
+            candidates[str(candidate["person_id"])] = candidate
+        people["candidates"] = list(candidates.values())[:100]
+        if hello.get("dictionary"):
+            people["dictionary"] = list(hello["dictionary"])[:100]
+        people["remote_opt_in"] = bool(hello.get("remote_llm_opt_in", False))
+
+    def push_people(self, session_id):
+        table, people = self.tables.get(session_id), self.table_people.get(session_id)
+        if table is None or people is None:
+            return
+        table.set_people(roster=people["roster"], candidates=people["candidates"],
+                         dictionary=people["dictionary"], remote_opt_in=people["remote_opt_in"])
+
+    async def table_emit(self, session_id, kind, utterance_id, values):
+        """TableDeps.emit: revision + idempotency through event(), then durable delivery."""
+        if utterance_id:
+            seen = self.table_utterances.setdefault(session_id, OrderedDict())
+            seen[utterance_id] = time.monotonic()
+            seen.move_to_end(utterance_id)
+            while len(seen) > TABLE_REVISION_CAP:
+                seen.popitem(last=False)
+        await self.delivery.publish(self.event(session_id, kind, utterance_id, **values))
+
+    def table_retained(self):
+        """Utterance ids of table sessions whose revision counter must survive prune()."""
+        now = time.monotonic()
+        retained = set()
+        for session_id, seen in list(self.table_utterances.items()):
+            while seen and now - next(iter(seen.values())) > TABLE_REVISION_TTL_SECONDS:
+                seen.popitem(last=False)
+            if not seen and session_id not in self.tables:
+                self.table_utterances.pop(session_id, None)
+            retained.update(seen)
+        return retained
+
+    def table_speaker(self, session_id, person_id):
+        roster = (self.table_people.get(session_id) or {}).get("roster", [])
+        entry = next((e for e in roster if person_id and e.get("person_id") == person_id), None)
+        if not entry:
+            return "Voix non identifiée"
+        name = entry.get("name") or "?"
+        if entry.get("character"):
+            name += f" (joue {entry['character']})"
+        if entry.get("role") == "gm":
+            name += " [MJ]"
+        return name
+
+    def table_prompt(self, session_id):
+        """Campaign Whisper prompt of a session table (push-to-talk questions), None without table."""
+        if session_id not in self.tables:
+            return None
+        from .adapters.whisper_table import build_prompt
+
+        people = self.table_people.get(session_id) or {}
+        roster = people.get("roster", [])
+        return build_prompt("campaign", names=[e["name"] for e in roster if e.get("name")],
+                            characters=[e["character"] for e in roster if e.get("character")],
+                            dictionary=people.get("dictionary", []), speaker_context=None)
+
+    def curation_factory(self, session_id, table):
+        """Batched cloud curation when configured; None -> the engine uses classify_fallback."""
+        tuning = getattr(table, "tuning", None) or self.table_tunings.get(session_id) or TableTuning()
+        cloud = getattr(self.classifier, "cloud", None)
+        client = getattr(cloud, "client", None)
+        if (self.config.text_processing_mode != "cloud" or tuning.cur_mode != "batch"
+                or client is None or not getattr(client, "enabled", False)):
+            return None
+        from .curation import CurationBatcher
+
+        batcher = CurationBatcher(session_id, client, publish=table.publish_curation, tuning=tuning)
+        people = self.table_people.get(session_id)
+        if people:
+            batcher.update_context(roster=people["roster"], dictionary=people["dictionary"])
+        return batcher
+
+    async def classify_fallback(self, session_id, item: CurationItem) -> CurationResult | None:
+        """Per-utterance interpretation (legacy/split/cloud text processing) as a CurationResult."""
+        tuning = self.table_tunings.get(session_id) or TableTuning()
+        if tuning.cur_mode == "off":
+            return CurationResult.fallback(item, "curation-off")
+        people = self.table_people.get(session_id) or {}
+        context = {"session_id": session_id, "utterance_id": item.utterance_id,
+                   "source_revision": item.source_revision}
+        if self.config.text_processing_mode == "cloud":
+            context.update(speaker=self.table_speaker(session_id, item.person_id), roster=people.get("roster", []))
+        started = time.monotonic()
+        interpretation = await self.classifier.classify(
+            item.text, people.get("dictionary", []), people.get("remote_opt_in", False),
+            **({"context": context} if self.config.text_processing_mode in {"split", "cloud"} else {}),
+        )
+        if session_id not in self.tables and session_id not in self.retiring:
+            return None  # erased while the text model was running
+        cloud = getattr(self.classifier, "cloud", None)
+        model_id = (
+            cloud.client.config.fast_model if cloud else
+            self.config.text_routing_model if self.config.text_processing_mode == "split" else
+            self.config.llm_model if self.config.llm_provider != "disabled" else "classification-disabled"
+        )
+        return CurationResult(
+            utterance_id=item.utterance_id,
+            source_revision=item.source_revision,
+            clean_text=interpretation.clean_text,
+            category=getattr(interpretation.category, "value", str(interpretation.category)),
+            confidence=float(interpretation.category_confidence),
+            needs_review=bool(interpretation.needs_review or item.person_id is None or item.overlap),
+            person_id=item.person_id,
+            speaker_changed=False,
+            discard=False,
+            model_id=model_id,
+            edits=list(interpretation.edits),
+            latency_ms=round((time.monotonic() - started) * 1000),
+        )
+
+    def spawn(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
+        return task
+
+    def reconfigure_for(self, tuning):
+        """Reload the shared Whisper in the background when model/compute/concurrency changed."""
+        scheduler = self.scheduler
+        if scheduler is None:
+            return False
+        target = (tuning.asr_model, tuning.asr_compute_type, tuning.asr_concurrency)
+        if target == (scheduler.model, scheduler.compute_type, scheduler.concurrency):
+            return False
+        self.spawn(self.reconfigure_scheduler(*target))
+        return True
+
+    async def reconfigure_scheduler(self, model, compute_type, concurrency):
+        try:
+            applied = await self.scheduler.reconfigure(model=model, compute_type=compute_type, concurrency=concurrency)
+            if applied is False:
+                log.warning("Table ASR reload refused or failed; previous model kept")
+        except Exception as error:  # status shows scheduler.last_error; keep serving the old model
+            log.warning("Table ASR reload failed: %s", type(error).__name__)
+
+    async def update_table_tuning(self, session_id, patch):
+        """Control "tuning": returns {applied, reconnect, ...} or None when the session has no table."""
+        table = self.tables.get(session_id)
+        if table is None:
+            legacy = any(stream.session_id == session_id for stream in self.streams.values())
+            wanted = apply_patch(patch)  # validates (422) even when nothing is applied
+            if (legacy and (patch or {}).get("pipeline_mode") == "table" and wanted.pipeline_mode == "table"
+                    and self.config.table_enabled and self.scheduler is not None):
+                # Legacy -> table: the next hellos (after the 1012 reconnection) open the table even
+                # if a legacy phone of the old generation is still finishing.
+                self.pipeline_switch[session_id] = time.monotonic()
+                return {"applied": ["pipeline_mode"], "reconnect": True, "reloading": False}
+            return None
+        current = self.table_tunings[session_id]
+        updated = apply_patch(current.model_dump(), patch)
+        changed = changed_keys(current, updated)
+        result = dict(table.update_tuning(updated) or {})
+        self.table_tunings[session_id] = updated
+        result.setdefault("applied", sorted(changed))
+        # Whisper model / precision / concurrency reload in the shared scheduler (status shows
+        # "reloading"): they alone never justify closing the microphones.
+        fields = TableTuning.model_fields
+        stream_keys = {key for key in changed if not (fields[key].json_schema_extra or {}).get("live", True)}
+        result["reconnect"] = bool(result.get("reconnect")) and bool(stream_keys - ASR_RELOAD_KEYS)
+        result["reloading"] = self.reconfigure_for(updated)
+        if updated.pipeline_mode != "table":
+            # Switching back to legacy: the table is retired; reconnecting phones open legacy streams.
+            result["reconnect"] = True
+            self.detach_table(session_id)
+        return result
+
+    def detach_table(self, session_id):
+        table = self.tables.pop(session_id, None)
+        self.cancel_table_close(session_id)
+        if table is not None:
+            self.retiring[session_id] = table
+            self.spawn(self.retire_table(session_id, table))
+
+    async def flush_table(self, table):
+        try:
+            await asyncio.wait_for(table.flush(), self.config.stream_flush_timeout_seconds)
+        except Exception as error:
+            log.warning("Table flush failed: %s", type(error).__name__)
+
+    async def retire_table(self, session_id, table):
+        """Flush then close a table that left self.tables (idle grace elapsed or pipeline switch)."""
+        deadline = time.monotonic() + self.config.stream_flush_timeout_seconds
+        while any(stream.table is table for stream in self.streams.values()) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)  # sockets being closed with 1012 still finish their phones
+        await self.flush_table(table)
+        if self.retiring.get(session_id) is not table:
+            return  # erased meanwhile: erase_table closed it with erase=True
+        try:
+            await table.close(erase=False)
+        except Exception as error:
+            log.warning("Table close failed: %s", type(error).__name__)
+        if self.retiring.get(session_id) is table:
+            self.retiring.pop(session_id, None)
+        if session_id not in self.tables:
+            self.table_tunings.pop(session_id, None)
+            self.table_people.pop(session_id, None)
+
+    def table_phone_left(self, device):
+        table = device.table
+        with contextlib.suppress(KeyError, ValueError, RuntimeError):
+            table.remove_phone(device.stream_id)
+        session_id = device.session_id
+        if self.tables.get(session_id) is table and not any(
+            stream.table is table for stream in self.streams.values()
+        ):
+            self.schedule_table_close(session_id)
+
+    def schedule_table_close(self, session_id):
+        self.cancel_table_close(session_id)
+        task = self.spawn(self.idle_close(session_id))
+        self.table_close_tasks[session_id] = task
+
+    def cancel_table_close(self, session_id):
+        task = self.table_close_tasks.pop(session_id, None)
+        if task and task is not asyncio.current_task():
+            task.cancel()
+
+    async def idle_close(self, session_id):
+        # Phones reconnect (code 1012, network blips) within this grace: keep presence/identity state.
+        await asyncio.sleep(self.config.table_idle_close_seconds)
+        table = self.tables.get(session_id)
+        if self.table_close_tasks.get(session_id) is asyncio.current_task():
+            self.table_close_tasks.pop(session_id, None)
+        if table is None or any(stream.table is table for stream in self.streams.values()):
+            return
+        self.tables.pop(session_id, None)
+        self.retiring[session_id] = table
+        self.spawn(self.retire_table(session_id, table))  # not cancelled by a later hello
+
+    async def erase_table(self, session_id):
+        """Erase: purge the table state (audio rings, tracks, voiceprints, curation history)."""
+        tables = [t for t in (self.tables.pop(session_id, None), self.retiring.pop(session_id, None)) if t is not None]
+        self.cancel_table_close(session_id)
+        if self.scheduler is not None:
+            self.scheduler.cancel_session(session_id)
+        for table in tables:
+            try:
+                await table.close(erase=True)
+            except Exception as error:
+                log.warning("Table erase failed: %s", type(error).__name__)
+        for utterance_id in self.table_utterances.pop(session_id, {}):
+            self.revisions.pop(utterance_id, None)
+        self.table_tunings.pop(session_id, None)
+        self.table_people.pop(session_id, None)
+        self.pipeline_switch.pop(session_id, None)
+
+    async def close_tables(self):
+        """Shutdown: flush and close every table (no erase: pending events still go out)."""
+        for session_id in list(self.table_close_tasks):
+            self.cancel_table_close(session_id)
+        tables = {**self.retiring, **self.tables}
+        self.tables, self.retiring = {}, {}
+        for table in tables.values():
+            await self.flush_table(table)
+            with contextlib.suppress(Exception):
+                await table.close(erase=False)
+        for task in list(self.background):
+            task.cancel()
 
     async def finalize(self, device, turn, update):
         if device.erased:
@@ -185,12 +605,12 @@ class SessionPipeline:
             await self.delivery.publish(
                 self.event(device.session_id, "utterance.final", canonical.utterance_id, **values)
             )
-            if superseded:
+            for gone in ([superseded] if superseded else []) + list(fusion.absorbed):
                 await self.delivery.publish(
                     self.event(
                         device.session_id,
                         "utterance.superseded",
-                        superseded,
+                        gone,
                         start_ms=evidence.start_ms,
                         end_ms=evidence.end_ms,
                         metadata={"superseded_by": canonical.utterance_id},
@@ -281,8 +701,11 @@ class SessionPipeline:
 
 
 class DevicePipeline:
-    def __init__(self, engine, hello):
+    def __init__(self, engine, hello, table=None):
         self.engine = engine
+        # Table mode: this phone only feeds the session's TableSession (no per-phone
+        # diarization / VAD / ASR); legacy mode is unchanged.
+        self.table = table
         self.session_id, self.stream_id = hello["session_id"], hello["stream_id"]
         self.anchor_sample, self.anchor_ms = hello["anchor_sample"], hello["anchor_ms"]
         self.uncertainty = hello["alignment_uncertainty_ms"]
@@ -294,8 +717,8 @@ class DevicePipeline:
         self.people = {entry.get("person_id"): entry for entry in self.roster if entry.get("person_id")}
         self.remote_opt_in = hello.get("remote_llm_opt_in", False)
         self.tracker = PacketTracker()
-        self.diar = engine.diar.open()
-        self.vad = engine.vad_factory()
+        self.diar = engine.diar.open() if table is None else None
+        self.vad = engine.vad_factory() if table is None else None
         self.turns: dict[int, Turn] = {}
         self.closing_turns: dict[str, Turn] = {}
         self.offset = hello["anchor_sample"]
@@ -359,6 +782,8 @@ class DevicePipeline:
             )
 
     async def feed(self, raw):
+        if self.table is not None:
+            return await self.feed_table(raw)
         async with self.lock:
             if self.closed or self.muted:
                 return
@@ -386,6 +811,28 @@ class DevicePipeline:
             chunks = await asyncio.to_thread(self.diar.feed, packet.pcm)
             for chunk in chunks:
                 await self.process_chunk(chunk)
+
+    async def feed_table(self, raw):
+        async with self.lock:
+            if self.closed or self.muted or self.erased:
+                return
+            packet = AudioPacket.decode(raw)
+            gap = self.tracker.observe(packet)
+            if gap:
+                self.engine.gaps += 1
+                self.table.gap(self.stream_id)
+                await self.engine.delivery.publish(
+                    self.engine.event(
+                        self.session_id,
+                        "audio.gap",
+                        start_ms=self.to_ms(packet.sample_index - gap),
+                        end_ms=self.to_ms(packet.sample_index),
+                        metadata={"stream_id": self.stream_id, "reason": "packet_loss"},
+                    )
+                )
+            self.engine.frames += 1
+            # Sync and cheap: the table engine buffers the PCM in its RAM ring and works on its tick.
+            self.table.ingest(self.stream_id, packet.sample_index, self.to_ms(packet.sample_index), packet.pcm)
 
     async def process_chunk(self, chunk):
         config = self.engine.config
@@ -486,7 +933,11 @@ class DevicePipeline:
         if not 0.9995 / 16 <= period <= 1.0005 / 16:
             raise ValueError("capture drift exceeds allowed range")
         async with self.lock:
-            if update["discontinuity"]:
+            if update["discontinuity"] and self.table is not None:
+                # The table closes this phone's open material on the OLD timebase.
+                self.table.gap(self.stream_id)
+                self.tracker = PacketTracker()
+            elif update["discontinuity"]:
                 # Old ASR callbacks must finalize against the OLD timebase.
                 await self.flush_turns()
                 self.diar = self.engine.diar.open()
@@ -499,6 +950,16 @@ class DevicePipeline:
             self.uncertainty = update["alignment_uncertainty_ms"]
 
     async def control(self, kind):
+        if self.table is not None:
+            async with self.lock:
+                if kind in {"mute", "pause", "device_change"}:
+                    self.muted = True
+                    self.table.set_phone_muted(self.stream_id, True)
+                elif kind in {"unmute", "resume"}:
+                    self.muted = False
+                    self.tracker = PacketTracker()  # sample indices restart after a pause
+                    self.table.set_phone_muted(self.stream_id, False)
+            return
         async with self.lock:
             if kind in {"mute", "pause", "device_change"}:
                 await self.flush_turns()
@@ -511,6 +972,16 @@ class DevicePipeline:
                 self.anchor_reset = True
 
     async def finish(self):
+        if self.table is not None:
+            async with self.lock:
+                if self.closed:
+                    return
+                self.closed = True
+                self.speakers.clear()
+                self.engine.streams.pop(self.stream_id, None)
+                # The TableSession outlives its phones for a grace period (reconnections).
+                self.engine.table_phone_left(self)
+            return
         async with self.lock:
             if self.closed:
                 return
@@ -525,6 +996,16 @@ class DevicePipeline:
     async def abort(self):
         """Erase buffered material without finalizing another transcript."""
         self.erased = True
+        if self.table is not None:
+            async with self.lock:
+                was_closed, self.closed = self.closed, True
+                self.preroll.clear()
+                self.candidates.clear()
+                self.speakers.clear()
+                self.engine.streams.pop(self.stream_id, None)
+                if not was_closed:
+                    self.engine.table_phone_left(self)
+            return
         async with self.lock:
             self.closed = True
             for turn in [*self.turns.values(), *self.closing_turns.values()]:

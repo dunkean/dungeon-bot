@@ -352,6 +352,8 @@ class Utterance(Entity, Base):
     model_id: Mapped[str] = mapped_column(String(200), default="")
     timing_precision: Mapped[str] = mapped_column(String(20), default="segment")
     superseded_by: Mapped[str | None] = fk("utterances", nullable=True, ondelete="SET NULL")
+    # Whitelisted worker metadata (table pipeline): alternatives, speaker candidates, curation.
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class UtteranceSource(Entity, Base):

@@ -82,11 +82,33 @@ class WorkerSettings(BaseSettings):
     text_service_timeout_seconds: float = Field(3, gt=0, le=30)
     max_clipping: float = Field(0.01, ge=0, le=1)
     min_snr_db: float = 10
+    # Multi-phone "table" pipeline (docs/TABLE_PIPELINE.md). The first hello of a session picks
+    # the pipeline from its tuning (pipeline_mode); table_default_pipeline applies when the hello
+    # tuning has no pipeline_mode (older VM, lobby never tuned). Legacy by default so that a VM
+    # unaware of the table keeps the old behaviour; the local host and .env.example set "table".
+    # table_enabled=false forces the legacy per-phone pipeline everywhere (no table Whisper loaded).
+    table_enabled: bool = True
+    table_default_pipeline: Literal["table", "legacy"] = "legacy"
+    # Startup Whisper of the shared ASR scheduler (defaults = TableTuning); a lobby's tuning can
+    # reload it live (model / compute type / concurrency).
+    table_asr_model: Literal["large-v3-turbo", "large-v3", "medium", "small"] = "large-v3-turbo"
+    table_asr_compute_type: Literal["float16", "int8_float16"] = "float16"
+    table_asr_concurrency: int = Field(2, ge=1, le=4)
+    table_asr_device: str = "cuda"
+    max_table_sessions: int = Field(4, ge=1, le=16)
+    # A table whose phones all left stays alive this long (stream reconnections, code 1012),
+    # then it is flushed and closed. Bounded RAM only.
+    table_idle_close_seconds: float = Field(90, ge=2, le=600)
+    # Push-to-talk rules questions (/internal/transcribe).
+    transcribe_min_seconds: float = Field(0.3, ge=0.1, le=5)
+    transcribe_max_seconds: float = Field(30, ge=1, le=60)
 
     @model_validator(mode="after")
     def safe_mode(self):
         if self.anonymous_speaker_separate_cosine >= self.anonymous_speaker_match_cosine:
             raise ValueError("Anonymous speaker separation must be below the match threshold")
+        if self.transcribe_min_seconds >= self.transcribe_max_seconds:
+            raise ValueError("TRANSCRIBE_MIN_SECONDS must be below TRANSCRIBE_MAX_SECONDS")
         if self.vm_private_transport == "local_host":
             from urllib.parse import urlsplit
 

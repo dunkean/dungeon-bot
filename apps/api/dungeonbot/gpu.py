@@ -48,6 +48,22 @@ class GPUClient:
         response.raise_for_status()
         return response.json()
 
+    async def table_status(self, session_id, trace=False):
+        response = await self.http.post("/internal/table/status", json={"session_id": session_id, "trace": trace},
+                                        timeout=60 if trace else 15)
+        response.raise_for_status()
+        return response.json()
+
+    async def transcribe(self, pcm, session_id=None):
+        """Voice rules question: PCM16 16 kHz mono (0.3-30 s) -> {text, model_id, queue_ms, run_ms, audio_s}."""
+        import base64
+        payload = {"pcm": base64.b64encode(pcm).decode()}
+        if session_id:
+            payload["session_id"] = session_id
+        response = await self.http.post("/internal/transcribe", json=payload, timeout=40)
+        response.raise_for_status()
+        return response.json()
+
     async def enroll(self, pcm, person_id):
         response = await self.http.post(
             "/internal/enroll",

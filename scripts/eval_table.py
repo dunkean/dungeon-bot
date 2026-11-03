@@ -265,7 +265,7 @@ def loudest_phone(phones, owners, turns, seconds):
             "calibrated_per_speaker": {k: round(v[0] / max(1, v[1]), 2) for k, v in per.items()}}
 
 
-async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, skew_rng):
+async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, skew_rng, dump_dir=None):
     from dungeonbot_contracts.audio import AudioPacket
     from dungeonbot_worker import fusion as fusion_mod
     from dungeonbot_worker.adapters.voice import normalize
@@ -313,9 +313,21 @@ async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, sk
 
     fusion_mod.Fusion.fuse = recording_fuse
     gate_log = []
+    captured = []
     original_fuse_inner = recording_fuse
 
     def diagnosing_fuse(self, incoming):
+        captured.append({
+            "utterance_id": incoming.utterance_id, "stream_id": incoming.stream_id,
+            "start_ms": incoming.start_ms, "end_ms": incoming.end_ms, "text": incoming.text,
+            "model_id": incoming.model_id, "person_id": incoming.person_id,
+            "speaker_confidence": incoming.speaker_confidence, "overlap": incoming.overlap,
+            "quality": {k: v for k, v in incoming.quality.items() if isinstance(v, (int, float))},
+            "level_db": float(10 * np.log10(np.mean(np.square(incoming.audio.astype(np.float64))) + 1e-12)),
+            "embedding": None if incoming.embedding is None else [round(float(v), 5) for v in incoming.embedding],
+            "sources": [{k: v for k, v in s.items() if k in ("stream_id", "local_speaker_id", "source_start_sample",
+                                                         "source_end_sample", "snr_estimate")} for s in incoming.sources],
+        })
         # For each incoming final, log the gates against the best time-overlapping turn of another phone.
         best = None
         for current in self.recent:
@@ -460,6 +472,11 @@ async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, sk
                      # ASR quality alone: each speaker read only from their OWN phone (oracle routing)
                      "own_phone_oracle": round(own_err / max(1, tot_ref), 3)}
     report["loudest_phone"] = loudest_phone(phones, owners, turns, seconds)
+    if dump_dir:
+        dump_dir.mkdir(parents=True, exist_ok=True)
+        (dump_dir / f"{phone_dir.parent.name}_{phone_dir.name}.json").write_text(json.dumps({
+            "owners": owners, "seconds": seconds, "candidates": [c["person_id"] for c in candidates],
+            "enrolled_spans": enrolled_spans, "evidence": captured}, ensure_ascii=False))
     return report
 
 
@@ -472,6 +489,7 @@ async def main():
     ap.add_argument("--scenarios", nargs="+", default=["nominal", "messy"])
     ap.add_argument("--minutes", type=float, default=0)
     ap.add_argument("--output", type=Path)
+    ap.add_argument("--dump-dir", type=Path, help="save every pre-fusion final for offline fusion replay")
     a = ap.parse_args()
 
     from types import SimpleNamespace
@@ -491,7 +509,8 @@ async def main():
             refs[js.stem] = json.loads(js.read_text())["segments"]
         for scenario in a.scenarios:
             report = {"meeting": meeting, "scenario": scenario,
-                      **await run_scenario(engine, config, a.table / meeting / scenario, turns, refs, a.minutes, rng)}
+                      **await run_scenario(engine, config, a.table / meeting / scenario, turns, refs, a.minutes, rng,
+                                                 a.dump_dir)}
             print(json.dumps(report, ensure_ascii=False), flush=True)
             reports.append(report)
             if a.output:

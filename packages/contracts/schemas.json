@@ -222,6 +222,11 @@
             "title": "End Ms",
             "type": "number"
           },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
           "model_id": {
             "title": "Model Id",
             "type": "string"
@@ -782,6 +787,11 @@
             "title": "End Ms",
             "type": "number"
           },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
           "model_id": {
             "title": "Model Id",
             "type": "string"
@@ -1061,6 +1071,11 @@
       "end_ms": {
         "title": "End Ms",
         "type": "number"
+      },
+      "metadata": {
+        "additionalProperties": true,
+        "title": "Metadata",
+        "type": "object"
       },
       "model_id": {
         "title": "Model Id",
