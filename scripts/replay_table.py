@@ -228,8 +228,21 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
     # 2) Live replay
     session_id = f"replay-{meeting}-{scenario}"
     sink = Collector(session_id)
+    curation_factory = None
+    if args.curation:
+        # real cloud curation (Haiku = fast tier, Sonnet = --set cur_tier=smart); key from ANTHROPIC_API_KEY
+        from dungeonbot_contracts.llm import LLMClient, LLMConfig
+        from dungeonbot_worker.curation import CurationBatcher
+
+        client = LLMClient(LLMConfig.from_env())
+        if not client.enabled:
+            raise SystemExit("--curation needs ANTHROPIC_API_KEY in the environment")
+
+        def curation_factory(table):
+            return CurationBatcher(table.session_id, client, publish=table.publish_curation, tuning=table.tuning)
     deps = TableDeps(config=None, embedding=embedding, vad_factory=build_vad_factory(args.vad), scheduler=scheduler,
-                     emit=sink.emit, next_revision_peek=sink.peek, curation_factory=None, classify_fallback=None)
+                     emit=sink.emit, next_revision_peek=sink.peek, curation_factory=curation_factory,
+                     classify_fallback=None)
     session = TableSession(session_id, tuning, deps)
     stream_owner = {}
     rng = np.random.default_rng(7)
@@ -319,6 +332,7 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
     status = session.status()
     tick_cpu = [status["latency"].get("tick_cpu_ms_p50"), status["latency"].get("tick_cpu_ms_p95")]
     await session.close(erase=False)  # flush: closes the open tracks, awaits their ASR
+    curation_metrics = session.batcher.metrics() if getattr(session, "batcher", None) is not None else None
     elapsed = time.perf_counter() - started
     asr_metrics = scheduler.metrics()
     await scheduler.close()
@@ -423,6 +437,9 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
     report["wer"] = {"overall": round(tot_err / max(1, tot_ref), 3), "per_speaker": wer, "ref_words": tot_ref,
                      "meaningful": args.asr != "mock"}
     report["text_quality"] = text_quality(refs, owners, turns, texts, seconds)
+    if args.curation:
+        report["curation"] = curated_report(sink.events, texts, refs, owners, turns, seconds, curation_metrics,
+                                            in_enrollment, report)
 
     # latency / load
     lags = [u["metadata"]["timing"]["speech_end_lag_ms"] for u in utts
@@ -448,6 +465,48 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
                                  "text": u["text"],
                                  "alternatives": (u.get("metadata") or {}).get("alternatives")} for u in utts]
     return report
+
+
+def curated_report(events, texts, refs, owners, turns, seconds, metrics, in_enrollment, report) -> dict:
+    """Same text / attribution metrics on the LLM-curated version (last utterance.classification per utterance)."""
+    cls: dict[str, dict] = {}
+    for ev in events:
+        if ev["event_type"] == "utterance.classification" and ev.get("utterance_id"):
+            cls[ev["utterance_id"]] = ev
+    curated, kept, examples = [], [], []
+    cats, discards, changed_speaker = Counter(), 0, 0
+    for u in texts:
+        ev = cls.get(u["utterance_id"])
+        interp = (ev or {}).get("interpretation") or {}
+        cur = ((ev or {}).get("metadata") or {}).get("curation") or {}
+        clean = interp.get("clean_text") or u["text"]
+        person = (ev or {}).get("person_id", u.get("person_id"))
+        row = {**u, "text": clean, "person_id": person}
+        curated.append(row)
+        if ev is not None:
+            cats[interp.get("category")] += 1
+            changed_speaker += bool(cur.get("speaker_changed"))
+        if cur.get("discard"):
+            discards += 1
+        else:
+            kept.append(row)
+        if ev is not None and clean != u["text"] and len(examples) < 12:
+            examples.append({"raw": u["text"][:200], "curated": clean[:200], "discard": bool(cur.get("discard"))})
+    tally = Counter()
+    for u in curated:
+        spk, _ = majority_speaker(turns, u["start_ms"] / 1000, u["end_ms"] / 1000)
+        if spk is None or in_enrollment(u, spk):
+            continue
+        pid = u.get("person_id")
+        tally["correct" if pid == spk else "unknown" if pid is None else "wrong"] += 1
+    n = sum(tally.values()) or 1
+    return {"classified": sum(1 for u in texts if u["utterance_id"] in cls), "utterances": len(texts),
+            "text_quality": text_quality(refs, owners, turns, curated, seconds),
+            "text_quality_kept": text_quality(refs, owners, turns, kept, seconds),
+            "attribution_correct": round(tally["correct"] / n, 3),
+            "attribution_correct_before": report["attribution"]["correct"],
+            "speaker_changes": changed_speaker, "discarded": discards, "categories": dict(cats),
+            "metrics": metrics, "examples": examples}
 
 
 def text_quality(refs, owners, turns, texts, seconds, edge_s: float = 0.15) -> dict:
@@ -533,6 +592,8 @@ async def main():
     ap.add_argument("--preset", default=None)
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="TableTuning override")
     ap.add_argument("--dump-text", action="store_true", help="include the hypotheses in the JSON report")
+    ap.add_argument("--curation", action="store_true",
+                    help="real LLM curation (ANTHROPIC_API_KEY; Haiku, or Sonnet with --set cur_tier=smart)")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     args.enroll = args.enroll == "yes" or (args.enroll == "auto" and args.embedding != "mock")
@@ -547,6 +608,8 @@ async def main():
                                               "duplicate_time_share", "attribution", "wer", "text_quality",
                                               "latency", "asr_load")
                        if k in report}
+            if "curation" in report:
+                summary["curation"] = {k: v for k, v in report["curation"].items() if k != "examples"}
             print(json.dumps(summary, ensure_ascii=False), flush=True)
             reports.append(report)
             if args.output:
