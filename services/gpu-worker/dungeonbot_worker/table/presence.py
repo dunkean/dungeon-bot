@@ -61,6 +61,7 @@ COMOD_MIN_FRAMES = 8
 COMOD_MIN_SNR_DB = 3.0
 COMOD_MIN_MODULATION_DB = 2.0
 COMOD_RATIO = 0.5            # std(level difference) < 0.5 x std(levels) -> one source
+PROFILE_TEMPERATURE_DB = 3.0  # profile method: softmax(-mean squared dB distance / (2 T^2))
 
 
 def log_error(y: np.ndarray, yhat: np.ndarray) -> np.ndarray:
@@ -156,6 +157,9 @@ class PresenceModel:
         self.comodulation_vetoes = 0
         self.learned_tracks = 0
         self._last_noise: np.ndarray | None = None
+        self._prof = np.full((100, 0), np.nan)
+        self._prof_n = 0
+        self._prof_gap = 0
 
     # -- structure -----------------------------------------------------------------------------------
 
@@ -236,7 +240,11 @@ class PresenceModel:
         geometry, _ = self.matrices()
         if not geometry.size:
             return geometry
-        eff = geometry + self.phone_gain_db()[None, :]
+        gain = self.phone_gain_db()[None, :]
+        # calibrated rows are stored as MEASURED (phone gains included): adding today's gain estimate
+        # (noise floors keep moving) would drift them away from what the phones actually report
+        fixed = np.array([p in self.calibrated for p in self.people], dtype=bool)[:, None]
+        eff = geometry + np.where(fixed, 0.0, gain)
         return eff - eff.max(axis=1, keepdims=True)
 
     def gains_linear(self) -> np.ndarray:
@@ -429,18 +437,26 @@ class PresenceModel:
         top = max(v for v, _ in out.values())
         return {phone: (value - top, ok) for phone, (value, ok) in out.items()}
 
-    def learn(self, person: str, levels: dict[str, tuple[float, float]], frames: int) -> bool:
-        """Update a person's row (and the phone gains) from one confidently attributed track."""
+    def learn(self, person: str, levels: dict[str, tuple[float, float]], frames: int,
+              voice_confirmed: bool = False) -> bool:
+        """Update a person's row (and the phone gains) from one confidently attributed track.
+
+        Calibrated rows only move when the voiceprint confirmed the speaker (diarization and phone
+        positioning complement each other: the voice says WHO when a phone was moved, the new levels
+        then teach presence where that person now is) or when presence_learn_calibrated is on."""
         lr = float(self.tuning.presence_learning_rate)
         if person not in self.people or frames <= 0 or lr <= 0:
             return False
+        if person in self.calibrated and not (voice_confirmed or getattr(self.tuning, "presence_learn_calibrated", False)):
+            return False  # calibrated rows stay as measured (online learning drifted on its own errors)
         rel = {p: v for p, v in self.measured(levels).items() if p in self.phones}
         reliable = {p: v for p, (v, ok) in rel.items() if ok}
         if len(reliable) < 1 or (len(self.phones) > 1 and len(reliable) < 2 and len(rel) < 2):
             return False
         i = self.people.index(person)
         geometry, counts = self.matrices()
-        gain = self.phone_gain_db()
+        calibrated = person in self.calibrated
+        gain = np.zeros(len(self.phones)) if calibrated else self.phone_gain_db()
         strength = float(self.tuning.presence_prior_strength)
         eff = geometry[i] + gain
         ref_phone = max(reliable, key=reliable.get)
@@ -451,7 +467,7 @@ class PresenceModel:
         owns = any(owner == person for owner in self.owners.values())
         priorness = float(np.mean(strength / (strength + counts[i])))
         residuals = {p: reliable[p] - model_rel[self.phones.index(p)] for p in reliable}
-        if owns and len(residuals) >= 2 and priorness > 0.05:
+        if owns and not calibrated and len(residuals) >= 2 and priorness > 0.05:
             mean = float(np.mean(list(residuals.values())))
             for phone, err in residuals.items():
                 n = self._gain_count.get(phone, 0.0)
@@ -461,7 +477,7 @@ class PresenceModel:
                 self._gain_speech[phone] = current + rate * (target - current)
                 self._gain_count[phone] = n + priorness
             gain = self.phone_gain_db()
-        # 2) the row itself: geometry target = measured - phone gain (relative levels; censored cells)
+        # 2) the row itself (calibrated rows: no gain term, see effective_db): geometry target = measured - phone gain (relative levels; censored cells)
         #    Count-weighted average while the cell is young, then an EMA: the count saturates at
         #    strength / learning_rate frames, so the rate per track never falls below
         #    ~frames * learning_rate / strength (presence_learning_rate = tracking speed).
@@ -497,7 +513,7 @@ class PresenceModel:
         if person not in self.people:
             self.people.append(person)
             self._invalidate()
-        gain = self.phone_gain_db()
+        gain = np.zeros(len(self.phones))  # stored as measured (see effective_db)
         strength = float(self.tuning.presence_prior_strength)
         count = CALIBRATION_FACTOR * strength
         row: dict[str, list[float]] = {}
@@ -517,6 +533,96 @@ class PresenceModel:
         self.calibrated.setdefault(person, set()).add(style or "player")
         self._invalidate()
         return {phone: round(float(v), 1) for phone, (v, _) in rel.items()}
+
+    def profile_posterior(self, levels: dict[str, tuple[float, float]], temperature_db: float = 3.0
+                          ) -> dict[str, float]:
+        """Utterance-level identity from the median level profile of a whole track (nearest row).
+
+        {phone: (median level dB, median noise dB)} -> posterior over people. The profile (speech power
+        above the floor, relative to its loudest phone) is compared to each person's expected row
+        (effective_db, same reference: their loudest phone among the measured ones) by the RMS dB
+        distance over reliable phones; softmax(-d^2 / (2 T^2)). Integrating over the whole track is
+        much more robust than per-frame fits (one 20 ms frame is mostly syllable noise).
+        """
+        rel = {p: v for p, v in self.measured(levels).items() if p in self.phones}
+        reliable = [p for p, (_, ok) in rel.items() if ok]
+        if len(reliable) < 2 or not self.people:
+            return {}
+        idx = [self.phones.index(p) for p in reliable]
+        obs = np.array([rel[p][0] for p in reliable])
+        obs = obs - obs.max()
+        eff = self.effective_db()[:, idx]
+        eff = eff - eff.max(axis=1, keepdims=True)
+        dist2 = ((eff - obs[None, :]) ** 2).mean(axis=1)
+        logits = -dist2 / (2.0 * temperature_db ** 2)
+        logits -= logits.max()
+        post = np.exp(logits)
+        post /= post.sum()
+        return {person: float(p) for person, p in zip(self.people, post, strict=True)}
+
+    def estimate_profile(self, power: np.ndarray, noise: np.ndarray, mask: np.ndarray, speech: bool,
+                         window: int) -> FrameEstimate:
+        """Profile method: median per-phone speech level over the last `window` speech frames, compared
+        to each person's expected row (nearest profile). One speaker per frame; robust because a 20 ms
+        frame is mostly syllable noise while a 0.3-1 s profile is mostly geometry.
+
+        Speech level = power above the noise floor (dB), like calibration (`measured`). Frames are kept
+        only while speech goes on; a silence longer than the window empties the history.
+        """
+        self.frames += 1
+        power = np.asarray(power, dtype=np.float64)
+        noise = np.asarray(noise, dtype=np.float64)
+        mask = np.asarray(mask, dtype=bool) & np.isfinite(power) & np.isfinite(noise) & (noise > 0)
+        if self._prof.shape[1] != len(self.phones):
+            self._prof = np.full((100, len(self.phones)), np.nan)
+            self._prof_n = 0
+            self._prof_gap = 0
+        if not speech:
+            self._prof_gap += 1
+            if self._prof_gap > window:
+                self._prof_n = 0
+            return FrameEstimate(False)
+        self._prof_gap = 0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            excess = 10.0 * np.log10(np.maximum(power - noise, 0.1 * noise))
+            reliable = (power / noise) >= 10 ** (RELIABLE_SNR_DB / 10)
+        row = np.where(mask & reliable, excess, np.nan)
+        self._prof[self._prof_n % 100] = row
+        self._prof_n += 1
+        if not self.people or not mask.any():
+            return FrameEstimate(True, {ANON: {None: 1.0}})
+        k = max(1, min(int(window), self._prof_n, 100))
+        recent = self._prof[[(self._prof_n - 1 - i) % 100 for i in range(k)]]
+        count = np.isfinite(recent).sum(axis=0)
+        cols = count >= max(1, k // 3)
+        options = [*self.people, None]
+        if cols.sum() < 2:
+            if cols.sum() == 1 and len(self.phones) == 1:
+                return FrameEstimate(True, {self.people[0]: {self.people[0]: 1.0}}) if len(self.people) == 1 \
+                    else FrameEstimate(True, {ANON: {o: 1.0 / len(options) for o in options}})
+            return FrameEstimate(True, {ANON: {o: 1.0 / len(options) for o in options}})
+        with np.errstate(all="ignore"):
+            prof = np.nanmedian(recent[:, cols], axis=0)
+        prof = prof - prof.max()
+        eff = self.effective_db()[:, cols]
+        eff = eff - eff.max(axis=1, keepdims=True)
+        dist2 = ((eff - prof[None, :]) ** 2).mean(axis=1)
+        logits = -dist2 / (2.0 * PROFILE_TEMPERATURE_DB ** 2)
+        logits -= logits.max()
+        post = np.exp(logits)
+        post /= post.sum()
+        best = int(np.argmax(post))
+        snr_best = float(np.nanmax(10.0 * np.log10(np.where(mask, power / noise, np.nan))))
+        estimate = FrameEstimate(True)
+        posterior = {**{p: float(v) for p, v in zip(self.people, post, strict=True)}, None: 0.0}
+        if snr_best < self.tuning.presence_min_snr_db:
+            estimate.active[ANON] = posterior
+            return estimate
+        person = self.people[best]
+        estimate.active[person] = posterior
+        estimate.shares = {person: float(post[best])}
+        estimate.snr_db = {person: snr_best}
+        return estimate
 
     def reset(self, person: str | None = None) -> None:
         """Back to the prior (one person, or everybody and the phone gains)."""

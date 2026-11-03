@@ -103,6 +103,10 @@ def table_environment(env, *, demo=False):
     env.setdefault("TABLE_ASR_CONCURRENCY", "1" if demo else "2")
     env.setdefault("TABLE_ASR_DEVICE", "cpu" if demo else "cuda")
     env.setdefault("TRANSCRIBE_MAX_SECONDS", "30")
+    # Durable session archive on this PC (audio + raw/curated transcripts + decisions); the lobby can
+    # switch it off. DUNGEONBOT_ARCHIVE=off disables it entirely.
+    if env.get("DUNGEONBOT_ARCHIVE", "").strip().lower() not in {"off", "0", "false"} and not demo:
+        env.setdefault("TABLE_ARCHIVE_DIR", str(Path.home() / "dungeonbot-archive"))
     return env
 
 

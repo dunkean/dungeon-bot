@@ -189,6 +189,12 @@ class IdentityResolver:
                 source = presence_source
             else:
                 source = "voiceprint"
+        if winner is None and getattr(tuning, "id_always_attribute", True) and people:
+            # no unknown speakers at a table (GM NPC voices / imitations are someone at the table): the
+            # most likely person gets it, with its low confidence (curation and the GM can fix it)
+            ranked_people = [i for i in order if options[i] is not None]
+            if ranked_people:
+                winner = options[ranked_people[0]]
         confidence = float(post[options.index(winner)]) if winner in options else 0.0
         speakers = []
         for i in order[:3]:

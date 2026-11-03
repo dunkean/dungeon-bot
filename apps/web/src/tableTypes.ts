@@ -47,12 +47,16 @@ export type ClientTuning = {
   capture_noise_suppression: boolean;
   capture_auto_gain: boolean;
   rag_voice_max_s: number;
+  archive_enabled: boolean;
+  archive_audio: boolean;
 };
 export const DEFAULT_CLIENT_TUNING: ClientTuning = {
   capture_echo_cancellation: false,
   capture_noise_suppression: false,
   capture_auto_gain: false,
   rag_voice_max_s: 15,
+  archive_enabled: true,
+  archive_audio: true,
 };
 export function pickClientTuning(source: unknown): ClientTuning {
   const data = (source && typeof source === "object" ? source : {}) as Record<
@@ -72,6 +76,8 @@ export function pickClientTuning(source: unknown): ClientTuning {
       Number.isFinite(max) && max >= 3 && max <= 30
         ? max
         : DEFAULT_CLIENT_TUNING.rag_voice_max_s,
+    archive_enabled: flag("archive_enabled"),
+    archive_audio: flag("archive_audio"),
   };
 }
 export type CaptureConstraints = {

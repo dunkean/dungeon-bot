@@ -96,6 +96,9 @@ class WorkerSettings(BaseSettings):
     table_asr_concurrency: int = Field(2, ge=1, le=4)
     table_asr_device: str = "cuda"
     max_table_sessions: int = Field(4, ge=1, le=16)
+    # Durable session archive (table pipeline): audio per phone + raw/curated transcripts + decisions.
+    # Empty = disabled whatever the lobby tuning says. The local host sets it (~/dungeonbot-archive).
+    table_archive_dir: str = ""
     # A table whose phones all left stays alive this long (stream reconnections, code 1012),
     # then it is flushed and closed. Bounded RAM only.
     table_idle_close_seconds: float = Field(90, ge=2, le=600)

@@ -29,7 +29,7 @@ import { LobbyRoles } from "./LobbyRoles";
 import { LocalAssistant } from "./LocalAssistant";
 import { KnowledgeSelect } from "./Knowledge";
 import { TableConsole } from "./TableConsole";
-import { CalibrationBanner } from "./Calibration";
+import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { UtteranceDetails } from "./UtteranceDetails";
 import {
@@ -1274,6 +1274,11 @@ function SessionPage({
           <Icon name="compass" size={66} />
         </span>
       </section>
+      <RecordingNotice
+        enabled={clientTuning.archive_enabled}
+        audio={clientTuning.archive_audio}
+        live={s.status === "LIVE"}
+      />
       <CalibrationBanner session={s} />
       <div className="session-presence">
         <span>

@@ -53,7 +53,7 @@ async def test_tuning_get_put_preset_validation_and_persisted_diff(app, client):
     first = (await client.get(base)).json()
     assert first["defaults_changed"] == [] and first["tuning"]["asr_streams"] == 2
     assert set(first["client"]) == {"capture_echo_cancellation", "capture_noise_suppression",
-                                    "capture_auto_gain", "rag_voice_max_s"}
+                                    "capture_auto_gain", "rag_voice_max_s", "archive_enabled", "archive_audio"}
 
     response = await client.put(base, json={"patch": {"seg_silence_ms": 400, "rag_voice_max_s": 20}})
     assert response.status_code == 200, response.text
@@ -65,9 +65,9 @@ async def test_tuning_get_put_preset_validation_and_persisted_diff(app, client):
         stored = (await db.get(m.Session, session_id)).settings_json["table_tuning"]
     assert stored == {"seg_silence_ms": 400, "rag_voice_max_s": 20}
 
-    # Non-live field: the response says the microphones must reconnect.
+    # Non-live ASR field: the connected worker decides; a model reload does not reconnect the mics.
     assert (await client.put(base, json={"patch": {"asr_beam_size": 3, "asr_compute_type": "int8_float16"}})
-            ).json()["reconnect"] is True
+            ).json()["reconnect"] is False
     # A preset replaces everything, then the patch is applied on top.
     preset = (await client.put(base, json={"preset": "latence", "patch": {"cur_batch_max": 4}})).json()
     assert preset["tuning"]["asr_streams"] == 1 and preset["tuning"]["cur_batch_max"] == 4
@@ -122,7 +122,8 @@ async def test_tuning_push_to_the_worker_ledger_event_and_offline_modes(app, cli
     event = (await events_of(client, session_id, "table.tuning"))[-1]["payload"]
     assert event["tuning"]["asr_streams"] == 3
     assert event["client"] == {"capture_echo_cancellation": False, "capture_noise_suppression": True,
-                               "capture_auto_gain": False, "rag_voice_max_s": 15}
+                               "capture_auto_gain": False, "rag_voice_max_s": 15,
+                               "archive_enabled": True, "archive_audio": True}
 
     # No change -> no new ledger event.
     count = len(await events_of(client, session_id, "table.tuning"))

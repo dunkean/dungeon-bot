@@ -245,8 +245,58 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
     tick_cpu: list[float] = []
     if args.speed > 0:
         await session.start()  # live tick task
+
+    # 1b) Simulated lobby introduction round (calibration): every owner talks alone for
+    # --calibrate seconds before the game, taken from their solo speech outside the evaluated window.
+    prefix = 0
+    cal_marks: dict[int, tuple[str, str]] = {}   # packet offset -> (op, owner)
+    calibration_report = []
+    if args.calibrate > 0:
+        solos_all = solo_segments(turns_all, 1.0)
+        pool = [t for t in solos_all if t[0] >= seconds + 1] if args.minutes else solos_all
+        gap = np.random.default_rng(3).normal(0, 4, int(0.6 * FS)).astype(np.int16)
+        pieces = {o: [] for o in owners}
+        cursor = 0
+        for owner in owners:
+            spans, got = [], 0.0
+            for s, e, k in pool:
+                if k != owner or got >= args.calibrate:
+                    continue
+                take = min(e - s, args.calibrate - got)
+                spans.append((s, s + take))
+                got += take
+            if not spans:
+                continue
+            for o in owners:
+                pieces[o].append(gap)
+            cursor += len(gap)
+            cal_marks[cursor] = ("start_step", owner)
+            for s, e in spans:
+                a, b = int(s * FS), int(e * FS)
+                b = a + (b - a) // PACKET * PACKET
+                for o in owners:
+                    pieces[o].append(full[o][a:b])
+                cursor += b - a
+            cal_marks[cursor] = ("end_step", owner)
+        if cursor:
+            for o in owners:
+                pieces[o].append(gap)
+            cursor += len(gap)
+            prefix = cursor
+            full = {o: np.concatenate([*pieces[o], full[o][:length]]) for o in owners}
+
+    def calibration_op(op: str, owner: str) -> None:
+        if op == "start_step":
+            session.calibration({"op": "start_step", "step_id": f"cal-{owner}", "person_id": owner, "style": "player"})
+        else:
+            while session.pump():
+                pass
+            calibration_report.append(session.calibration({"op": "end_step", "step_id": f"cal-{owner}"}))
+
     started = time.perf_counter()
-    for offset in range(0, length - PACKET + 1, PACKET):
+    for offset in range(0, prefix + length - PACKET + 1, PACKET):
+        if offset in cal_marks:
+            calibration_op(*cal_marks[offset])
         for owner in owners:
             sid = f"phone-{owner}"
             pcm = full[owner][offset: offset + PACKET].astype("<i2").tobytes()
@@ -275,8 +325,14 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
 
     # 3) Scoring (last revision of every utterance.final)
     finals: dict[str, dict] = {}
+    prefix_ms = prefix * 1000 / FS
     for ev in sink.events:
         if ev["event_type"] == "utterance.final":
+            if prefix_ms:
+                if ev["end_ms"] <= prefix_ms:      # calibration speech, not scored
+                    finals.pop(ev["utterance_id"], None)
+                    continue
+                ev = {**ev, "start_ms": max(0.0, ev["start_ms"] - prefix_ms), "end_ms": ev["end_ms"] - prefix_ms}
             finals[ev["utterance_id"]] = ev
     utts = sorted(finals.values(), key=lambda ev: ev["start_ms"])
     texts = [u for u in utts if u["text"].strip()]
@@ -286,6 +342,8 @@ async def replay(args, meeting: str, scenario: str, turns_all, refs) -> dict:
         "replay_rtf": round(elapsed / seconds, 3), "tuning_overrides": args.set, "preset": args.preset,
         "layout": {k: layout[k] for k in ("phone_note", "phone_gain_db", "rt60", "owner_is_closest") if k in layout},
         "voiceprints": len(candidates),
+        "calibration": [{k: r.get(k) for k in ("person_id", "ok", "reason", "speech_s", "snr_db", "best_stream_id",
+                                               "voiceprint")} for r in calibration_report],
     }
     counters = status.get("counters", {})
     report["utterances"] = {"finals": len(utts), "with_text": len(texts),
@@ -405,6 +463,8 @@ async def main():
     ap.add_argument("--enroll", choices=["auto", "yes", "no"], default="auto",
                     help="voiceprints from solo speech; auto = only with a real embedding (MockEmbedding is a "
                          "spectral fixture, not biometric: its 'voiceprints' would overrule presence at random)")
+    ap.add_argument("--calibrate", type=float, default=0,
+                    help="simulate the lobby introduction round: N s of solo speech per owner before the game")
     ap.add_argument("--phones", type=int, default=0, help="use the first N phones only")
     ap.add_argument("--minutes", type=float, default=0)
     ap.add_argument("--speed", type=float, default=0, help="1 = real time, 0 = as fast as possible")

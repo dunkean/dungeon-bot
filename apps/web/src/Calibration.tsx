@@ -59,6 +59,33 @@ function ownPersonId(session: Session): string | null {
   );
 }
 
+/* ============================== phones: recording notice ============================== */
+
+/** Shown to every participant while the lobby archives the game (tuning archive_enabled). */
+export function RecordingNotice({
+  enabled,
+  audio,
+  live,
+}: {
+  enabled: boolean;
+  audio: boolean;
+  live: boolean;
+}) {
+  if (!enabled) return null;
+  return (
+    <section className="recording-notice" role="note" aria-label="Enregistrement de la partie">
+      <span className="rn-dot" aria-hidden="true" />
+      <span>
+        {live ? "Partie enregistrée" : "Cette partie sera enregistrée"} :{" "}
+        {audio ? "le son de chaque téléphone, " : ""}les transcriptions (brutes et
+        corrigées) et l’attribution des locuteurs sont conservés sur le PC de
+        calcul du MJ pour analyse. Le MJ peut couper l’enregistrement ; l’effacement
+        de la partie supprime tout.
+      </span>
+    </section>
+  );
+}
+
 /* ============================== phones: banner ============================== */
 
 export function CalibrationBanner({ session }: { session: Session }) {

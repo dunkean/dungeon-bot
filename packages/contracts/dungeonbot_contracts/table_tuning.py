@@ -32,6 +32,7 @@ GROUPS: list[dict[str, str]] = [
     {"key": "curation", "label": "Curation LLM", "help": "Correction, tri jeu / hors-jeu (Haiku)."},
     {"key": "rag", "label": "Règles / RAG", "help": "Questions de règles et agent documentaire."},
     {"key": "calibration", "label": "Calibration", "help": "Tour de présentation en début de partie."},
+    {"key": "archive", "label": "Archive", "help": "Enregistrement de la partie sur le PC de calcul."},
     {"key": "debug", "label": "Diagnostic", "help": "Traces pour l'analyse hors ligne."},
 ]
 
@@ -123,6 +124,16 @@ class TableTuning(BaseModel):
     noise_window_s: int = Field(20, ge=5, le=120, json_schema_extra=meta(
         "presence", "Fenêtre bruit de fond", "Durée pour estimer le bruit de fond de chaque téléphone.",
         unit="s", step=5))
+    presence_method: Literal["profile", "fit"] = Field("profile", json_schema_extra=meta(
+        "presence", "Méthode", "profile = profil de niveaux sur une fenêtre glissante comparé aux profils "
+        "calibrés (robuste, un locuteur à la fois) ; fit = décomposition trame par trame (détecte les "
+        "chevauchements, plus instable)."))
+    presence_window_frames: int = Field(25, ge=5, le=100, json_schema_extra=meta(
+        "presence", "Fenêtre du profil", "Trames de 20 ms (méthode profile) : plus long = plus fiable, "
+        "plus lent à suivre un changement de locuteur.", step=5))
+    presence_learn_calibrated: bool = Field(False, json_schema_extra=meta(
+        "presence", "Adapter les joueurs calibrés", "Coupé : les profils mesurés au tour de présentation "
+        "restent figés (l'apprentissage en partie dérivait sur ses propres erreurs)."))
     presence_smoothing_frames: int = Field(5, ge=1, le=25, json_schema_extra=meta(
         "presence", "Lissage", "Trames de 20 ms moyennées avant d'estimer qui parle.", step=1))
     presence_active_share: float = Field(0.3, ge=0.05, le=0.9, json_schema_extra=meta(
@@ -184,6 +195,9 @@ class TableTuning(BaseModel):
         "identity", "Poids de l'empreinte", "Dans la décision combinée empreinte × présence.", step=0.1))
     id_presence_weight: float = Field(1.0, ge=0, le=5, json_schema_extra=meta(
         "identity", "Poids de la présence", "Dans la décision combinée empreinte × présence.", step=0.1))
+    id_always_attribute: bool = Field(True, json_schema_extra=meta(
+        "identity", "Toujours attribuer", "Pas d'inconnu à la table : une réplique douteuse va au joueur le "
+        "plus probable (confiance basse affichée) au lieu de rester anonyme."))
     id_session_styles: bool = Field(True, json_schema_extra=meta(
         "identity", "Voix de calibration", "Utilise les voix joueur/personnage enregistrées au tour de "
         "présentation (en mémoire, effacées en fin de partie)."))
@@ -225,6 +239,17 @@ class TableTuning(BaseModel):
         step=1))
     cal_styles: Literal["player", "player_character"] = Field("player_character", json_schema_extra=meta(
         "calibration", "Voix demandées", "player_character = voix du joueur puis voix du personnage."))
+
+    # --- archive ----------------------------------------------------------------------------------
+    archive_enabled: bool = Field(True, json_schema_extra=meta(
+        "archive", "Archiver la partie", "Garde sur le PC de calcul les transcriptions brutes et corrigées, les "
+        "décisions de locuteur et (si activé) le son. Annoncé aux joueurs dans le lobby.", live=False, client=True))
+    archive_audio: bool = Field(True, json_schema_extra=meta(
+        "archive", "Enregistrer le son", "Un fichier WAV par téléphone (~115 Mo par heure et par téléphone), pour "
+        "une analyse ou une passe de transcription ultérieure.", live=False, client=True))
+    archive_decisions: bool = Field(True, json_schema_extra=meta(
+        "archive", "Archiver les décisions", "Scores de présence, empreinte vocale et choix du locuteur pour chaque "
+        "réplique, plus un instantané du modèle de présence toutes les 10 s (quelques Mo par partie)."))
 
     # --- debug ------------------------------------------------------------------------------------
     debug_trace: bool = Field(False, json_schema_extra=meta(

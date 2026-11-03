@@ -208,6 +208,16 @@ class SessionPipeline:
                 self.fusions.pop(session_id, None)
         for session_id in sessions:
             await self.erase_table(session_id)
+        if streams or person_ids:
+            # stream / person erasure: the archive of every affected table is deleted (audio and texts mix
+            # all the phones and speakers of the lobby, nothing can be kept selectively)
+            for session_id, table in list(self.tables.items()) + list(self.retiring.items()):
+                if session_id in sessions:
+                    continue
+                touched = any(str(s) in getattr(table, "phones", {}) for s in streams) or any(
+                    str(p) in getattr(table, "people", []) for p in person_ids)
+                if touched and hasattr(table, "erase_archive"):
+                    table.erase_archive()
         return {"erased": True}
 
     # --- table pipeline -----------------------------------------------------------------------------
@@ -248,7 +258,18 @@ class SessionPipeline:
             next_revision_peek=lambda utterance_id: self.revisions.get(utterance_id, 0),
             curation_factory=partial(self.curation_factory, session_id),
             classify_fallback=partial(self.classify_fallback, session_id),
+            archive_factory=partial(self.archive_factory, session_id),
         )
+
+    def archive_factory(self, session_id, table):
+        """Durable archive on this PC when TABLE_ARCHIVE_DIR is set (local host default), else None."""
+        root = (self.config.table_archive_dir or "").strip()
+        if not root:
+            return None
+        from .table.archive import SessionArchive
+
+        tuning = table.tuning
+        return SessionArchive(root, session_id, audio=bool(tuning.archive_audio))
 
     async def open_table(self, hello, tuning):
         session_id, stream_id = hello["session_id"], hello["stream_id"]

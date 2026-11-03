@@ -111,7 +111,8 @@ async def test_real_sockets_pcm_event_ack_reconnect_and_revocation(app, client, 
         _env_file=None, app_mode="demo", service_secret="local-worker-secret", worker_event_key=Fernet.generate_key().decode(),
         event_spool_dir=str(tmp_path / "spool"), vm_url="http://127.0.0.1:1", vm_private_transport="local_host",
         asr_backend="mock", diar_backend="mock", embedding_backend="mock", llm_provider="disabled",
-    ))
+                table_enabled=False,  # this test covers the legacy per-phone transport (partials from mock ASR)
+            ))
     async with serving(app) as api_port, serving(worker, lifespan="on") as worker_port:
         bridge = Bridge(f"http://127.0.0.1:{worker_port}", "local-worker-secret", demo=True)
         host_port_sock = socket.socket()

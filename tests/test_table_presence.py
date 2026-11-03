@@ -118,7 +118,7 @@ def test_sparsity_prevents_phantom_overlap_with_wrong_prior():
 
 def test_phone_pushed_away_then_learning_adapts():
     table = Table()
-    pm = model(presence_learning_rate=0.05)
+    pm = model(presence_learning_rate=0.05, presence_learn_calibrated=True)
     calibrate_all(pm, table)
     # A pushes their phone away: A is now closest to B's phone
     moved = GEOMETRY.copy()

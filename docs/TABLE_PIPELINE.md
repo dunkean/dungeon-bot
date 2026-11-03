@@ -452,3 +452,26 @@ without owner are only columns.
    real Whisper: duplicates, coverage, WER, attribution, latency, GPU load for 4 and 7 phones.
 3. Friday: live tuning from the console, order: capture -> transcription quality / lag ->
    presence / attribution -> curation -> RAG.
+
+
+## 14. Durable session archive (added 2026-11-03)
+
+`services/gpu-worker/dungeonbot_worker/table/archive.py` — on the compute PC only, enabled when the worker has
+`TABLE_ARCHIVE_DIR` (the local host sets `~/dungeonbot-archive`, `DUNGEONBOT_ARCHIVE=off` disables it) AND the
+lobby tuning `archive_enabled` (default on). Every participant sees a red "Partie enregistrée" notice in the
+session page while it is on (client field, from `settings.table_tuning_client`).
+
+One directory per table session `<root>/<UTC start>_<session_id>/`:
+- `audio/<stream>.wav` (16 kHz PCM16 as received, `archive_audio`, ~115 MB per phone-hour) +
+  `audio/<stream>.idx.jsonl` anchors (file sample <-> phone sample_index / session_ms) after every discontinuity;
+- `events.jsonl`: every emitted event with full metadata (raw text, phone alternatives, speaker candidates,
+  curation result, timing); partials are not kept;
+- `decisions.jsonl` (`archive_decisions`): identity decision per utterance (phone levels, frame posterior,
+  utterance profile posterior, voiceprint cosines, final choice and source), calibration results, tuning
+  changes, presence snapshot every 10 s (matrix, phone gains, phone levels);
+- `meta.json` (phones/owners, roster, tuning, counters, durations), `transcript.json` on close (one row per
+  utterance: raw text, curated text, speaker before/after curation, category, confidences).
+
+Erase: session erase deletes the directory; a stream / person erase deletes the archive of every table that
+contains that phone / person (audio and texts mix everybody). No embeddings are ever written.
+Status: `status()["archive"]` (dir, phones, records, errors, audio seconds).

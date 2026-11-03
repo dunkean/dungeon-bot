@@ -49,6 +49,7 @@ NOISE_SYNC_S = 1.0
 MAX_TEXT = 12000
 MAX_SOURCES = 24
 EXTRA_RING_S = 10.0               # ring >= seg_max_s + this, so a closing track is always in RAM
+PROFILE_WEIGHT = 0.75             # utterance-level level-profile posterior vs mean of frame posteriors
 
 
 @dataclass
@@ -62,6 +63,7 @@ class TableDeps:
     curation_factory: Callable[[TableSession], Any] | None = None
     classify_fallback: Callable[[CurationItem], Awaitable[CurationResult | None]] | None = None
     clock: Callable[[], float] | None = None                # tests: fake monotonic clock
+    archive_factory: Callable[[TableSession], Any] | None = None  # durable archive (table/archive.py)
 
 
 class PhoneState:
@@ -143,12 +145,40 @@ class TableSession:
         self._pump_ms: deque[float] = deque(maxlen=LATENCY_HISTORY)   # CPU time of the tick on the loop
         self.counters: Counter = Counter()
         self.by_attribution: Counter = Counter()
+        self.archive: Any = None
+        self._archive_made = False
+        self._archive_snapshot_at = float("-inf")
 
     # ============================================================== phones
 
     def _sync_columns(self) -> None:
         self.presence.set_phones({sid: self.phones[sid].owner for sid in self.order})
         self.segmenter.set_phones(list(self.order))
+
+    def _ensure_archive(self) -> Any:
+        if not self._archive_made and not self.erased:
+            self._archive_made = True
+            factory = self.deps.archive_factory
+            if factory is not None and self.tuning.archive_enabled:
+                try:
+                    self.archive = factory(self)
+                except Exception:
+                    self.archive = None
+                    self.counters["archive_errors"] += 1
+                if self.archive is not None:
+                    self._archive_meta()
+        return self.archive
+
+    def _archive_meta(self) -> None:
+        if self.archive is None:
+            return
+        with contextlib.suppress(Exception):
+            self.archive.update_meta(phones={sid: {"owner": p.owner} for sid, p in self.phones.items()},
+                                     roster=self.roster, tuning=self.tuning.model_dump())
+
+    def _archive_decision(self, record: dict) -> None:
+        if self.archive is not None and self.tuning.archive_decisions:
+            self.archive.decision(record)
 
     def add_phone(self, stream_id: str, owner_person_id: str | None) -> None:
         stream_id = str(stream_id)
@@ -170,6 +200,9 @@ class TableSession:
         self._sync_columns()
         if owner and owner not in self.presence.people:
             self.presence.set_people([*self.presence.people, owner])
+        if self._ensure_archive() is not None:
+            self._archive_meta()
+            self.archive.gap(stream_id)
 
     def remove_phone(self, stream_id: str) -> None:
         """Socket closed: the column stays (masked) so a reconnection keeps the learned gains."""
@@ -180,12 +213,16 @@ class TableSession:
             self._frame_metrics(phone, slot)
         phone.connected = False
         phone.disconnected_at = self.clock()
+        if self.archive is not None:
+            self.archive.gap(stream_id)
 
     def set_phone_muted(self, stream_id: str, muted: bool) -> None:
         phone = self.phones.get(str(stream_id))
         if phone is None or phone.muted == muted:
             return
         phone.muted = muted
+        if self.archive is not None:
+            self.archive.gap(stream_id)
         for slot in phone.ring.mark_gap():
             self._frame_metrics(phone, slot)
         if not muted:
@@ -196,6 +233,8 @@ class TableSession:
         if phone is None:
             return
         phone.gaps += 1
+        if self.archive is not None:
+            self.archive.gap(stream_id)
         for slot in phone.ring.mark_gap():
             self._frame_metrics(phone, slot)
         phone.vad.reset()
@@ -227,6 +266,8 @@ class TableSession:
             return
         samples = np.frombuffer(pcm[: 2 * n], dtype="<i2")
         phone.last_seen = self.clock()
+        if self.archive is not None:
+            self.archive.audio(stream_id, int(sample_index), float(session_ms), pcm[: 2 * n])
         for slot in phone.ring.write(int(sample_index), float(session_ms), samples, phone.last_seen):
             self._frame_metrics(phone, slot)
 
@@ -250,6 +291,7 @@ class TableSession:
         if self.batcher is not None:
             with contextlib.suppress(Exception):
                 self.batcher.update_context(roster=self.roster, dictionary=self.dictionary)
+        self._archive_meta()
 
     def revoke_person(self, person_id: str) -> None:
         """Voiceprint consent withdrawn: drop every voice reference of that person (profiles and the
@@ -286,6 +328,15 @@ class TableSession:
         changed = sorted(changed_keys(old, tuning))
         reconnect = needs_reconnect(old, tuning)
         self.tuning = tuning
+        if changed:
+            self._archive_decision({"kind": "tuning", "changed": {k: getattr(tuning, k) for k in changed}})
+        if not tuning.archive_enabled and self.archive is not None:
+            archive, self.archive = self.archive, None   # archiving switched off: close (keep what was saved)
+            with contextlib.suppress(Exception):
+                archive.close(erase=False)
+        elif tuning.archive_enabled and self.archive is None:
+            self._archive_made = False
+            self._ensure_archive()
         self.presence.update_tuning(tuning)
         self.segmenter.tuning = tuning
         self.identity.update_tuning(tuning)
@@ -325,6 +376,7 @@ class TableSession:
             self._cal = None
             result = self._finish_calibration(cal)
             self.calibration_results.append(result)
+            self._archive_decision({"kind": "calibration", **{k: v for k, v in result.items() if k != "embedding"}})
             return result
         if kind == "cancel":
             self._cal = None
@@ -468,7 +520,24 @@ class TableSession:
                 with contextlib.suppress(Exception):
                     await self.batcher.close()
         self.closed = True
+        if self.archive is not None:
+            archive, self.archive = self.archive, None
+            summary = None
+            if not erase:
+                with contextlib.suppress(Exception):
+                    summary = {"counters": dict(self.counters), "by_attribution": dict(self.by_attribution),
+                               "presence": self.presence.status(),
+                               "calibration": list(self.calibration_results)}
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(archive.close, erase=erase, summary=summary)
         self._purge(full=erase)
+
+    def erase_archive(self) -> None:
+        """Privacy erase while the table keeps running (stream / person erase): drop the whole archive."""
+        if self.archive is not None:
+            archive, self.archive = self.archive, None
+            with contextlib.suppress(Exception):
+                archive.close(erase=True)
 
     def _purge(self, *, full: bool) -> None:
         """Audio always goes at close; with erase every derived state goes too."""
@@ -542,10 +611,23 @@ class TableSession:
                     self._process_slot(slot)
                 self.next_slot = end
                 self._record_trace()
+                self._archive_snapshot(now)
         self._schedule_partial()
         with contextlib.suppress(Exception):
             self.deps.scheduler.shed(max_backlog_ms=self.tuning.asr_max_backlog_ms)
         return more
+
+    def _archive_snapshot(self, now: float) -> None:
+        if self.archive is None or not self.tuning.archive_decisions or now - self._archive_snapshot_at < 10.0:
+            return
+        self._archive_snapshot_at = now
+        with contextlib.suppress(Exception):
+            self.archive.decision({"kind": "presence_snapshot", "t_ms": (self.next_slot or 0) * SLOT_MS,
+                                   "presence": self.presence.status(),
+                                   "phones": {sid: {"level_db": _finite(p.level_db), "snr_db": _finite(p.snr_db),
+                                                    "connected": p.connected, "muted": p.muted, "gaps": p.gaps}
+                                              for sid, p in self.phones.items()}})
+            self.archive.flush()
 
     def _purge_disconnected(self, now: float) -> None:
         gone = [sid for sid, p in self.phones.items()
@@ -590,8 +672,12 @@ class TableSession:
             active = {}
             if power is not None:
                 self.presence.estimate(power, noise, mask, False)
+                self.presence.estimate_profile(power, noise, mask, False, tuning.presence_window_frames)
         elif tuning.presence_enabled and self.presence.people:
-            estimate = self.presence.estimate(power, noise, mask, True)
+            if tuning.presence_method == "profile":
+                estimate = self.presence.estimate_profile(power, noise, mask, True, tuning.presence_window_frames)
+            else:
+                estimate = self.presence.estimate(power, noise, mask, True)
             active = estimate.active
             if self._tick_acc is not None:
                 self._tick_acc["shares"].update(estimate.shares)
@@ -930,7 +1016,35 @@ class TableSession:
             return IdentityDecision(track.person_id, 0.95, "calibration",
                                     [SpeakerCandidate(track.person_id, 0.95, "calibration")])
         source = "presence" if self.tuning.presence_enabled else "owner"
-        decision = self.identity.decide(track.posterior, vector, self.people, presence_source=source)
+        posterior = dict(track.posterior)
+        frame_posterior = dict(posterior)
+        profile: dict = {}
+        if self.tuning.presence_enabled and not track.overlap:
+            # utterance-level profile (median levels of the whole track vs each person's row): far more
+            # robust than the mean of 20 ms frame posteriors, which flicker between neighbours
+            profile = self.presence.profile_posterior(track.levels_for_learning())
+            if profile:
+                posterior = {k: (1.0 - PROFILE_WEIGHT) * posterior.get(k, 0.0) + PROFILE_WEIGHT * profile.get(k, 0.0)
+                             for k in {*posterior, *profile}}
+                self._trace_decision({"kind": "profile", "utterance": track.utterance_id,
+                                      "top": max(profile, key=profile.get), "p": round(max(profile.values()), 3)})
+        decision = self.identity.decide(posterior, vector, self.people, presence_source=source)
+        if self.archive is not None and self.tuning.archive_decisions:
+            with contextlib.suppress(Exception):
+                self._archive_decision({
+                    "kind": "identity", "utterance_id": track.utterance_id, "start_ms": track.start_ms,
+                    "end_ms": track.end_ms, "overlap": track.overlap, "speech_frames": track.speech_frames,
+                    "best_stream_id": track.best_stream_id, "alt_stream_ids": track.alt_stream_ids,
+                    "phones": [{"stream_id": p.stream_id, "level_db": round(p.level_db, 1), "snr_db": round(p.snr_db, 1),
+                                "coverage": round(p.coverage, 2)} for p in track.phones],
+                    "frame_posterior": {str(k): round(float(v), 4) for k, v in frame_posterior.items()},
+                    "profile_posterior": {str(k): round(float(v), 4) for k, v in profile.items()},
+                    "voice_scores": {str(k): round(float(v), 4) for k, v in self.identity.voice_scores(vector).items()},
+                    "decision": {"person_id": decision.person_id, "confidence": round(decision.confidence, 4),
+                                 "source": decision.source, "voiceprint_person": decision.voiceprint_person,
+                                 "voice_score": round(decision.voice_score, 4),
+                                 "voice_margin": round(decision.voice_margin, 4), "embedded": decision.embedded},
+                })
         self._trace_decision({"kind": "identity", "utterance": track.utterance_id, "person": decision.person_id,
                               "confidence": round(decision.confidence, 3), "source": decision.source,
                               "voice_score": round(decision.voice_score, 3), "embedded": decision.embedded})
@@ -947,7 +1061,9 @@ class TableSession:
                 return
         elif not confident:
             return
-        if self.presence.learn(person, track.levels_for_learning(), track.speech_frames):
+        voice_confirmed = decision.voiceprint_person == person and decision.embedded
+        if self.presence.learn(person, track.levels_for_learning(), track.speech_frames,
+                               voice_confirmed=voice_confirmed):
             self.counters["presence_learned"] += 1
 
     def _remember_final(self, utterance_id: str, revision: int, values: dict, created: float) -> None:
@@ -1011,6 +1127,8 @@ class TableSession:
     async def _emit(self, event_type: str, utterance_id: str | None, values: dict) -> None:
         if self.erased:
             return
+        if self.archive is not None:
+            self.archive.event(event_type, utterance_id, values)
         try:
             await self.deps.emit(event_type, utterance_id, values)
         except Exception:
@@ -1092,12 +1210,15 @@ class TableSession:
             "counters": {**{k: int(v) for k, v in self.counters.items()},
                          "utterances": int(self.counters["utterances"]), "overlaps": int(self.counters["overlaps"]),
                          "anonymous": int(self.counters["anonymous"]), "splits": self.segmenter.splits,
+                         "switches": self.segmenter.switches,
                          "by_attribution": dict(self.by_attribution)},
             "calibration": {"active": cal is not None,
                             "step": ({"step_id": cal["step_id"], "person_id": cal["person_id"], "style": cal["style"]}
                                      if cal else None),
                             "speech_s": round(cal["frames"] * SLOT_MS / 1000, 1) if cal else 0,
                             "target_s": tuning.cal_seconds_per_style, "results": list(self.calibration_results)},
+            "archive": (self.archive.status() if self.archive is not None
+                        else {"enabled": False, "requested": bool(tuning.archive_enabled)}),
         }
 
     def trace(self) -> dict:

@@ -34,6 +34,14 @@ OVERLAP_MIN_SHARE = 0.10      # ... and at least 10 % of its active frames
 MIN_PHONE_COVERAGE = 0.5      # a phone missing more than half of the track is not a candidate
 MIN_CLEAN_FRAMES = 10         # use non-overlap frames for phone stats when at least this many
 MAX_TRACK_SLOTS = 26 * 1000 // SLOT_MS   # hard bound (seg_max_s <= 25 s)
+# Voice continuity: tracks are VOICES, not person keys. The frame estimate of WHO speaks flickers
+# (A -> B -> A inside one sentence); keying tracks by person turned each flicker into a duplicate
+# track attributed to the wrong person. A frame's active person first joins the open track already
+# attributed to them, else the most recent open track that was active less than CONTINUITY_MS ago
+# (same voice, the estimate flickered), else a new track. A different person sustained for
+# SWITCH_MS inside one track (a real turn change without pause) splits the track at the switch.
+CONTINUITY_MS = 160
+SWITCH_MS = 700
 
 
 def ms_to_slots(ms: float) -> int:
@@ -60,6 +68,11 @@ class Track:
     active: list[bool] = field(default_factory=list)
     overlap: list[bool] = field(default_factory=list)
     calibration: str | None = None   # calibration step id when the track was attributed by calibration
+    # running turn-change detection: another person dominating this voice since switch_index
+    switch_key: str | None = None
+    switch_index: int = 0
+    switch_frames: int = 0
+    switch_post: dict[str | None, float] = field(default_factory=dict)
     # engine bookkeeping (partials)
     last_partial_slot: int = -10**9
     partial_running: bool = False
@@ -67,7 +80,12 @@ class Track:
 
     @property
     def person_id(self) -> str | None:
-        return None if self.key == ANON else self.key
+        """Dominant person of the voice so far (mean frame posterior), None if nobody is identified."""
+        people = {k: v for k, v in self.post_sum.items() if k is not None and k != ANON}
+        if not people:
+            return None
+        best = max(people, key=lambda k: people[k])
+        return best if people[best] > 0 else None
 
     @property
     def end_slot(self) -> int:
@@ -143,7 +161,9 @@ class Segmenter:
         self.tracks: dict[str, Track] = {}
         self.dropped_short = 0
         self.splits = 0
+        self.switches = 0
         self.slot: int | None = None
+        self._voice_ids = 0
 
     # -- structure -----------------------------------------------------------------------------------
 
@@ -181,14 +201,14 @@ class Segmenter:
             return out
         post = active[ANON]
         silence_limit = self.tuning.seg_silence_ms / SLOT_MS
-        recent = [t for t in self.tracks.values() if t.key != ANON and t.key not in out
+        recent = [t for t in self.tracks.values() if t.person_id is not None and t.person_id not in out
                   and t.silence < silence_limit]
         if recent:
-            best = max(recent, key=lambda t: post.get(t.key, 0.0))
+            best = max(recent, key=lambda t: post.get(t.person_id, 0.0))
             people = {k: v for k, v in post.items() if k is not None}
             top = max(people, key=lambda k: people[k]) if people else None
-            if post.get(best.key, 0.0) >= ANON_JOIN_PROB or top == best.key:
-                out[best.key] = post
+            if post.get(best.person_id, 0.0) >= ANON_JOIN_PROB or top == best.person_id:
+                out[best.person_id] = post
                 return out
         if self.tuning.seg_anonymous:
             out[ANON] = post
@@ -204,11 +224,15 @@ class Segmenter:
         levels = np.asarray(levels, dtype=np.float32)
         snrs = np.asarray(snrs, dtype=np.float32)
         min_speech = max(1, ms_to_slots(tuning.seg_min_speech_ms))
-        for key, post in active.items():
-            track = self.tracks.get(key)
+        touched: set[str] = set()
+        for key, post, track in self._associate(active, slot):
             if track is None:
-                track = Track(uuid.uuid4().hex, str(uuid.uuid4()), key, slot, slot)
-                self.tracks[key] = track
+                self._voice_ids += 1
+                voice = f"voice-{self._voice_ids}"
+                track = Track(uuid.uuid4().hex, str(uuid.uuid4()), voice, slot, slot)
+                self.tracks[voice] = track
+            touched.add(track.key)
+            self._track_switch(track, key, post)
             track.levels.append(levels)
             track.snrs.append(snrs)
             track.active.append(True)
@@ -225,10 +249,13 @@ class Segmenter:
             if not track.opened and track.active_frames >= min_speech:
                 track.opened = True
                 out.opened.append(track)
+            if track.opened and track.switch_frames >= max(1, ms_to_slots(SWITCH_MS)):
+                self._switch(track, slot, out)
+                touched.add(next(reversed(self.tracks)))
         silence_slots = max(1, ms_to_slots(tuning.seg_silence_ms))
         for key in list(self.tracks):
             track = self.tracks[key]
-            if key not in active:
+            if key not in touched:
                 track.levels.append(levels)
                 track.snrs.append(snrs)
                 track.active.append(False)
@@ -306,7 +333,8 @@ class Segmenter:
         rows = clean if clean.sum() >= MIN_CLEAN_FRAMES else active
         if not rows.any():
             rows = np.ones(n, dtype=bool)
-        expected = self.expected_db(track.key) if (self.expected_db and track.person_id and is_overlap) else None
+        person = track.person_id
+        expected = self.expected_db(person) if (self.expected_db and person and is_overlap) else None
         overlap_share = 1.0 - clean.sum() / max(1, active.sum())
         stats: list[PhoneStat] = []
         for j, phone in enumerate(self.phones):
@@ -323,6 +351,93 @@ class Segmenter:
             stats.append(PhoneStat(phone, level, snr, level - snr, coverage, score))
         stats.sort(key=lambda s: -s.score)
         return stats
+
+    # -- voice association / turn changes ---------------------------------------------------------
+
+    def _associate(self, active: dict[str, dict[str | None, float]], slot: int
+                   ) -> list[tuple[str, dict[str | None, float], Track | None]]:
+        """Map this frame's active keys (person or ANON) to open voice tracks (None = new track)."""
+        if not active:
+            return []
+        continuity = max(1, ms_to_slots(CONTINUITY_MS))
+        taken: set[str] = set()
+        result: dict[str, Track | None] = {}
+        keys = sorted(active, key=lambda k: (k == ANON, -max(active[k].values(), default=0.0)))
+        for key in keys:  # 1) the voice already attributed to this person
+            if key == ANON:
+                continue
+            for track in sorted(self.tracks.values(), key=lambda t: (t.silence, -t.last_active)):
+                if track.key not in taken and track.person_id == key and track.calibration is None:
+                    result[key] = track
+                    taken.add(track.key)
+                    break
+        for key in keys:  # 2) continuity: a voice that was speaking a moment ago (estimate flicker)
+            if key in result:
+                continue
+            for track in sorted(self.tracks.values(), key=lambda t: (t.silence, -t.last_active)):
+                if track.key in taken or slot - track.last_active > continuity:
+                    continue
+                result[key] = track
+                taken.add(track.key)
+                break
+            else:
+                result[key] = None
+        return [(key, active[key], result[key]) for key in keys]
+
+    def _track_switch(self, track: Track, key: str, post: dict[str | None, float]) -> None:
+        """Count frames where another person than the voice's dominant one is active."""
+        dominant = track.person_id
+        if key == ANON or dominant is None or key == dominant or track.calibration is not None:
+            if key == dominant:
+                track.switch_key, track.switch_frames, track.switch_post = None, 0, {}
+            elif key == ANON and track.switch_key is not None:
+                track.switch_frames += 0  # anonymous frames neither confirm nor cancel a switch
+                for person, prob in post.items():
+                    track.switch_post[person] = track.switch_post.get(person, 0.0) + float(prob)
+            return
+        if track.switch_key != key:
+            track.switch_key, track.switch_index, track.switch_frames = key, len(track.active), 0
+            track.switch_post = {}
+        track.switch_frames += 1
+        for person, prob in post.items():
+            track.switch_post[person] = track.switch_post.get(person, 0.0) + float(prob)
+
+    def _switch(self, track: Track, slot: int, out: SegmenterOutput) -> None:
+        """Real turn change inside one voice track: close it where the new person started."""
+        cut = track.switch_index
+        min_keep = max(1, ms_to_slots(self.tuning.seg_min_keep_ms))
+        moved = sum(1 for a in track.active[cut:] if a)
+        if cut < min_keep:
+            # the old part is too short to stand alone: the whole voice belongs to the new person
+            for person, prob in track.switch_post.items():
+                track.post_sum[person] = track.post_sum.get(person, 0.0) + 2.0 * float(prob)
+            track.switch_key, track.switch_frames, track.switch_post = None, 0, {}
+            return
+        # posterior of the old part: without the frames that belong to the new speaker
+        old_post = {k: max(0.0, v - track.switch_post.get(k, 0.0)) for k, v in track.post_sum.items()}
+        new_post = dict(track.switch_post)
+        track.post_sum, track.post_frames = old_post, max(1, track.post_frames - moved)
+        closed = self._finish(track, track.start_slot + cut, last_part=True)
+        if closed is not None:
+            out.closed.append(closed)
+            self.switches += 1
+        else:
+            out.dropped += 1
+            self.dropped_short += 1
+        self._voice_ids += 1
+        voice = f"voice-{self._voice_ids}"
+        new = Track(uuid.uuid4().hex, str(uuid.uuid4()), voice, track.start_slot + cut, track.last_active,
+                    opened=moved >= max(1, ms_to_slots(self.tuning.seg_min_speech_ms)))
+        new.levels, new.snrs = track.levels[cut:], track.snrs[cut:]
+        new.active, new.overlap = track.active[cut:], track.overlap[cut:]
+        new.active_frames = moved
+        new.overlap_frames = int(sum(a and o for a, o in zip(new.active, new.overlap, strict=True)))
+        new.post_sum, new.post_frames = new_post, max(1, moved)
+        new.last_partial_slot = slot
+        self.tracks.pop(track.key, None)
+        self.tracks[voice] = new
+        if new.opened:
+            out.opened.append(new)
 
     def best_phone(self, track: Track) -> str | None:
         ranked = self.rank_phones(track)
