@@ -22,6 +22,7 @@ from .realtime import router as websocket_router
 from .request_audit import audit_request, configure_request_audit
 from .retention import retention_loop
 from .routes import internal, router
+from .seats import router as seats_router
 from .security import RateLimiter
 from .table import router as table_router
 
@@ -109,6 +110,7 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.include_router(router)
     app.include_router(personal_router)
     app.include_router(table_router)
+    app.include_router(seats_router)
     app.include_router(internal)
     app.include_router(websocket_router)
 

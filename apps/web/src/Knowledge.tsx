@@ -35,6 +35,7 @@ type Job = {
   question: string;
   agent: string;
   utterance_id: string | null;
+  asker?: string | null;
   status: string;
   source_revision: number | null;
   result: {
@@ -327,7 +328,9 @@ export function KnowledgePanel({ session }: { session: Session }) {
               <span>
                 {job.utterance_id
                   ? "Question détectée à l’oral"
-                  : "Question écrite"}
+                  : job.asker
+                    ? `Question de ${job.asker}`
+                    : "Question écrite"}
               </span>
             </div>
             <h3>{job.question}</h3>

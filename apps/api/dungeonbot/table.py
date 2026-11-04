@@ -34,6 +34,7 @@ from .domain import (
     game_context,
     game_notes,
     lock_session,
+    seat_people,
     session_access,
     session_tuning,
     tuning_diff,
@@ -280,7 +281,21 @@ async def build_plan(db, session, tuning: TableTuning) -> list[dict]:
     )).all()
     with_character = tuning.cal_styles == "player_character"
     players, managers = [], []
+    seats = seat_people(session.settings_json)
     for participant, person, character in rows:
+        seat = seats.get(person.id)
+        if seats and seat is None:
+            continue  # prepared table: the owner's screen and unseated people are not calibrated
+        if seat is not None:
+            if not await consent_active(db, person.id, "capture"):
+                continue
+            name = str(seat.get("player") or person.display_name)[:60]
+            if seat.get("role") == "gm":
+                managers.append((person.id, name, None, ["player"] + (["npc"] if with_character else [])))
+            else:
+                styles = ["player"] + (["character"] if with_character and seat.get("character") else [])
+                players.append((person.id, name, str(seat.get("character") or "")[:60] or None, styles))
+            continue
         manager = participant.role in MANAGERS
         # People who declined the capture are neither recorded nor attributed: no step for them.
         if (not manager and not participant.is_player) or not await consent_active(db, person.id, "capture"):

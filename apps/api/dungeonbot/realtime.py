@@ -19,6 +19,7 @@ from .domain import (
     game_context,
     game_notes,
     lock_session,
+    seat_people,
     session_access,
     session_tuning,
 )
@@ -160,7 +161,17 @@ async def audio_gap(ws, session_id, device_id, reason, start_ms=None, end_ms=Non
 
 
 async def session_roster(db, session_id):
-    """Names only (no identifiers beyond person ids) so the text model can label speakers."""
+    """Names only (no identifiers beyond person ids) so the text model can label speakers.
+
+    Prepared table (seats): exactly the seated players, with the names/characters/GM role the
+    lobby owner typed (the owner's screen is not a speaker)."""
+    session = await db.get(m.Session, session_id)
+    seats = seat_people(session.settings_json if session else {})
+    if seats:
+        return [{"person_id": person_id, "name": str(seat.get("player") or "?")[:60],
+                 "character": str(seat["character"])[:60] if seat.get("character") else None,
+                 "role": "gm" if seat.get("role") == "gm" else "player"}
+                for person_id, seat in seats.items()][:60]
     rows = (await db.execute(
         select(m.SessionParticipant, m.Person, m.Character)
         .join(m.Person, m.Person.id == m.SessionParticipant.person_id)
@@ -192,7 +203,10 @@ async def worker_hello(ws, session_id, device_id, actor):
             )
         ).all()
         candidates = []
+        seated = seat_people(session.settings_json)
         for profile in profiles:
+            if seated and profile.person_id not in seated:
+                continue  # prepared table: only seated players can be recognised
             consent = await db.get(m.Consent, profile.consent_id)
             if consent and not consent.withdrawn_at:
                 candidates.append(

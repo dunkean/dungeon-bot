@@ -23,6 +23,7 @@ from .builtin_plugins import catalog_for, registry_for
 from .consent_checks import check_device_consents, consent_active
 from .domain import (
     MANAGERS,
+    act_as,
     append_event,
     campaign_access,
     client_tuning,
@@ -32,6 +33,7 @@ from .domain import (
     lock_session,
     session_access,
     session_tuning,
+    table_seats,
     utterance_json,
     validate_attribution,
 )
@@ -695,6 +697,10 @@ async def redeem(data: Redeem, request: Request, response: Response, db: DB):
         raise HTTPException(410, "Invitation expirée, utilisée ou révoquée")
     if session.status in {"ENDED", "STOPPING"}:
         raise HTTPException(409, "Cette partie est terminée")
+    if table_seats(session.settings_json) or invitation.id == (session.settings_json.get("seat_link") or {}).get(
+            "invitation_id"):
+        # Prepared table: only the listed players, through the table link (no unknown people).
+        raise HTTPException(409, "Cette table est préparée : scannez le QR code de la table et choisissez votre place")
     current = await authenticate(request, db, optional=True)
     # Existing registered users keep their identity and auth session. Guests get a session-scoped identity.
     person = (
@@ -744,6 +750,8 @@ async def guest_handoff(session_id: UUID, request: Request, db: DB, actor: Actor
     session, participant, _ = await session_access(db, str(session_id), actor)
     if not participant or session.status in {"STOPPING", "ENDED"}:
         raise HTTPException(409, "Rejoignez un lobby actif")
+    if table_seats(session.settings_json):
+        raise HTTPException(409, "Table préparée : ajoutez le joueur avec « Ajouter un joueur sur ce téléphone »")
     token = secret()
     invitation = m.Invitation(
         session_id=session.id, token_hash=digest(token), expires_at=now() + timedelta(hours=1), max_uses=1
@@ -1060,7 +1068,9 @@ async def consent(data: s.ConsentInput, request: Request, db: DB, actor: Actor):
 
 
 @router.post("/voice-profiles/enroll/start", status_code=201)
-async def enroll_start(data: s.EnrollStart, request: Request, db: DB, actor: Actor):
+async def enroll_start(data: s.EnrollStart, request: Request, db: DB, actor: Actor,
+                       session_id: UUID | None = None, as_person: UUID | None = None):
+    actor = await act_as(db, actor, session_id, as_person)
     request.app.state.limiter.check(f"enroll:{actor.person.id}", 10, 3600)
     await lock_person(db, actor.person.id)
     active = await consent_active(db, actor.person.id, "voiceprint")
@@ -1091,7 +1101,9 @@ async def get_attempt(db, attempt_id, actor):
 
 
 @router.post("/voice-profiles/enroll/{attempt_id}/takes")
-async def enrollment_take(attempt_id: UUID, request: Request, db: DB, actor: Actor):
+async def enrollment_take(attempt_id: UUID, request: Request, db: DB, actor: Actor,
+                          session_id: UUID | None = None, as_person: UUID | None = None):
+    actor = await act_as(db, actor, session_id, as_person)
     await lock_person(db, actor.person.id)
     attempt = await get_attempt(db, attempt_id, actor)
     pcm = await request.body()
@@ -1115,7 +1127,9 @@ class EnrollComplete(s.Input):
 
 
 @router.post("/voice-profiles/enroll/complete", status_code=201)
-async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor: Actor, session_id: UUID | None = None):
+async def enroll_complete(data: EnrollComplete, request: Request, db: DB, actor: Actor, session_id: UUID | None = None,
+                          as_person: UUID | None = None):
+    actor = await act_as(db, actor, session_id, as_person)
     attempt = await get_attempt(db, data.attempt_id, actor)
     takes = [base64.b64decode(t) for t in json.loads(cipher(request).decrypt(attempt.takes_ciphertext))]
     if not takes:

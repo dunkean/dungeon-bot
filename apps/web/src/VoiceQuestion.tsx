@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Session } from "./api";
 import { usePlugins } from "./Plugins";
 import { clamp, getCaptureConstraints, useClientTuning } from "./tableTypes";
+import type { Seat } from "./TableSeats";
 import "./tableConsole.css";
 
 const HOLD_MS = 450; // a press shorter than this switches to "tap to start, tap to stop"
@@ -52,7 +53,21 @@ type Recorder = {
   closed: boolean;
 };
 
-export function VoiceQuestion({ session }: { session: Session }) {
+export function VoiceQuestion({
+  session,
+  personId,
+  players = [],
+}: {
+  session: Session;
+  personId?: string;
+  players?: Seat[];
+}) {
+  // Shared phone: the player who asks (the answer goes to the lobby and to this phone).
+  const [asker, setAsker] = useState<string | null>(null);
+  const askerRef = useRef<string | null>(null);
+  askerRef.current = asker;
+  const asParam = (id: string | null) =>
+    id && id !== personId ? `as_person=${encodeURIComponent(id)}` : "";
   const client = useQueryClient();
   const plugins = usePlugins(session.id);
   const knowledgeEnabled = !!plugins.data?.items.some(
@@ -206,8 +221,9 @@ export function VoiceQuestion({ session }: { session: Session }) {
     setMessage("Transcription…");
     try {
       const { smart: deep, priv: isPrivate } = options.current;
+      const as = asParam(askerRef.current);
       const response = await api<Record<string, unknown>>(
-        `/sessions/${session.id}/knowledge/voice-question?model=${deep ? "smart" : "fast"}&private=${isPrivate}`,
+        `/sessions/${session.id}/knowledge/voice-question?model=${deep ? "smart" : "fast"}&private=${isPrivate}${as ? "&" + as : ""}`,
         "POST",
         pcm.buffer as ArrayBuffer,
       );
@@ -287,8 +303,9 @@ export function VoiceQuestion({ session }: { session: Session }) {
       submitted?.jobIds.join(","),
     ],
     queryFn: async () => {
+      const as = asParam(askerRef.current);
       const path = priv
-        ? `/sessions/${session.id}/knowledge/private-questions`
+        ? `/sessions/${session.id}/knowledge/private-questions${as ? "?" + as : ""}`
         : `/sessions/${session.id}/knowledge`;
       const data = await api<{ items: Answer[] }>(path);
       return data.items.filter((item) => submitted!.jobIds.includes(item.id));
@@ -313,6 +330,28 @@ export function VoiceQuestion({ session }: { session: Session }) {
       className="voice-question"
       aria-label="Question de règle à la voix"
     >
+      {players.length > 1 && (
+        <div className="vq-askers" role="radiogroup" aria-label="Qui pose la question ?">
+          {players.map((p) => {
+            const id = p.person_id || "";
+            const selected = (asker || personId) === id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={selected ? "" : "subtle"}
+                disabled={recording || phase === "sending"}
+                onClick={() => setAsker(id)}
+              >
+                {p.player}
+                {p.character ? ` (${p.character})` : ""}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="vq-row">
         <button
           type="button"

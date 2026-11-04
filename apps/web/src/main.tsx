@@ -32,6 +32,8 @@ import { TableConsole } from "./TableConsole";
 import { GameContextPanel } from "./GameContext";
 import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
+import { TableJoin, tableLinkKey } from "./TableJoin";
+import { TableSeatsPanel, useSeats, type Seat } from "./TableSeats";
 import { UtteranceDetails } from "./UtteranceDetails";
 import {
   captureConstraints,
@@ -177,6 +179,8 @@ function App() {
       )}
       {path === "/join" || path === "/j" ? (
         <GuestJoin action={action} />
+      ) : path === "/t" ? (
+        <TableJoin navigate={navigate} />
       ) : me.isPending ? (
         <p>Ouverture du grimoire…</p>
       ) : !me.data ? (
@@ -1073,6 +1077,60 @@ function Enrollment({ action }: { action: Action }) {
     </section>
   );
 }
+function PhonePlayers({
+  sessionId,
+  players,
+  ready,
+  total,
+  micMissing,
+  micLive,
+  onMic,
+}: {
+  sessionId: string;
+  players: Seat[];
+  ready: number;
+  total: number;
+  micMissing: boolean;
+  micLive: boolean;
+  onMic: () => void;
+}) {
+  const link = localStorage.getItem(tableLinkKey(sessionId));
+  return (
+    <section className="panel phone-players" aria-label="Joueurs sur ce téléphone">
+      <h2>Sur ce téléphone</h2>
+      <ul>
+        {players.map((p) => (
+          <li key={p.id}>
+            <strong>{p.player}</strong>
+            {p.character ? ` · ${p.character}` : p.role === "gm" ? " · MJ" : ""}{" "}
+            <span className={p.voice_enrolled ? "badge" : "muted"}>
+              {p.voice_enrolled ? "✓ voix" : "empreinte manquante"}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div className="lobby-invite-actions">
+        {micMissing && !micLive && (
+          <button onClick={onMic}>Activer le micro de ce téléphone</button>
+        )}
+        {link && (
+          <button
+            className="subtle"
+            onClick={() => {
+              location.href = "/t#" + link;
+            }}
+          >
+            + Ajouter un joueur sur ce téléphone
+          </button>
+        )}
+      </div>
+      <p className="muted">
+        {ready}/{total} joueurs prêts à la table. Posez le téléphone à 30-50 cm
+        des joueurs, écran allumé.
+      </p>
+    </section>
+  );
+}
 function SessionPage({
   id,
   me,
@@ -1126,6 +1184,25 @@ function SessionPage({
     session.data?.settings,
     !!session.data?.can_manage,
   );
+  // Prepared table: players seated on this phone (holder + companions) share its microphone.
+  const phone = useQuery({
+    queryKey: ["phone", id],
+    queryFn: () =>
+      api<{ players: Seat[]; seats_total: number; seats_ready: number }>(
+        `/sessions/${id}/phone`,
+      ),
+    enabled: !!session.data,
+    refetchInterval: 8000,
+    retry: false,
+  });
+  const phonePlayers = phone.data?.players || [];
+  const companions = phonePlayers
+    .filter((p) => p.person_id !== me.person.id && p.participant_id)
+    .map((p) => p.participant_id as string);
+  useEffect(() => {
+    if (companions.length)
+      setGroup((current) => Array.from(new Set([...current, ...companions])));
+  }, [companions.join(",")]);
   useEffect(() => {
     // Capture constraints come from the session tuning (client fields); a change prompts a mic restart.
     void mic.current?.setConstraints(captureConstraints(clientTuning));
@@ -1281,6 +1358,25 @@ function SessionPage({
         live={s.status === "LIVE"}
       />
       <CalibrationBanner session={s} />
+      {phonePlayers.length > 0 && (
+        <PhonePlayers
+          sessionId={id}
+          players={phonePlayers}
+          ready={phone.data!.seats_ready}
+          total={phone.data!.seats_total}
+          micMissing={
+            !deviceId ||
+            companions.some(
+              (pid) =>
+                !s.devices
+                  .find((d) => d.id === deviceId)
+                  ?.participant_ids.includes(pid),
+            )
+          }
+          micLive={!!mic.current?.enabled}
+          onMic={() => action(prepare)}
+        />
+      )}
       <div className="session-presence">
         <span>
           <span
@@ -1365,6 +1461,7 @@ function SessionPage({
           </details>
         </section>
       )}
+      {s.can_manage && <TableSeatsPanel session={s} />}
       {s.can_manage && <GameContextPanel session={s} />}
       {s.can_manage && (
         <TableConsole key={`${id}:${transcript.privacyEpoch}`} session={s} />
@@ -1769,6 +1866,8 @@ function SessionPage({
               <VoiceQuestion
                 key={`${id}:${transcript.privacyEpoch}`}
                 session={s}
+                personId={me.person.id}
+                players={phonePlayers}
               />
             )}
             <TranscriptRows

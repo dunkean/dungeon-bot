@@ -16,6 +16,7 @@ from .models import (
     Character,
     Consent,
     OutboxEvent,
+    Person,
     Session,
     SessionEvent,
     SessionParticipant,
@@ -39,6 +40,56 @@ CLIENT_TUNING_FIELDS = tuple(
 
 
 GAME_CONTEXT_MAX = 4000
+MAX_SEATS = 16
+SEAT_PUBLIC_KEYS = ("id", "player", "character", "role", "participant_id", "person_id", "claimed_at")
+
+
+def table_seats(settings: dict | None) -> list[dict]:
+    """Seats prepared by the lobby owner (player, character, role) and their claim on a phone.
+
+    Stored in session.settings_json["table_seats"]; when present the lobby is in "seat mode": only
+    seated people are recorded, attributed and calibrated (the owner's screen is not a player).
+    """
+    seats = (settings or {}).get("table_seats")
+    if not isinstance(seats, list):
+        return []
+    return [dict(seat) for seat in seats if isinstance(seat, dict) and seat.get("id")][:MAX_SEATS]
+
+
+def public_seat(seat: dict) -> dict:
+    """Seat without its resume secret (hash)."""
+    shown = {key: seat.get(key) for key in SEAT_PUBLIC_KEYS}
+    shown["claimed"] = bool(seat.get("person_id"))
+    return shown
+
+
+def seat_people(settings: dict | None) -> dict[str, dict]:
+    """person_id -> claimed seat (empty dict when the lobby has no seats)."""
+    return {str(seat["person_id"]): seat for seat in table_seats(settings) if seat.get("person_id")}
+
+
+async def act_as(db: AsyncSession, actor: Principal, session_id, as_person) -> Principal:
+    """A phone shared by several seated players acts for one of its companions (voiceprint
+    enrollment, rules questions). Only the phone holder of that seat may do it."""
+    if not as_person or str(as_person) == actor.person.id:
+        return actor
+    if not session_id:
+        raise HTTPException(422, "Lobby requis pour agir pour un autre joueur")
+    session = await db.get(Session, str(session_id))
+    seat = seat_people(session.settings_json if session else {}).get(str(as_person))
+    if seat is None or seat.get("phone_holder") != actor.person.id:
+        raise HTTPException(403, "Ce joueur n'est pas rattaché à ce téléphone")
+    person = await db.get(Person, str(as_person))
+    if person is None:
+        raise HTTPException(410, "Joueur effacé")
+    return Principal(actor.auth, person, None)
+
+
+def seat_label(seat: dict) -> str:
+    label = str(seat.get("player") or "?")[:60]
+    if seat.get("character"):
+        label += f" ({str(seat['character'])[:60]})"
+    return label
 
 
 def game_context(session_settings: dict | None, campaign_settings: dict | None) -> dict[str, str]:

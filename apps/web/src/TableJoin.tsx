@@ -1,0 +1,397 @@
+// Phone side of a prepared table (/t#token): pick your seat (player + character), consent, record
+// your voiceprint, then "add a player" on the same phone (loop) or enter the lobby.
+import { useEffect, useRef, useState } from "react";
+import { api, type Person } from "./api";
+import { getCaptureConstraints } from "./tableTypes";
+import type { Seat } from "./TableSeats";
+
+type Peek = {
+  session_id: string;
+  title: string;
+  status: string;
+  seats: Seat[];
+  consents: Record<string, string>;
+  phone: Seat[];
+  me: Person | null;
+  signed_in_account: boolean;
+};
+type Claim = {
+  session_id: string;
+  seat: Seat;
+  person: Person;
+  companion: boolean;
+  resume: string | null;
+};
+const consentLabels: Record<string, string> = {
+  capture: "Enregistrement et transcription de ma voix pendant la partie",
+  voiceprint: "Empreinte vocale pour reconnaître qui parle",
+  session_audio: "Conservation de l’audio de la partie",
+  remote_llm: "Envoi du texte de mes répliques à l’IA en ligne annoncée",
+};
+export const tableLinkKey = (sessionId: string) => `dungeonbot.table-link:${sessionId}`;
+const resumeKey = (seatId: string) => `dungeonbot.seat-resume:${seatId}`;
+
+export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
+  const [token] = useState(() => location.hash.slice(1));
+  const [peek, setPeek] = useState<Peek | null>(null);
+  const [error, setError] = useState("");
+  const [picked, setPicked] = useState<Seat | null>(null);
+  const [claimed, setClaimed] = useState<Claim | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      const data = await api<Peek>("/seat-invite/peek", "POST", { token });
+      setPeek(data);
+      localStorage.setItem(tableLinkKey(data.session_id), token);
+    } catch (failure) {
+      setError((failure as Error).message);
+    }
+  }
+  useEffect(() => {
+    if (token) void load();
+  }, [token]);
+
+  async function claim(seat: Seat, consents: string[]) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<Claim>("/seat-invite/claim", "POST", {
+        token,
+        seat_id: seat.id,
+        consents,
+        resume: localStorage.getItem(resumeKey(seat.id)),
+      });
+      if (result.resume) localStorage.setItem(resumeKey(seat.id), result.resume);
+      setClaimed(result);
+      setPicked(null);
+      window.dispatchEvent(new Event("dungeonbot-auth-changed"));
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!token)
+    return (
+      <section className="panel narrow">
+        <p role="alert">Lien incomplet : scannez à nouveau le QR code de la table.</p>
+      </section>
+    );
+  if (!peek)
+    return (
+      <section className="panel narrow">
+        {error ? <p role="alert">{error}</p> : <p>Ouverture de la table…</p>}
+      </section>
+    );
+
+  if (claimed)
+    return (
+      <VoiceOnboarding
+        sessionId={peek.session_id}
+        claim={claimed}
+        onAddPlayer={() => {
+          setClaimed(null);
+          void load();
+        }}
+        onEnter={() => navigate(`/sessions/${peek.session_id}`)}
+      />
+    );
+
+  const free = peek.seats.filter((seat) => !seat.claimed);
+  const mine = peek.phone;
+  return (
+    <section className="panel narrow table-join">
+      <p className="eyebrow">{peek.title}</p>
+      <h1>{mine.length ? "Ajouter un joueur sur ce téléphone" : "Qui êtes-vous ?"}</h1>
+      {mine.length > 0 && (
+        <p className="muted">
+          Déjà sur ce téléphone :{" "}
+          {mine.map((seat) => seat.player + (seat.character ? ` (${seat.character})` : "")).join(", ")}
+        </p>
+      )}
+      {error && <p className="alert">{error}</p>}
+      {!picked ? (
+        <>
+          {free.length === 0 && (
+            <p>Toutes les places sont prises. Demandez à l’organisateur de vérifier la liste.</p>
+          )}
+          <div className="seat-choices">
+            {free.map((seat) => (
+              <button key={seat.id} className="seat-choice" onClick={() => setPicked(seat)}>
+                <strong>{seat.player}</strong>
+                <span>{seat.role === "gm" ? "Maître de jeu" : seat.character || "Joueur"}</span>
+              </button>
+            ))}
+          </div>
+          {mine.length > 0 && (
+            <button className="subtle" onClick={() => navigate(`/sessions/${peek.session_id}`)}>
+              Retour au lobby
+            </button>
+          )}
+          <details className="muted">
+            <summary>Ma place est marquée prise ?</summary>
+            <p>
+              Si c’est votre téléphone et que la page a été fermée, rouvrez le lien sur le même
+              téléphone : vous retrouverez votre place. Sinon, l’organisateur peut la libérer.
+            </p>
+            {peek.seats
+              .filter((seat) => seat.claimed && localStorage.getItem(resumeKey(seat.id)))
+              .map((seat) => (
+                <button key={seat.id} className="subtle" disabled={busy} onClick={() => claim(seat, [])}>
+                  Reprendre la place de {seat.player}
+                </button>
+              ))}
+          </details>
+        </>
+      ) : (
+        <ConsentStep
+          seat={picked}
+          scopes={peek.consents}
+          busy={busy}
+          onBack={() => setPicked(null)}
+          onAccept={(scopes) => claim(picked, scopes)}
+        />
+      )}
+    </section>
+  );
+}
+
+function ConsentStep({
+  seat,
+  scopes,
+  busy,
+  onBack,
+  onAccept,
+}: {
+  seat: Seat;
+  scopes: Record<string, string>;
+  busy: boolean;
+  onBack: () => void;
+  onAccept: (scopes: string[]) => void;
+}) {
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const all = Object.keys(scopes).every((scope) => checked[scope]);
+  return (
+    <div className="consent-step">
+      <h2>
+        {seat.player}
+        {seat.character ? ` · ${seat.character}` : seat.role === "gm" ? " · Maître de jeu" : ""}
+      </h2>
+      <p className="muted">
+        Pour jouer à cette table, {seat.player} doit accepter (chacun pour soi, même sur un
+        téléphone partagé) :
+      </p>
+      {Object.entries(scopes).map(([scope, text]) => (
+        <label className="check" key={scope}>
+          <input
+            type="checkbox"
+            checked={!!checked[scope]}
+            onChange={(e) => setChecked({ ...checked, [scope]: e.target.checked })}
+          />
+          <span>
+            <strong>{consentLabels[scope] || scope}</strong>
+            <br />
+            <span className="muted">{text}</span>
+          </span>
+        </label>
+      ))}
+      <div className="lobby-invite-actions">
+        <button disabled={!all || busy} onClick={() => onAccept(Object.keys(scopes))}>
+          C’est moi, continuer
+        </button>
+        <button className="subtle" onClick={onBack}>
+          Retour
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const TAKE_SECONDS = 10;
+const TAKES = 3;
+
+function VoiceOnboarding({
+  sessionId,
+  claim,
+  onAddPlayer,
+  onEnter,
+}: {
+  sessionId: string;
+  claim: Claim;
+  onAddPlayer: () => void;
+  onEnter: () => void;
+}) {
+  const query =
+    `?session_id=${encodeURIComponent(sessionId)}` +
+    (claim.companion ? `&as_person=${encodeURIComponent(claim.person.id)}` : "");
+  const [done, setDone] = useState(false);
+  const [attempt, setAttempt] = useState<string | null>(null);
+  const [takes, setTakes] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [failures, setFailures] = useState(0);
+  const stopRef = useRef<((discard?: boolean) => void) | null>(null);
+
+  useEffect(() => () => stopRef.current?.(true), []);
+  useEffect(() => {
+    // Seat reclaimed after a reload: skip if this person already has a voiceprint.
+    api<{ players: Seat[] }>(`/sessions/${sessionId}/phone`)
+      .then((data) => {
+        const seat = data.players.find((item) => item.person_id === claim.person.id);
+        if (seat?.voice_enrolled) setDone(true);
+      })
+      .catch(() => {});
+  }, [sessionId, claim.person.id]);
+
+  async function start() {
+    setError("");
+    const result = await api<{ attempt_id: string }>(
+      `/voice-profiles/enroll/start${query}`,
+      "POST",
+      { keep_reference_audio: false },
+    );
+    setAttempt(result.attempt_id);
+    setTakes(0);
+    return result.attempt_id;
+  }
+
+  async function take() {
+    setError("");
+    let current = attempt;
+    try {
+      if (!current) current = await start();
+    } catch (failure) {
+      setError((failure as Error).message);
+      return;
+    }
+    const media = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, ...getCaptureConstraints() },
+      video: false,
+    });
+    const ctx = new AudioContext();
+    await ctx.audioWorklet.addModule("/audio/pcm-worklet.js");
+    const source = ctx.createMediaStreamSource(media);
+    const node = new AudioWorkletNode(ctx, "dungeonbot-pcm");
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(node);
+    node.connect(gain);
+    gain.connect(ctx.destination);
+    await ctx.resume();
+    setRecording(true);
+    setSeconds(0);
+    const chunks: ArrayBuffer[] = [];
+    let count = 0;
+    let stopped = false;
+    const finish = (discard = false) => {
+      if (stopped) return;
+      stopped = true;
+      media.getTracks().forEach((track) => track.stop());
+      node.disconnect();
+      void ctx.close();
+      setRecording(false);
+      if (discard) return;
+      const pcm = new Uint8Array(count * 2);
+      let offset = 0;
+      for (const chunk of chunks) {
+        pcm.set(new Uint8Array(chunk), offset);
+        offset += chunk.byteLength;
+      }
+      api<{ takes: number }>(`/voice-profiles/enroll/${current}/takes${query}`, "POST", pcm.buffer)
+        .then((result) => setTakes(result.takes))
+        .catch((failure) => setError((failure as Error).message));
+    };
+    stopRef.current = finish;
+    node.port.onmessage = ({ data }) => {
+      if (stopped) return;
+      chunks.push(data.pcm);
+      count += data.pcm.byteLength / 2;
+      setSeconds(count / 16000);
+      if (count >= TAKE_SECONDS * 16000) finish();
+    };
+  }
+
+  async function complete() {
+    setError("");
+    setStatus("Vérification de la voix sur le PC de calcul…");
+    try {
+      await api(`/voice-profiles/enroll/complete${query}`, "POST", { attempt_id: attempt });
+      setDone(true);
+      setStatus("");
+    } catch (failure) {
+      setStatus("");
+      setFailures((n) => n + 1);
+      setError((failure as Error).message + " — recommencez les prises.");
+      setAttempt(null);
+      setTakes(0);
+    }
+  }
+
+  const who = claim.person.display_name + (claim.seat.character ? ` (${claim.seat.character})` : "");
+  return (
+    <section className="panel narrow table-join">
+      <p className="eyebrow">EMPREINTE VOCALE</p>
+      <h1>{who}</h1>
+      {done ? (
+        <>
+          <p role="status">✓ Voix enregistrée. {claim.person.display_name} est prêt.</p>
+          <p className="muted">
+            Un autre joueur utilise ce téléphone ? Ajoutez-le maintenant, il fera aussi son
+            empreinte.
+          </p>
+          <div className="lobby-invite-actions">
+            <button onClick={onAddPlayer}>+ Ajouter un joueur sur ce téléphone</button>
+            <button className="subtle" onClick={onEnter}>
+              Entrer dans le lobby
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>
+            {claim.companion ? `Passez le téléphone à ${claim.person.display_name}. ` : ""}
+            Lisez à voix haute, téléphone à 30-50 cm, sans que les autres parlent ({TAKES} prises de{" "}
+            {TAKE_SECONDS} s) :
+          </p>
+          <blockquote>
+            « La vieille porte s’ouvre sur un escalier de pierre. Je demande à mes compagnons
+            s’ils ont aperçu la lumière au fond du couloir. » Puis présentez librement votre
+            personnage.
+          </blockquote>
+          <p role="status">
+            Prise {Math.min(takes + (recording ? 1 : 0), TAKES)}/{TAKES}
+            {recording ? ` · ${seconds.toFixed(1)} s` : ""}
+          </p>
+          <progress max={TAKE_SECONDS} value={recording ? seconds : 0} />
+          <div className="lobby-invite-actions">
+            {recording ? (
+              <button onClick={() => stopRef.current?.()}>Terminer la prise</button>
+            ) : takes < TAKES ? (
+              <button disabled={!!status} onClick={() => void take()}>
+                {takes ? "Prise suivante" : "Commencer l’enregistrement"}
+              </button>
+            ) : (
+              <button disabled={!!status} onClick={() => void complete()}>
+                Valider ma voix
+              </button>
+            )}
+          </div>
+          {status && <p role="status">{status}</p>}
+          {error && <p className="alert">{error}</p>}
+          {failures > 0 && (
+            <details className="muted">
+              <summary>Ça ne passe pas ?</summary>
+              <button className="subtle" onClick={onEnter}>
+                Entrer quand même sans empreinte (reconnaissance moins bonne)
+              </button>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

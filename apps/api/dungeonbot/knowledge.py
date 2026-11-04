@@ -4,10 +4,10 @@ import base64
 import contextlib
 import logging
 import os
-from typing import Literal
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
+from typing import Literal
 from uuid import UUID
 
 import httpx
@@ -20,7 +20,15 @@ from sqlalchemy import func, or_, select, true, update
 from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
-from .domain import append_event, lock_session, session_access, session_tuning
+from .domain import (
+    act_as,
+    append_event,
+    lock_session,
+    seat_label,
+    seat_people,
+    session_access,
+    session_tuning,
+)
 from .routes import DB, Actor, public_settings
 from .security import Principal, aware, digest, now, secret
 
@@ -121,7 +129,24 @@ async def answers(session_id: UUID, db: DB, actor: Actor):
         m.KnowledgeJob.visibility == "table", m.KnowledgeJob.status != "obsolete")
         .order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
     return {"base": next((base for base in catalog_for(db).list() if base["id"] == session.knowledge_base_id), None),
-            "items": [job_json(job) for job in jobs], "last_seq": session.event_seq}
+            "items": await with_askers(db, session, jobs), "last_seq": session.event_seq}
+
+
+async def with_askers(db, session, jobs) -> list[dict]:
+    """Jobs + who asked (seat "player (character)" on a prepared table, else the display name)."""
+    seats = seat_people(session.settings_json)
+    names: dict[str, str | None] = {}
+    items = []
+    for job in jobs:
+        item = job_json(job)
+        person_id = job.person_id
+        if person_id and person_id not in names:
+            seat = seats.get(person_id)
+            person = None if seat else await db.get(m.Person, person_id)
+            names[person_id] = seat_label(seat) if seat else (person.display_name if person else None)
+        item["asker"] = names.get(person_id) if person_id else None
+        items.append(item)
+    return items
 
 
 class AutoQuestions(BaseModel):
@@ -148,14 +173,15 @@ async def ask(session_id: UUID, data: Question, request: Request, db: DB, actor:
 
 
 @router.get("/api/v1/sessions/{session_id}/knowledge/private-questions")
-async def private_answers(session_id: UUID, db: DB, actor: Actor):
+async def private_answers(session_id: UUID, db: DB, actor: Actor, as_person: UUID | None = None):
+    actor = await act_as(db, actor, session_id, as_person)
     session, _, manager = await session_access(db, str(session_id), actor)
     condition = [m.KnowledgeJob.session_id == session.id, m.KnowledgeJob.visibility == "private"]
     if not manager:
         condition.append(m.KnowledgeJob.person_id == actor.person.id)
     jobs = (await db.scalars(select(m.KnowledgeJob).where(*condition)
         .order_by(m.KnowledgeJob.created_at.desc(), m.KnowledgeJob.id).limit(50))).all()
-    return {"items": [job_json(job) for job in jobs]}
+    return {"items": await with_askers(db, session, jobs)}
 
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/private-questions", status_code=202)
@@ -205,11 +231,14 @@ async def transcribe_question(app, session, pcm: bytes) -> str:
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/voice-question", status_code=202)
 async def voice_question(session_id: UUID, request: Request, db: DB, actor: Actor,
-                         model: Literal["fast", "smart"] | None = None, private: bool = False):
+                         model: Literal["fast", "smart"] | None = None, private: bool = False,
+                         as_person: UUID | None = None):
     """Push-to-talk rules question: PCM16 16 kHz mono body -> transcription -> the usual question path.
 
     Works outside the LIVE state (like typed questions) as long as the compute is connected.
+    `as_person`: a player seated on this phone (shared phone) asks the question.
     """
+    actor = await act_as(db, actor, session_id, as_person)
     session, _, _ = await session_access(db, str(session_id), actor)
     request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
     tuning = session_tuning(session.settings_json)
