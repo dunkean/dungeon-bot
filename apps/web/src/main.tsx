@@ -34,6 +34,7 @@ import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { TableJoin, tableLinkKey } from "./TableJoin";
 import { TableSeatsPanel, useSeats, type Seat } from "./TableSeats";
+import { SimpleTable } from "./SimpleTable";
 import { UtteranceDetails } from "./UtteranceDetails";
 import {
   captureConstraints,
@@ -1179,6 +1180,10 @@ function SessionPage({
     refetchInterval: 5000,
   });
   const [workspace, setWorkspace] = useState<WorkspaceArea>("play");
+  // Table-link lobbies open on the simple screen; "Vue complète" keeps the full lobby.
+  const [simple, setSimple] = useState(
+    () => localStorage.getItem("dungeonbot.full-view") !== "1",
+  );
   const [joining, setJoining] = useState(
     () => new URLSearchParams(location.search).get("setup") === "1",
   );
@@ -1352,8 +1357,40 @@ function SessionPage({
     if (s!.status === "LIVE" && !mic.current!.enabled)
       await mic.current!.connect(id, device.id);
   }
+  const tableMode =
+    !!(s.settings as Record<string, unknown>).table_mode ||
+    phonePlayers.length > 0;
+  if (simple && tableMode)
+    return (
+      <SimpleTable
+        session={s}
+        personId={me.person.id}
+        gpuReady={!!gpu.data?.ready}
+        players={phonePlayers}
+        capture={capture}
+        micOn={!!deviceId && !!mic.current?.enabled}
+        muted={!!capture.muted}
+        onMic={prepare}
+        onMute={() => mic.current?.setMuted(!mic.current.muted)}
+        onFull={() => {
+          localStorage.setItem("dungeonbot.full-view", "1");
+          setSimple(false);
+        }}
+      />
+    );
   return (
     <>
+      {tableMode && (
+        <button
+          className="text-button"
+          onClick={() => {
+            localStorage.removeItem("dungeonbot.full-view");
+            setSimple(true);
+          }}
+        >
+          ← Vue simple
+        </button>
+      )}
       <Link to={me.user_id ? "/campaigns/" + s.campaign_id : "/profile"}>
         ← {me.user_id ? "Campagne" : "Ma voix"}
       </Link>

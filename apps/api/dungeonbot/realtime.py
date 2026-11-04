@@ -276,7 +276,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     retained_start_sample = None
     retained_start_ms = None
     retain_audio = False
-    frames_window, window_started = 0, monotonic()
+    frames_window, window_started = 300.0, monotonic()
 
     async def save_retained_audio():
         nonlocal retained_start_sample, retained_start_ms
@@ -480,11 +480,15 @@ async def audio_socket(ws: WebSocket, session_id: str):
             missing = tracker.observe(packet)
             if anchor_ms is None or anchor_sample is None or packet.sample_index < anchor_sample:
                 raise ValueError("audio before clock anchor")
-            if monotonic() - window_started >= 1:
-                frames_window, window_started = 0, monotonic()
-            frames_window += 1
-            if frames_window > 70:
+            # Token bucket: 50 frames/s nominal; mobile networks deliver queued frames in bursts
+            # (the client buffers up to ~100 frames), so allow a burst before refusing the stream.
+            # "audio faster than capture clock" below still bounds the sustained rate.
+            tick = monotonic()
+            frames_window = min(300.0, frames_window + (tick - window_started) * 60)
+            window_started = tick
+            if frames_window < 1:
                 raise ValueError("audio frame rate exceeded")
+            frames_window -= 1
             if first_received is None:
                 first_received, first_sample = monotonic(), packet.sample_index
             elapsed_audio = (packet.sample_index - first_sample) / 16000

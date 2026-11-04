@@ -104,8 +104,11 @@ def campaign_json(campaign, membership=None):
 
 def public_settings(settings):
     """Settings as shown to clients: the table tuning is reduced to the phone-side (capture) fields."""
-    shown = {key: value for key, value in settings.items() if key != "table_tuning"}
+    hidden = {"table_tuning", "seat_link", "admin_links", "table_seats"}
+    shown = {key: value for key, value in settings.items() if key not in hidden}
     shown["table_tuning_client"] = client_tuning(session_tuning(settings))
+    # Table-link lobby (simple screen); seats themselves are served by /seats and /phone.
+    shown["table_mode"] = bool(settings.get("seat_link") or settings.get("table_seats"))
     return shown
 
 
