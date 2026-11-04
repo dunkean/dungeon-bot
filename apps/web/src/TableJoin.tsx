@@ -283,6 +283,38 @@ function VoiceOnboarding({
   const [error, setError] = useState("");
   const [failures, setFailures] = useState(0);
   const stopRef = useRef<((discard?: boolean) => void) | null>(null);
+  // Last take kept until the server confirms it (mobile uploads can fail or be slow).
+  const pending = useRef<{ attempt: string; pcm: ArrayBuffer } | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  async function upload() {
+    const item = pending.current;
+    if (!item) return;
+    setUploading(true);
+    setError("");
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const result = await api<{ takes: number }>(
+          `/voice-profiles/enroll/${item.attempt}/takes${query}`,
+          "POST",
+          item.pcm,
+        );
+        pending.current = null;
+        setTakes(result.takes);
+        setUploading(false);
+        return;
+      } catch (failure) {
+        if (tries === 2) {
+          setError(
+            "Envoi de la prise impossible (" +
+              (failure as Error).message +
+              "). Vérifiez le réseau puis touchez « Renvoyer la prise ».",
+          );
+        } else await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+    setUploading(false);
+  }
 
   useEffect(() => () => stopRef.current?.(true), []);
   useEffect(() => {
@@ -349,9 +381,8 @@ function VoiceOnboarding({
         pcm.set(new Uint8Array(chunk), offset);
         offset += chunk.byteLength;
       }
-      api<{ takes: number }>(`/voice-profiles/enroll/${current}/takes${query}`, "POST", pcm.buffer)
-        .then((result) => setTakes(result.takes))
-        .catch((failure) => setError((failure as Error).message));
+      pending.current = { attempt: current as string, pcm: pcm.buffer };
+      void upload();
     };
     stopRef.current = finish;
     node.port.onmessage = ({ data }) => {
@@ -411,13 +442,18 @@ function VoiceOnboarding({
             personnage.
           </blockquote>
           <p role="status">
-            Prise {Math.min(takes + (recording ? 1 : 0), TAKES)}/{TAKES}
+            Prise {Math.min(takes + (recording || uploading ? 1 : 0), TAKES)}/{TAKES}
             {recording ? ` · ${seconds.toFixed(1)} s` : ""}
+            {uploading ? " · envoi…" : ""}
           </p>
           <progress max={TAKE_SECONDS} value={recording ? seconds : 0} />
           <div className="lobby-invite-actions">
             {recording ? (
               <button onClick={() => stopRef.current?.()}>Terminer la prise</button>
+            ) : uploading ? (
+              <button disabled>Envoi de la prise…</button>
+            ) : pending.current ? (
+              <button onClick={() => void upload()}>Renvoyer la prise</button>
             ) : takes < TAKES ? (
               <button disabled={!!status} onClick={() => void take()}>
                 {takes ? "Prise suivante" : "Commencer l’enregistrement"}
