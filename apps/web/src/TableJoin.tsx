@@ -13,6 +13,8 @@ type Peek = {
   consents: Record<string, string>;
   phone: Seat[];
   me: Person | null;
+  manager: boolean;
+  open: boolean;
   signed_in_account: boolean;
 };
 type Claim = {
@@ -29,6 +31,7 @@ const consentLabels: Record<string, string> = {
   remote_llm: "Envoi du texte de mes répliques à l’IA en ligne annoncée",
 };
 export const tableLinkKey = (sessionId: string) => `dungeonbot.table-link:${sessionId}`;
+const NEW_SEAT = "__new__";
 const resumeKey = (seatId: string) => `dungeonbot.seat-resume:${seatId}`;
 
 export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
@@ -36,6 +39,7 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
   const [peek, setPeek] = useState<Peek | null>(null);
   const [error, setError] = useState("");
   const [picked, setPicked] = useState<Seat | null>(null);
+  const [newPlayer, setNewPlayer] = useState({ player: "", character: "" });
   const [claimed, setClaimed] = useState<Claim | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -56,11 +60,13 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
     setBusy(true);
     setError("");
     try {
+      const typed = seat.id === NEW_SEAT;
       const result = await api<Claim>("/seat-invite/claim", "POST", {
         token,
-        seat_id: seat.id,
         consents,
-        resume: localStorage.getItem(resumeKey(seat.id)),
+        ...(typed
+          ? { player: seat.player, character: seat.character || null }
+          : { seat_id: seat.id, resume: localStorage.getItem(resumeKey(seat.id)) }),
       });
       if (result.resume) localStorage.setItem(resumeKey(seat.id), result.resume);
       setClaimed(result);
@@ -114,7 +120,49 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
       {error && <p className="alert">{error}</p>}
       {!picked ? (
         <>
-          {free.length === 0 && (
+          {peek.open && (
+            <form
+              className="new-player"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newPlayer.player.trim()) return;
+                setPicked({
+                  id: NEW_SEAT,
+                  player: newPlayer.player.trim(),
+                  character: newPlayer.character.trim() || null,
+                  role: "player",
+                  participant_id: null,
+                  person_id: null,
+                  claimed: false,
+                  claimed_at: null,
+                });
+              }}
+            >
+              <label>
+                Ton prénom (joueur)
+                <input
+                  value={newPlayer.player}
+                  maxLength={100}
+                  autoComplete="given-name"
+                  autoFocus
+                  required
+                  onChange={(e) => setNewPlayer({ ...newPlayer, player: e.target.value })}
+                />
+              </label>
+              <label>
+                Ton personnage
+                <input
+                  value={newPlayer.character}
+                  maxLength={100}
+                  placeholder="ex. Thorin (vide si tu es MJ)"
+                  onChange={(e) => setNewPlayer({ ...newPlayer, character: e.target.value })}
+                />
+              </label>
+              <button disabled={!newPlayer.player.trim()}>Continuer</button>
+            </form>
+          )}
+          {free.length > 0 && peek.open && <p className="muted">ou choisis une place préparée :</p>}
+          {free.length === 0 && !peek.open && (
             <p>Toutes les places sont prises. Demandez à l’organisateur de vérifier la liste.</p>
           )}
           <div className="seat-choices">

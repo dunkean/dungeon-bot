@@ -181,6 +181,8 @@ function App() {
         <GuestJoin action={action} />
       ) : path === "/t" ? (
         <TableJoin navigate={navigate} />
+      ) : path === "/a" ? (
+        <AdminLink navigate={navigate} />
       ) : me.isPending ? (
         <p>Ouverture du grimoire…</p>
       ) : !me.data ? (
@@ -1074,6 +1076,31 @@ function Enrollment({ action }: { action: Action }) {
           </button>
         </>
       )}
+    </section>
+  );
+}
+function AdminLink({ navigate }: { navigate: (path: string) => void }) {
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const [sessionId, token] = location.hash.slice(1).split(".");
+    history.replaceState({}, "", location.pathname);
+    if (!sessionId || !token) {
+      setError("Lien organisateur incomplet.");
+      return;
+    }
+    api<{ session_id: string }>("/admin-link/redeem", "POST", {
+      session_id: sessionId,
+      token,
+    })
+      .then((result) => {
+        window.dispatchEvent(new Event("dungeonbot-auth-changed"));
+        navigate("/sessions/" + result.session_id);
+      })
+      .catch((failure) => setError((failure as Error).message));
+  }, []);
+  return (
+    <section className="panel narrow">
+      {error ? <p role="alert">{error}</p> : <p>Ouverture du lobby…</p>}
     </section>
   );
 }

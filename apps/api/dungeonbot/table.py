@@ -34,6 +34,7 @@ from .domain import (
     game_context,
     game_notes,
     lock_session,
+    seat_mode,
     seat_people,
     session_access,
     session_tuning,
@@ -284,7 +285,7 @@ async def build_plan(db, session, tuning: TableTuning) -> list[dict]:
     seats = seat_people(session.settings_json)
     for participant, person, character in rows:
         seat = seats.get(person.id)
-        if seats and seat is None:
+        if (seats or seat_mode(session.settings_json)) and seat is None:
             continue  # prepared table: the owner's screen and unseated people are not calibrated
         if seat is not None:
             if not await consent_active(db, person.id, "capture"):

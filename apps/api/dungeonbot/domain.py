@@ -63,6 +63,11 @@ def public_seat(seat: dict) -> dict:
     return shown
 
 
+def seat_mode(settings: dict | None) -> bool:
+    """Table link lobby: only seated people are speakers (prepared or typed in by the players)."""
+    return bool(table_seats(settings) or (settings or {}).get("seat_link"))
+
+
 def seat_people(settings: dict | None) -> dict[str, dict]:
     """person_id -> claimed seat (empty dict when the lobby has no seats)."""
     return {str(seat["person_id"]): seat for seat in table_seats(settings) if seat.get("person_id")}

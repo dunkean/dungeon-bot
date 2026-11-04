@@ -19,6 +19,7 @@ from .domain import (
     game_context,
     game_notes,
     lock_session,
+    seat_mode,
     seat_people,
     session_access,
     session_tuning,
@@ -167,7 +168,7 @@ async def session_roster(db, session_id):
     lobby owner typed (the owner's screen is not a speaker)."""
     session = await db.get(m.Session, session_id)
     seats = seat_people(session.settings_json if session else {})
-    if seats:
+    if seats or seat_mode(session.settings_json if session else {}):
         return [{"person_id": person_id, "name": str(seat.get("player") or "?")[:60],
                  "character": str(seat["character"])[:60] if seat.get("character") else None,
                  "role": "gm" if seat.get("role") == "gm" else "player"}
@@ -205,7 +206,7 @@ async def worker_hello(ws, session_id, device_id, actor):
         candidates = []
         seated = seat_people(session.settings_json)
         for profile in profiles:
-            if seated and profile.person_id not in seated:
+            if (seated or seat_mode(session.settings_json)) and profile.person_id not in seated:
                 continue  # prepared table: only seated players can be recognised
             consent = await db.get(m.Consent, profile.consent_id)
             if consent and not consent.withdrawn_at:

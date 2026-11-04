@@ -157,6 +157,12 @@ async def seat_link(session_id: UUID, request: Request, db: DB, actor: Actor, re
     session = await lock_session(db, str(session_id))
     if session.status in {"STOPPING", "ENDED"}:
         raise HTTPException(409, "Cette partie est terminée")
+    result = await ensure_seat_link(db, request, session, renew)
+    await db.commit()
+    return result
+
+
+async def ensure_seat_link(db, request, session, renew=False) -> dict:
     stored = (session.settings_json or {}).get("seat_link") or {}
     invitation = await db.get(m.Invitation, stored.get("invitation_id")) if stored.get("invitation_id") else None
     usable = (invitation is not None and not invitation.revoked_at and aware(invitation.expires_at) > now())
@@ -172,9 +178,53 @@ async def seat_link(session_id: UUID, request: Request, db: DB, actor: Actor, re
         await db.flush()
         session.settings_json = {**session.settings_json, "seat_link": {
             "invitation_id": invitation.id, "ct": cipher(request).encrypt(token.encode()).decode()}}
-    await db.commit()
     return {"url": f"{request.app.state.config.public_origin}/t#{token}",
             "expires_at": aware(invitation.expires_at).isoformat()}
+
+
+# --------------------------------------------------------------------------------------------------
+# admin magic link: the lobby owner's personal link (no password), opens the lobby signed in
+# --------------------------------------------------------------------------------------------------
+ADMIN_LINK_HOURS = 24 * 7
+
+
+@router.post("/sessions/{session_id}/admin-link")
+async def admin_link(session_id: UUID, request: Request, db: DB, actor: Actor):
+    """Personal sign-in link for the lobby manager (several devices: phone + PC). Never share it."""
+    await session_access(db, str(session_id), actor, True)
+    if not actor.user:
+        raise HTTPException(403, "Compte requis")
+    session = await lock_session(db, str(session_id))
+    token = secrets.token_urlsafe(24)
+    links = [link for link in (session.settings_json or {}).get("admin_links", [])
+             if link.get("expires_at", "") > now().isoformat()][-4:]
+    links.append({"hash": digest(token), "user_id": actor.user.id,
+                  "expires_at": (now() + timedelta(hours=ADMIN_LINK_HOURS)).isoformat()})
+    session.settings_json = {**session.settings_json, "admin_links": links}
+    await db.commit()
+    return {"url": f"{request.app.state.config.public_origin}/a#{session.id}.{token}"}
+
+
+class AdminRedeem(Input):
+    session_id: UUID
+    token: str = Field(min_length=10, max_length=100)
+
+
+@router.post("/admin-link/redeem")
+async def admin_redeem(data: AdminRedeem, request: Request, response: Response, db: DB):
+    request.app.state.limiter.check(f"admin-link:{request.client.host if request.client else '?'}", 20, 300)
+    session = await db.get(m.Session, str(data.session_id))
+    links = (session.settings_json or {}).get("admin_links", []) if session else []
+    link = next((link for link in links if secrets.compare_digest(link.get("hash", ""), digest(data.token))), None)
+    if link is None or link.get("expires_at", "") <= now().isoformat():
+        raise HTTPException(404, "Lien organisateur invalide ou expiré")
+    user = await db.get(m.User, link["user_id"])
+    person = await db.scalar(select(m.Person).where(m.Person.user_id == link["user_id"])) if user else None
+    if not user or not user.is_active or not person:
+        raise HTTPException(404, "Compte organisateur indisponible")
+    await create_auth(db, response, request.app.state.config, person, user)
+    await db.commit()
+    return {"session_id": session.id, "person": person_json(person)}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -185,7 +235,10 @@ class TokenInput(Input):
 
 
 class ClaimInput(TokenInput):
-    seat_id: str = Field(min_length=1, max_length=40)
+    seat_id: str | None = Field(None, min_length=1, max_length=40)
+    # Open table: no prepared seat, the player types their name and character.
+    player: str | None = Field(None, min_length=1, max_length=100)
+    character: str | None = Field(None, max_length=100)
     consents: list[str] = Field(default_factory=list, max_length=10)
     resume: str | None = Field(None, max_length=100)
 
@@ -219,6 +272,12 @@ async def peek(data: TokenInput, request: Request, db: DB):
     request.app.state.limiter.check(f"seat-peek:{request.client.host if request.client else '?'}", 120, 300)
     _, session = await invitation_session(db, data.token)
     actor = await authenticate(request, db, optional=True)
+    manager = False
+    if actor is not None:
+        try:
+            manager = (await session_access(db, session.id, actor))[2]
+        except HTTPException:
+            manager = False
     seats = await seat_status(db, session)
     for seat in seats:
         seat.pop("phone_holder", None)
@@ -226,6 +285,7 @@ async def peek(data: TokenInput, request: Request, db: DB):
             "consents": {scope: CONSENT_TEXT[scope] for scope in required_scopes(session)},
             "phone": await phone_people(db, session, actor),
             "me": person_json(actor.person) if actor else None,
+            "manager": manager, "open": not (session.settings_json or {}).get("seats_closed"),
             "signed_in_account": bool(actor and actor.user)}
 
 
@@ -241,7 +301,21 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
     request.app.state.limiter.check(f"seat-claim:{request.client.host if request.client else '?'}", 40, 300)
     _, session = await invitation_session(db, data.token, lock=True)
     seats = table_seats(session.settings_json)
-    seat = next((seat for seat in seats if seat["id"] == data.seat_id), None)
+    if data.seat_id is None:
+        name = " ".join((data.player or "").split())
+        if not name:
+            raise HTTPException(422, "Entrez votre nom")
+        if (session.settings_json or {}).get("seats_closed"):
+            raise HTTPException(409, "La table est complète : demandez à l'organisateur")
+        if len(seats) >= MAX_SEATS:
+            raise HTTPException(409, "Table complète")
+        if any(str(s.get("player", "")).casefold() == name.casefold() for s in seats):
+            raise HTTPException(409, "Ce nom est déjà à la table : choisissez-le dans la liste ou ajoutez une initiale")
+        seat = {"id": uuid4().hex[:12], "player": name,
+                "character": " ".join((data.character or "").split()) or None, "role": "player"}
+        seats.append(seat)
+    else:
+        seat = next((seat for seat in seats if seat["id"] == data.seat_id), None)
     if seat is None:
         raise HTTPException(404, "Place introuvable : le MJ a modifié la table, rechargez")
     actor = await authenticate(request, db, optional=True)

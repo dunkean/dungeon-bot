@@ -168,3 +168,58 @@ async def test_rules_question_answer_shows_the_seated_asker(app, client):
             await intruder.aclose()
     finally:
         await first.aclose()
+
+
+async def test_open_table_typed_names_and_admin_link(app, client):
+    _, session_id = await lobby(client)
+    token = (await client.post(f"/api/v1/sessions/{session_id}/seat-link")).json()["url"].split("#", 1)[1]
+    first = phone(app)
+    try:
+        peek = (await first.post("/api/v1/seat-invite/peek", json={"token": token})).json()
+        assert peek["open"] is True and peek["seats"] == []
+        assert (await first.post("/api/v1/seat-invite/claim", json={
+            "token": token, "player": "  ", "consents": ["capture", "voiceprint"]})).status_code == 422
+        lea = await first.post("/api/v1/seat-invite/claim", json={
+            "token": token, "player": "Léa", "character": "Elwen", "consents": ["capture", "voiceprint"]})
+        assert lea.status_code == 200, lea.text
+        assert lea.json()["companion"] is False and lea.json()["seat"]["character"] == "Elwen"
+        await enroll(first, session_id)
+        # Same phone, second player typed in: companion of Léa's phone.
+        tom = (await first.post("/api/v1/seat-invite/claim", json={
+            "token": token, "player": "Tom", "character": "Brakka", "consents": ["capture", "voiceprint"]})).json()
+        assert tom["companion"] is True
+        await enroll(first, session_id, as_person=tom["person"]["id"])
+        # Duplicate name refused; seats visible to the owner.
+        dup = await first.post("/api/v1/seat-invite/claim", json={
+            "token": token, "player": "léa", "consents": ["capture", "voiceprint"]})
+        assert dup.status_code == 409
+        owner = (await client.get(f"/api/v1/sessions/{session_id}/seats")).json()["seats"]
+        assert [(s["player"], s["character"], s["voice_enrolled"]) for s in owner] == [
+            ("Léa", "Elwen", True), ("Tom", "Brakka", True)]
+        async with app.state.db.sessions() as db:
+            roster = await session_roster(db, session_id)
+        assert {(r["name"], r["character"]) for r in roster} == {("Léa", "Elwen"), ("Tom", "Brakka")}
+    finally:
+        await first.aclose()
+
+    # Owner's personal link: signs another device in as the owner, no password.
+    url = (await client.post(f"/api/v1/sessions/{session_id}/admin-link")).json()["url"]
+    sid, secret_token = url.split("#", 1)[1].split(".")
+    device = phone(app)
+    try:
+        assert (await device.post("/api/v1/admin-link/redeem", json={
+            "session_id": sid, "token": "x" * 20})).status_code == 404
+        redeemed = await device.post("/api/v1/admin-link/redeem", json={"session_id": sid, "token": secret_token})
+        assert redeemed.status_code == 200, redeemed.text
+        session = (await device.get(f"/api/v1/sessions/{session_id}")).json()
+        assert session["can_manage"] is True
+        # A player cannot mint an owner link.
+        player = phone(app)
+        try:
+            await player.post("/api/v1/seat-invite/claim", json={
+                "token": token, "player": "Zoé", "consents": ["capture", "voiceprint"]})
+            assert (await player.post(f"/api/v1/sessions/{session_id}/admin-link")).status_code == 403
+        finally:
+            await player.aclose()
+    finally:
+        await device.aclose()
