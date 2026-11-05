@@ -21,3 +21,11 @@ coverage/
 *.tsbuildinfo
 .runtime/
 .runtime-ca/
+
+# Android: build output, local SDK path, signing material, and the published APK
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/local.properties
+apps/web/public/app/
+*.jks
+*.keystore

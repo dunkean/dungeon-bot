@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DungeonBot</string>
+
+    <string name="link_title">Rejoindre une table</string>
+    <string name="link_help">Collez le lien de table reçu de votre MJ. L\'application s\'en souviendra.</string>
+    <string name="link_hint">https://…/t#…</string>
+    <string name="link_paste">Coller</string>
+    <string name="link_open">Ouvrir la table</string>
+    <string name="link_detected">Lien de table trouvé dans le presse-papiers.</string>
+    <string name="link_invalid">Ce lien n\'est pas un lien de table HTTPS (https://…/t#…).</string>
+    <string name="link_empty_clipboard">Le presse-papiers ne contient pas de texte.</string>
+
+    <string name="deep_link_confirm_origin">Ouvrir la table sur %1$s ? Ce site remplacera la table actuelle et pourra utiliser le micro.</string>
+    <string name="deep_link_confirm_mic">Le micro est actif sur la table en cours. Ouvrir cette autre table l\'arrêtera. Continuer ?</string>
+
+    <string name="menu_title">DungeonBot</string>
+    <string name="menu_open_links">Ouvrir les liens de table dans l\'app</string>
+    <string name="menu_change_link">Changer le lien de table</string>
+    <string name="menu_reload">Recharger le lien de table</string>
+    <string name="menu_battery">Autoriser le fonctionnement en arrière-plan</string>
+    <string name="menu_xiaomi">Réglages Xiaomi pour garder le micro</string>
+    <string name="menu_button">Options de l\'application</string>
+    <string name="confirm_change_link">Le micro sera arrêté. Changer de lien ?</string>
+    <string name="action_yes">Oui</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_close">Fermer</string>
+    <string name="action_later">Plus tard</string>
+    <string name="action_allow">Autoriser</string>
+
+    <string name="battery_title">Garder le micro écran éteint</string>
+    <string name="battery_body">Android peut couper le micro pour économiser la batterie. Autorisez DungeonBot à fonctionner sans cette restriction pendant la partie.</string>
+
+    <string name="xiaomi_title">Réglages Xiaomi</string>
+    <string name="xiaomi_body">MIUI et HyperOS arrêtent les applications écran éteint. Faites ces trois réglages une seule fois.</string>
+    <string name="xiaomi_autostart">1. Activer le démarrage automatique</string>
+    <string name="xiaomi_battery">2. Économie de batterie : Pas de restriction</string>
+    <string name="xiaomi_recents">3. Verrouiller dans les applications récentes</string>
+    <string name="xiaomi_recents_help">Ouvrez les applications récentes, appuyez longuement sur DungeonBot, puis touchez le cadenas.</string>
+    <string name="xiaomi_fallback">Écran introuvable : ouverture des informations de l\'application.</string>
+
+    <string name="mic_permission_denied">Autorisez le micro dans les réglages pour participer à la capture.</string>
+    <string name="mic_needs_visible">Ouvrez l\'application pour démarrer le micro.</string>
+    <string name="bridge_missing">Mettez à jour Android System WebView : le micro écran éteint n\'est pas disponible.</string>
+
+    <string name="channel_name">Micro actif</string>
+    <string name="notification_title">DungeonBot : le micro est actif</string>
+    <string name="notification_muted_title">DungeonBot : micro coupé</string>
+    <string name="notification_paused_title">DungeonBot : partie en pause</string>
+    <string name="notification_stopped_title">DungeonBot : capture arrêtée</string>
+    <string name="action_mute">Couper</string>
+    <string name="action_unmute">Reprendre</string>
+    <string name="action_stop">Arrêter</string>
+    <string name="mic_silenced">Android rend ce micro muet : une autre application l\'utilise.</string>
+</resources>

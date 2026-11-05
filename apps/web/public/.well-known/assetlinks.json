@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "fr.dungeonbot.android",
+      "sha256_cert_fingerprints": [
+        "E0:6E:87:22:27:B3:BD:D7:7D:D7:2D:D8:6A:A3:F7:2E:BC:7E:12:BD:63:8D:70:2F:AF:75:85:04:1F:7D:FD:1F"
+      ]
+    }
+  }
+]
