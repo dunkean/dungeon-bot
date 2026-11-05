@@ -6,6 +6,11 @@ from uuid import UUID, uuid4
 import httpx
 import websockets
 
+# 10 s of 20 ms frames per phone: mobile networks release stalled audio in bursts, and the worker
+# may pause while a model loads. Bounded, RAM only.
+STREAM_QUEUE_FRAMES = 500
+WORKER_SEND_TIMEOUT_SECONDS = 10
+
 
 class Bridge:
     """Transport only: worker inference and site authorization stay independent."""
@@ -23,6 +28,7 @@ class Bridge:
         self.site = None
         self.credential = None
         self.tasks = set()
+        self.dropped_frames = 0
 
     async def health(self):
         try:
@@ -110,7 +116,7 @@ class Bridge:
             await stream.close()
             raise
         self.streams[channel] = stream
-        self.queues[channel] = asyncio.Queue(maxsize=50)
+        self.queues[channel] = asyncio.Queue(maxsize=STREAM_QUEUE_FRAMES)
 
         async def reader():
             try:
@@ -129,7 +135,7 @@ class Bridge:
             try:
                 while True:
                     message = await self.queues[channel].get()
-                    await asyncio.wait_for(stream.send(message), 2)
+                    await asyncio.wait_for(stream.send(message), WORKER_SEND_TIMEOUT_SECONDS)
             finally:
                 with contextlib.suppress(Exception):
                     await self.send({"type": "stream_closed", "channel": channel})
@@ -176,6 +182,14 @@ class Bridge:
         queue = self.queues.get(channel)
         if not queue:
             return
+        # Overflow costs this phone one frame, which the worker records as a gap. It must never raise:
+        # that would tear down the site link and cut every phone of the lobby.
+        if queue.full():
+            if isinstance(message, bytes):
+                self.dropped_frames += 1
+                return
+            queue.get_nowait()  # a control message outranks the oldest queued frame
+            self.dropped_frames += 1
         queue.put_nowait(message)
 
     async def serve(self, socket):

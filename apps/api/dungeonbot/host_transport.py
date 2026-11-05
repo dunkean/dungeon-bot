@@ -12,9 +12,18 @@ from uuid import UUID, uuid4
 import httpx
 import websockets
 
+STREAM_CONTROL_TIMEOUT_SECONDS = 8
+
 
 def unavailable():
     return httpx.ConnectError("Hôte local indisponible")
+
+
+class HostSendTimeout(httpx.ConnectError):
+    """The host link was too slow for one message; the connection itself is not known to be dead.
+
+    Still an "unavailable" error for RPC callers. The audio relay treats it as one dropped frame.
+    """
 
 
 class HostStream:
@@ -29,7 +38,9 @@ class HostStream:
         if isinstance(data, bytes):
             await self.peer.send(UUID(self.channel).bytes + data)
         else:
-            await self.peer.send({"type": "stream", "channel": self.channel, "data": data})
+            # Control frames are rare and matter more than one audio frame: give them longer.
+            await self.peer.send({"type": "stream", "channel": self.channel, "data": data},
+                                 timeout=STREAM_CONTROL_TIMEOUT_SECONDS)
 
     async def recv(self):
         item = await self.messages.get()
@@ -72,7 +83,9 @@ class HostPeer:
                         await self.ws.send_bytes(message)
                     else:
                         await self.ws.send_json(message)
-            except (TimeoutError, RuntimeError, OSError) as error:
+            except TimeoutError as error:
+                raise HostSendTimeout("Hôte local trop lent") from error
+            except (RuntimeError, OSError) as error:
                 raise unavailable() from error
 
     async def rpc(self, operation, payload=None, timeout=40):

@@ -227,6 +227,21 @@ def test_restart_discards_only_abandoned_host_spool(tmp_path):
     assert (tmp_path / "worker.json").read_text() == "secret-config"
 
 
+async def test_audio_burst_drops_frames_without_cutting_the_site_link():
+    bridge = Bridge("http://127.0.0.1:1", "secret")
+    bridge.queues["phone"] = asyncio.Queue(maxsize=2)
+    try:
+        for frame in (b"one", b"two", b"three"):
+            bridge.enqueue("phone", frame)
+        assert bridge.dropped_frames == 1
+        assert list(bridge.queues["phone"]._queue) == [b"one", b"two"]
+        bridge.enqueue("phone", '{"type": "alignment"}')  # control is never lost to audio
+        assert list(bridge.queues["phone"]._queue) == [b"two", '{"type": "alignment"}']
+        assert bridge.dropped_frames == 2
+    finally:
+        await bridge.http.aclose()
+
+
 async def test_mock_worker_cannot_pass_production_host_preflight():
     bridge = Bridge("http://127.0.0.1:1", "secret")
     await bridge.http.aclose()

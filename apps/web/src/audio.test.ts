@@ -3,6 +3,12 @@ import { Resampler } from "../public/audio/resampler.js";
 import { encodePacket, Microphone } from "./audio";
 import { applyEvent } from "./timeline";
 import type { Event, Utterance } from "./api";
+
+vi.mock("./api", async (original) => ({
+  ...(await original<typeof import("./api")>()),
+  api: vi.fn(async () => ({ ticket: "ticket" })),
+}));
+
 function tone(frequency: number, rate: number) {
   return Float32Array.from(
     { length: rate },
@@ -73,6 +79,82 @@ describe("capture audio", () => {
     expect(packet.byteLength).toBe(658);
   });
 });
+describe("microphone already held on this device (4409)", () => {
+  type Fake = {
+    onmessage: (event: { data: string }) => void;
+    onclose: (event: { code: number }) => void;
+  };
+  function table() {
+    const sockets: Fake[] = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1;
+      send = vi.fn();
+      close = vi.fn();
+      constructor() {
+        sockets.push(this as unknown as Fake);
+      }
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "test" });
+    const mic = new Microphone(vi.fn());
+    mic.sessionId = "session";
+    mic.deviceId = "device";
+    mic.enabled = true;
+    return { mic, sockets };
+  }
+
+  it("stops a second tab at once, quietly and without a retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const { mic, sockets } = table();
+      await mic.open();
+      sockets[0].onclose({ code: 4409 });
+      expect(mic.enabled).toBe(false);
+      expect(mic.state.status).toBe("Micro déjà actif sur une autre connexion");
+      expect(mic.state.warning).toBeNull();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(sockets).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps reconnecting while the server releases our own dead socket, then gives up", async () => {
+    vi.useFakeTimers();
+    try {
+      const { mic, sockets } = table();
+      await mic.open();
+      sockets[0].onmessage({ data: JSON.stringify({ type: "hello" }) });
+      sockets[0].onclose({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sockets).toHaveLength(2);
+      sockets[1].onclose({ code: 4409 });
+      expect(mic.enabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(sockets).toHaveLength(3);
+      // Released in time: the socket is accepted and capture goes on.
+      sockets[2].onmessage({ data: JSON.stringify({ type: "hello" }) });
+      expect(mic.deviceBusySince).toBeNull();
+      // Held for good, by another tab that took over: bounded, not a loop.
+      let last = 2;
+      for (let round = 0; round < 40 && mic.enabled; round++) {
+        sockets[last].onclose({ code: 4409 });
+        await vi.advanceTimersByTimeAsync(6000);
+        last = sockets.length - 1;
+      }
+      expect(mic.enabled).toBe(false);
+      const stopped = sockets.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(sockets).toHaveLength(stopped);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 it("revises one stable row and ignores obsolete events", () => {
   const a = {
     utterance_id: "u",

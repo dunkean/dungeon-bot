@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 HEADER = struct.Struct("<4sBBIQ")
 SAMPLE_RATE = 16000
+MAX_SYNC_RTT_MS = 2000
 
 
 @dataclass(frozen=True)
@@ -77,8 +78,11 @@ class ClockSync:
         rtt = (client_recv - client_send) - (server_send - server_recv)
         # Browser timers are quantized independently from server epoch time.
         # A sub-millisecond negative RTT on loopback is rounding, not reordering.
-        if not -1 <= rtt <= 2000 or client_recv < client_send:
+        if rtt < -1 or client_recv < client_send:
             raise ValueError("invalid sync RTT")
+        if rtt > MAX_SYNC_RTT_MS:
+            # A stalled network says nothing about the clock: skip the sample, keep the estimate.
+            return self.offset_ms
         rtt = max(0.0, rtt)
         offset = ((server_recv - client_send) + (server_send - client_recv)) / 2
         self.samples.append((rtt, offset))
