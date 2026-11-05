@@ -6,11 +6,22 @@ import { api, type Person } from "./api";
 import { getCaptureConstraints } from "./tableTypes";
 import type { Seat } from "./TableSeats";
 import { AndroidInstall } from "./AndroidInstall";
-import { claimMovesIdentity } from "./lobbyChatLogic";
+import {
+  claimMovesIdentity,
+  parseBonus,
+  parseOptionalSaves,
+  SAVE_KEYS,
+  SAVE_LABELS,
+  SAVE_MAX,
+  SAVE_MIN,
+  INITIATIVE_BONUS_LIMIT,
+  type SaveKey,
+  type Saves,
+} from "./lobbyChatLogic";
 
 // A persona held in the lobby; `voice_ready` is set once its voiceprint exists.
 type Persona = Seat & { voice_ready?: boolean };
-type Picked = Persona & { initiative_bonus?: number };
+type Picked = Persona & { initiative_bonus?: number; saves?: Saves | null };
 type Peek = {
   session_id: string;
   title: string;
@@ -42,7 +53,23 @@ const NEW_SEAT = "__new__";
 const resumeKey = (seatId: string) => `dungeonbot.seat-resume:${seatId}`;
 
 type Choice = "resume" | "new";
-type Draft = { player: string; character: string; bonus: string; gm: boolean };
+type Draft = {
+  player: string;
+  character: string;
+  bonus: string;
+  saves: Record<SaveKey, string>;
+  gm: boolean;
+};
+const emptyDraft = (): Draft => ({
+  player: "",
+  character: "",
+  bonus: "",
+  saves: Object.fromEntries(SAVE_KEYS.map((key) => [key, ""])) as Record<
+    SaveKey,
+    string
+  >,
+  gm: false,
+});
 
 export function TableJoin({
   navigate,
@@ -60,12 +87,7 @@ export function TableJoin({
   const [error, setError] = useState("");
   const [choice, setChoice] = useState<Choice | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
-  const [draft, setDraft] = useState<Draft>({
-    player: "",
-    character: "",
-    bonus: "0",
-    gm: false,
-  });
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [claimed, setClaimed] = useState<Claim | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -96,6 +118,7 @@ export function TableJoin({
               player: seat.player,
               character: seat.character || null,
               initiative_bonus: seat.initiative_bonus ?? 0,
+              ...(seat.saves ? { saves: seat.saves } : {}),
               role: seat.role,
             }
           : {
@@ -147,6 +170,7 @@ export function TableJoin({
         onAddPlayer={() => {
           setClaimed(null);
           setChoice(null);
+          setDraft(emptyDraft()); // the next player must not inherit this sheet
           void load();
         }}
         onEnter={() => navigate(`/sessions/${peek.session_id}`)}
@@ -159,6 +183,10 @@ export function TableJoin({
   const current: Choice =
     choice ?? (personas.length || !canCreate ? "resume" : "new");
   const link = `${location.origin}/t#${token}`;
+  const bonus = parseBonus(draft.bonus);
+  const saves = parseOptionalSaves(draft.saves);
+  const complete =
+    !!draft.player.trim() && bonus !== null && saves !== undefined;
   return (
     <section className="panel narrow table-join">
       <p className="eyebrow">{peek.title}</p>
@@ -233,8 +261,7 @@ export function TableJoin({
               className="new-player"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!draft.player.trim()) return;
-                const bonus = Number.parseInt(draft.bonus, 10);
+                if (!complete) return;
                 setPicked({
                   id: NEW_SEAT,
                   player: draft.player.trim(),
@@ -244,7 +271,8 @@ export function TableJoin({
                   person_id: null,
                   claimed: false,
                   claimed_at: null,
-                  initiative_bonus: Number.isFinite(bonus) ? bonus : 0,
+                  initiative_bonus: bonus,
+                  saves,
                 });
               }}
             >
@@ -274,16 +302,52 @@ export function TableJoin({
               </label>
               <label>
                 Bonus d’initiative
+                {/* No numeric inputMode: an iPhone's keypad would have no minus sign. */}
                 <input
                   type="number"
-                  inputMode="numeric"
                   step={1}
+                  min={-INITIATIVE_BONUS_LIMIT}
+                  max={INITIATIVE_BONUS_LIMIT}
+                  required
                   value={draft.bonus}
                   onChange={(e) =>
                     setDraft({ ...draft, bonus: e.target.value })
                   }
                 />
               </label>
+              {draft.bonus.trim() !== "" && bonus === null && (
+                <p className="alert">
+                  Un nombre entier, de −{INITIATIVE_BONUS_LIMIT} à{" "}
+                  {INITIATIVE_BONUS_LIMIT}.
+                </p>
+              )}
+              <fieldset className="join-saves">
+                <legend>Jets de sauvegarde (facultatif)</legend>
+                {SAVE_KEYS.map((key) => (
+                  <label key={key}>
+                    {SAVE_LABELS[key]}
+                    <input
+                      type="number"
+                      step={1}
+                      min={SAVE_MIN}
+                      max={SAVE_MAX}
+                      value={draft.saves[key]}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          saves: { ...draft.saves, [key]: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </fieldset>
+              {saves === undefined && (
+                <p className="alert">
+                  Jets de sauvegarde : nombres entiers, de {SAVE_MIN} à{" "}
+                  {SAVE_MAX}.
+                </p>
+              )}
               <label className="check">
                 <input
                   type="checkbox"
@@ -292,7 +356,7 @@ export function TableJoin({
                 />
                 <span>Je suis le MJ</span>
               </label>
-              <button disabled={!draft.player.trim()}>Continuer</button>
+              <button disabled={!complete}>Continuer</button>
             </form>
           )}
           {mine.length > 0 && (

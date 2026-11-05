@@ -33,6 +33,16 @@ Le chat est exclu des exports de chronique et du contexte de l’assistant. L’
 
 Les jets de sauvegarde et la liste de PNJ d’une fiche ne sont servis qu’à sa personne (et aux joueurs de son téléphone), au MJ assis à la table et aux organisateurs. Les noms de PNJ deviennent publics au lancement de `/init`.
 
+## Merlin, l’assistant appelé par son nom
+
+Une réplique finale qui commence par le nom de l’assistant et se lit comme une demande (voir [GM_ASSISTANT.md](GM_ASSISTANT.md)) devient une question publique, comme un appui sur le bouton de question vocale. Seule cette réplique part vers l’agent de règles, sans le nom ; quand le nom et la question arrivent en deux répliques, seule la seconde part. Le reste de la table n’est envoyé nulle part de nouveau, et les dix répliques de contexte jointes aux questions écrites ne sont pas jointes à celle-ci.
+
+La question apparaît dans le chat de tous, avec le nom de la personne attribuée ; une voix non attribuée reste sans nom. Comme toute question de table, elle est conservée dans `knowledge_jobs` et le journal partagé porte son texte (`knowledge.queued`). L’événement `wake.heard` ne porte que l’identifiant de la réplique. Rien n’est journalisé de la transcription, et l’API ne garde en mémoire que des horodatages par personne, en nombre borné.
+
+Le traitement revérifie les consentements des micros sources de la réplique avant la réponse. Sans l’option de lobby « prestataire externe » (`remote_llm_opt_in`), le texte d’une réplique captée ne part pas vers le prestataire, même si l’agent en ligne du site est configuré : la réponse vient de l’agent local ou d’un extrait de la base. Avec cette option, chaque personne déclarée sur le micro doit avoir donné son consentement `remote_llm`, sinon la question est abandonnée. Les questions écrites et le bouton de question vocale sont des gestes explicites : ils gardent leur comportement.
+
+Effacer une réplique efface la question qui en découle, sa réponse et leurs copies dans le chat, y compris quand la question était sans nom.
+
 ## Reprendre un personnage
 
 Le lien de table suffit pour reprendre un personnage invité, même tenu par un autre appareil : le propriétaire du lobby a choisi cette simplicité. Reprendre ajoute une connexion : un personnage peut être connecté depuis plusieurs appareils à la fois, chacun avec son propre microphone, et tous alimentent la même personne, avec son empreinte vocale et ses consentements. L’utilisateur du nouvel appareil n’a pas à consentir de nouveau, et les appareils déjà connectés le restent : aucun n’est prévenu ni déconnecté. Qui détient le lien peut donc, en prenant un personnage invité, lire ses messages privés, télécharger son export personnel (empreinte comprise) et l’effacer : ce lien se partage comme une clé de la table, et se renouvelle depuis le lobby. Un compte qui reprend un personnage invité garde sa connexion, et son microphone reste enregistré à son nom : c’est lui qui consent, et ces consentements sont enregistrés pour son compte. Un personnage lié à un compte ne peut pas être repris ainsi, car il porte les droits et les données de ce compte. Un joueur ajouté à un téléphone (« Ajouter un joueur ») y reste rattaché sans changer l’identité du téléphone.

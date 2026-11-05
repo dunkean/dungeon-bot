@@ -78,6 +78,17 @@
 .seat-link.big { flex-direction: column; align-items: flex-start; }
 .seat-url { word-break: break-all; font-size: 0.85em; }
 .table-join .seat-choices { display: grid; gap: 0.5rem; margin: 0.8rem 0; }
+.table-join .join-saves {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.3rem 0.5rem;
+  margin: 0.3rem 0; padding: 0; border: 0; min-width: 0;
+}
+.table-join .join-saves legend { padding: 0; margin-bottom: 0.2rem; }
+.table-join .join-saves label { display: flex; align-items: center; gap: 0.3rem; margin: 0; font-size: 0.85em; }
+.table-join .join-saves input {
+  flex: 1; width: 100%; min-width: 0; height: 2.2rem; min-height: 0; margin: 0;
+  padding: 0 0.35rem; font-size: 16px; text-align: center; appearance: textfield; /* under 16px, iOS zooms in */
+}
+.table-join .join-saves input::-webkit-inner-spin-button { appearance: none; }
 .table-join .seat-choice {
   display: flex; flex-direction: column; align-items: flex-start; padding: 0.9rem 1rem; font-size: 1.1em;
 }

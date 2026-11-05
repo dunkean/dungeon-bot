@@ -16,7 +16,7 @@ def builtins():
             capabilities=("gm.message.send", "person.message.send", "person.message.read"), panels=("lobby",), routers=("dungeonbot.messages:router",)),
         Plugin("knowledge", "Références documentaires", description="Agents documentaires parallèles à la transcription.",
             capabilities=("session.transcript.read", "session.references.publish"), panels=("lobby", "timeline"),
-            routers=("dungeonbot.knowledge:router",), transcript_hook="dungeonbot.knowledge:enqueue",
+            routers=("dungeonbot.knowledge:router",), transcript_hook="dungeonbot.knowledge:on_transcript",
             lifespan="dungeonbot.knowledge:running_agents"),
         Plugin("system.dnd5e", "D&D 5e · SRD", description="Bases SRD 5.2.1 et 2014, citations et recherche.",
             capabilities=("knowledge.bases",),

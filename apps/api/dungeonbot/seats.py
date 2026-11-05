@@ -12,7 +12,7 @@ the generic invitations are refused (unknown people are blocked).
 """
 import secrets
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -28,6 +28,7 @@ from .domain import (
     append_event,
     live_voices,
     lock_session,
+    merged_saves,
     public_seat,
     roster_changed,
     session_access,
@@ -290,6 +291,8 @@ class ClaimInput(TokenInput):
     # Accepted for older clients; the link alone is enough now.
     resume: str | None = Field(None, max_length=100)
     initiative_bonus: int | None = Field(None, ge=-INITIATIVE_BONUS_LIMIT, le=INITIATIVE_BONUS_LIMIT)
+    # Checked in merged_saves, like the sheet: "str" and "int" cannot be model fields.
+    saves: dict[str, Any] | None = None
     role: Literal["player", "gm"] | None = None
     # "+ Ajouter un joueur": the seat joins this phone, which keeps its identity and its microphone.
     add_to_phone: bool = False
@@ -361,6 +364,9 @@ def apply_claim_fields(seats: list[dict], seat: dict, data: ClaimInput):
         seat["role"] = data.role
     if data.initiative_bonus is not None:
         seat["initiative_bonus"] = data.initiative_bonus
+    saves = merged_saves(None, data.saves)
+    if saves and not seat.get("person_id"):  # a persona taken back keeps its sheet; nothing filled stays null
+        seat["saves"] = saves
 
 
 async def claim_reply(db, session, seat, person, companion, resume=None) -> dict:

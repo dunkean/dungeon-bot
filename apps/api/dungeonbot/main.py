@@ -29,6 +29,7 @@ from .routes import internal, router
 from .seats import router as seats_router
 from .security import RateLimiter
 from .table import router as table_router
+from .wake import WakeListener
 
 
 def create_app(config: Settings | None = None, gpu=None, plugins=None):
@@ -66,10 +67,11 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app = FastAPI(title="DungeonBot", version="0.1.0", lifespan=lifespan)
     app.state.config = config
     app.state.plugins = plugins
-    app.state.db = Database(config, plugins)
+    app.state.db = Database(config, plugins, app)
     app.state.gpu = gpu or GPUClient(config)
     app.state.hosts = HostBroker()
     app.state.limiter = RateLimiter()
+    app.state.wake = WakeListener()
     app.state.audio_devices = set()
     app.state.audio_holders = {}  # device id -> the socket streaming it
     app.state.parked_links = {}  # device id -> worker stream waiting for its phone to come back

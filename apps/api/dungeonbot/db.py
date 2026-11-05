@@ -5,7 +5,7 @@ from .config import Settings
 
 
 class Database:
-    def __init__(self, config: Settings, plugins=None):
+    def __init__(self, config: Settings, plugins=None, app=None):
         self.engine = create_async_engine(config.database_url, pool_pre_ping=True, hide_parameters=True)
         if config.database_url.startswith("sqlite"):
 
@@ -22,6 +22,7 @@ class Database:
             "erasure_journal_dir": config.erasure_journal_dir,
             "voice_encryption_key": config.voice_encryption_key,
             "plugins": plugins,
+            "app": app,  # transcript hooks have no Request
         })
 
 

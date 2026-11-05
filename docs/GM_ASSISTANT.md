@@ -71,6 +71,46 @@ La réécoute récupère uniquement les échantillons du passage demandé, véri
 les consentements actuels et refuse les extraits expirés ou incomplets. Elle
 ne déclenche aucun enregistrement rétroactif.
 
+## Merlin, l’assistant de table
+
+Commencer une phrase par « Merlin » pose une question de règles à toute la table,
+à l’écrit dans le chat comme à voix haute pendant la partie. « Merlin, lance
+l’init » lance l’initiative. Les réponses arrivent dans le chat général, comme
+celles du bouton de question vocale. Il faut que le plugin **Références
+documentaires** soit actif ; à voix haute, la partie doit en plus être en cours
+(ni en pause ni arrêtée).
+
+Le nom existe aussi en jeu. Une phrase ne déclenche rien si elle n’est pas une
+demande, et dans le doute elle ne déclenche rien :
+
+| Phrase | Effet |
+|---|---|
+| « Merlin, comment marche la concentration ? » | question |
+| « Merlin comment marche la concentration » | question : mot interrogatif net, la virgule n’est pas exigée |
+| « Merlin, la portée d’une boule de feu ? » | question : pause après le nom et point d’interrogation |
+| « Merlin, rappelle-moi la portée » | question : pause après le nom et tournure de demande |
+| « Merlin, lance l’init », « Merlin initiative » | initiative |
+| « Merlin est mort », « Merlin a dit que… » | rien : c’est une affirmation |
+| « Merlin est mort ? », « Merlin a dit quoi ? » | rien : sans pause après le nom, on parle de lui |
+| « Merlin, il est parti. » | rien : une pause seule ne fait pas une question |
+| « L’oracle a vu Merlin », « le sorcier Merlin » | rien : le nom doit ouvrir la phrase, après au plus « hé », « ok » ou « dis » |
+
+« Merlin » seul attend la suite : la réplique suivante de la même personne, dans
+les huit secondes, compte si elle se lit comme une question ou l’ordre
+d’initiative. Sinon, plus rien n’attend. Une même personne ne déclenche qu’une
+fois en cinq secondes, ce qui absorbe les doublons de deux micros. Le déclenchement
+se fait sur le texte brut de la transcription finale, jamais sur une révision ni
+sur un texte partiel, et une réplique reçue plus d’une minute après avoir été dite
+est ignorée. Ajouter ou changer un nom se fait sur une ligne de `WAKE_NAMES`
+dans `apps/api/dungeonbot/wake.py`.
+
+L’initiative demandée à Merlin, écrite ou parlée, et celle du bouton de question
+vocale sont réservées à l’organisateur et à la place de rôle MJ. Les autres reçoivent
+un message visible d’eux seuls ; une voix non attribuée est ignorée sans message.
+La commande tapée `/init` reste ouverte à tous. Les questions de règles sont
+ouvertes à tous, y compris à une voix non attribuée, affichée sans nom. La
+confidentialité de ce parcours est décrite dans [PRIVACY.md](PRIVACY.md).
+
 ## Installation et vérification
 
 Appliquer la migration `a6e07459fddd` après installation des dépendances :

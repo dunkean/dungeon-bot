@@ -24,24 +24,31 @@ from .domain import (
     seat_people,
     session_access,
 )
-from .roster import MAX_NPCS, audience, npcs_of, roster_members, save_npcs, speaking_person
+from .roster import MAX_NPCS, PERSON_ROW, audience, npcs_of, roster_members, save_npcs, speaking_person
 from .routes import DB, Actor
 from .schemas import Input
 from .security import Principal, aware
+from .wake import WAKE_NAMES, parse_wake
 
 router = APIRouter(prefix="/api/v1")
 
 MAX_DICE = 100
 MAX_SIDES = 1000
 MAX_MODIFIER = 1000
-HELP = """Commandes :
+MAX_NPC_GROUP = 20
+ALL_NPCS = {"all", "tout"}
+HELP = f"""Commandes :
 /init : lance l'initiative de toute la table
 /roll 2d6+3 (ou /r) : lance des dés
 /me sourit : décrit une action
-/pnj Gobelin +2, /pnj -Gobelin : ajoute ou retire un PNJ (MJ ou organisateur)
-/regle question (ou /r?) : pose une question de règles
-/qui : liste les personnes présentes
-@Nom message : message privé (plusieurs @ possibles)"""
+/npc Gobelin +2 x4 : ajoute un PNJ, ou un groupe Gobelin 1 à 4 (MJ ou organisateur)
+/npc -Gobelin : retire un PNJ ou tout son groupe ; /npc -all vide la liste ; /npc l'affiche
+/rule question : pose une question de règles
+/who : liste les personnes présentes
+/help : affiche cette aide
+@Nom message : message privé (plusieurs @ possibles)
+{WAKE_NAMES[0].name}, ta question ? : question de règles, à l'écrit ou à voix haute
+{WAKE_NAMES[0].name}, lance l'init : lance l'initiative (MJ ou organisateur)"""
 
 
 class ChatInput(Input):
@@ -171,12 +178,23 @@ def order_text(order: list[dict]) -> str:
     return "Initiative : " + ", ".join(f"{row['name']} {row['total']}" for row in order)
 
 
+def table_lead(members: list[dict], person_id: str) -> bool:
+    """The lobby manager, or the person on a seat with role gm. A seatless row's role comes from a sheet
+    its owner edits, so it does not count."""
+    row = next((member for member in members if member["person_id"] == person_id), None)
+    return bool(row and (row["is_manager"] or (row["role"] == "gm" and not row["seat_id"].startswith(PERSON_ROW))))
+
+
+def npc_line(npc: dict) -> str:
+    return f"{npc.get('name')} ({int(npc.get('initiative_bonus') or 0):+d})"
+
+
 @dataclass
 class Command:
     db: Any
-    request: Request
+    request: Any  # none for a spoken order
     session: Any
-    actor: Principal
+    actor: Any
     speaker_id: str
     speaker_name: str
     manager: bool
@@ -203,6 +221,11 @@ class Command:
             raise CommandError("Personne n'est encore assis à la table")
         return await self.public("init", order_text(order), {"order": order})
 
+    async def lead_init(self, _):
+        if not self.manager and not table_lead(self.members, self.speaker_id):
+            raise CommandError("Seul le MJ ou l'organisateur peut lancer l'initiative ainsi")
+        return await self.init("")
+
     async def roll(self, argument):
         result = roll_dice(argument)
         shown = f"{result['expression']} : {result['dice']}"
@@ -220,20 +243,19 @@ class Command:
         if not self.manager and (row is None or row["role"] != "gm"):
             raise CommandError("Seul le MJ ou l'organisateur gère les PNJ")
         npcs = npcs_of(self.session, self.speaker_id)
+        if not argument:
+            return await self.private("\n".join(npc_line(npc) for npc in npcs) or "Aucun PNJ sur votre fiche")
         if argument.startswith("-") and not argument[1:2].isdigit():
-            name = " ".join(argument[1:].split())
-            kept = [npc for npc in npcs if str(npc.get("name")).casefold() != name.casefold()]
-            if len(kept) == len(npcs):
-                raise CommandError(f"Aucun PNJ nommé {name} sur votre fiche")
-            save_npcs(self.session, self.speaker_id, kept)
-            await roster_changed(self.db, self.session.id)
-            return await self.private(f"PNJ retiré : {name}")
-        parsed = re.fullmatch(r"(.+?)(?:\s+([+-]\d{1,3}))?", " ".join(argument.split()))
+            return await self.remove_npcs(npcs, " ".join(argument[1:].split()))
+        parsed = re.fullmatch(r"(.+?)(?:\s+([+-]\d{1,3}))?(?:\s+[x×](\d{1,3}))?", " ".join(argument.split()),
+                              re.IGNORECASE)
         if not parsed or len(parsed.group(1)) > 100:
-            raise CommandError("Usage : /pnj Gobelin +2 ou /pnj -Gobelin")
+            raise CommandError("Usage : /npc Gobelin +2 x4, /npc -Gobelin, /npc -all ou /npc")
         name, bonus = parsed.group(1), int(parsed.group(2) or 0)
         if abs(bonus) > INITIATIVE_BONUS_LIMIT:
             raise CommandError(f"Bonus limité à ±{INITIATIVE_BONUS_LIMIT}")
+        if parsed.group(3) is not None:
+            return await self.add_npc_group(npcs, name, bonus, int(parsed.group(3)))
         known = next((npc for npc in npcs if str(npc.get("name")).casefold() == name.casefold()), None)
         if known is not None:
             known["initiative_bonus"] = bonus
@@ -246,9 +268,43 @@ class Command:
         # Sender only: NPC names reach the table through /init, not before.
         return await self.private(f"PNJ enregistré : {name} ({bonus:+d})")
 
+    async def add_npc_group(self, npcs, name, bonus, count):
+        if not 1 <= count <= MAX_NPC_GROUP:
+            raise CommandError(f"Groupe limité à {MAX_NPC_GROUP} PNJ")
+        if len(npcs) + count > MAX_NPCS:
+            raise CommandError(f"Fiche limitée à {MAX_NPCS} PNJ")
+        numbered = re.compile(re.escape(name) + r"\s+(\d{1,6})", re.IGNORECASE)
+        taken = [int(match.group(1)) for npc in npcs if (match := numbered.fullmatch(str(npc.get("name"))))]
+        first = max(taken, default=0) + 1  # a second wave goes on from the first
+        names = [f"{name} {first + index}" for index in range(count)]
+        if len(names[-1]) > 100:
+            raise CommandError("Nom de PNJ trop long")
+        npcs += [{"id": secrets.token_hex(6), "name": added, "initiative_bonus": bonus} for added in names]
+        save_npcs(self.session, self.speaker_id, npcs)
+        await roster_changed(self.db, self.session.id)
+        shown = names[0] if count == 1 else f"{names[0]} à {names[-1]}"
+        return await self.private(f"PNJ enregistrés : {shown} ({bonus:+d})")
+
+    async def remove_npcs(self, npcs, name):
+        if name.casefold() in ALL_NPCS:
+            if not npcs:
+                raise CommandError("Aucun PNJ sur votre fiche")
+            kept, shown = [], f"Liste de PNJ vidée ({len(npcs)})"
+        else:
+            # The name, and its numbered group: "-Gobelin" also takes Gobelin 1 to Gobelin 4.
+            group = re.compile(re.escape(name) + r"(?:\s+\d+)?", re.IGNORECASE)
+            kept = [npc for npc in npcs if not group.fullmatch(str(npc.get("name")))]
+            gone = len(npcs) - len(kept)
+            if not gone:
+                raise CommandError(f"Aucun PNJ nommé {name} sur votre fiche")
+            shown = f"PNJ retiré : {name}" if gone == 1 else f"PNJ retirés : {name} ({gone})"
+        save_npcs(self.session, self.speaker_id, kept)
+        await roster_changed(self.db, self.session.id)
+        return await self.private(shown)
+
     async def rule(self, argument):
         if not argument:
-            raise CommandError("Posez la question : /regle portée d'une boule de feu")
+            raise CommandError("Posez la question : /rule portée d'une boule de feu")
         from .knowledge import Question, submit_question
 
         person = await self.db.get(m.Person, self.speaker_id)
@@ -269,19 +325,26 @@ class Command:
         return await self.private(HELP)
 
 
-COMMANDS = {"/init": Command.init, "/roll": Command.roll, "/r": Command.roll, "/me": Command.me, "/pnj": Command.npc,
-            "/regle": Command.rule, "/règle": Command.rule, "/r?": Command.rule, "/qui": Command.who,
-            "/aide": Command.help}
+# The owner keeps the typed /init open to everyone. To close it, map "/init" to Command.lead_init.
+COMMANDS = {"/init": Command.init, "/roll": Command.roll, "/r": Command.roll, "/me": Command.me, "/npc": Command.npc,
+            "/rule": Command.rule, "/who": Command.who, "/help": Command.help,
+            # French names: silent aliases, kept out of the help and of the hints.
+            "/pnj": Command.npc, "/regle": Command.rule, "/règle": Command.rule, "/r?": Command.rule,
+            "/qui": Command.who, "/aide": Command.help}
 
 
 async def run_command(command: Command, text: str):
     word, _, argument = text.partition(" ") if " " in text else (text.split("\n")[0], "", text.partition("\n")[2])
     handler = COMMANDS.get(word.lower())
-    session_id = command.session.id  # the rollback below expires the ORM objects
     if handler is None:
-        return await command.private(f"Commande inconnue : {word}. Tapez /aide.")
+        return await command.private(f"Commande inconnue : {word}. Tapez /help.")
+    return await run_handler(command, handler, argument.strip())
+
+
+async def run_handler(command: Command, handler, argument: str):
+    session_id = command.session.id  # the rollback below expires the ORM objects
     try:
-        return await handler(command, argument.strip())
+        return await handler(command, argument)
     except CommandError as error:
         return await command.private(str(error))
     except HTTPException as error:
@@ -310,9 +373,14 @@ async def send_line(db, request, session, actor, speaker_id, manager, body, clie
     members = await roster_members(db, request.app, session)
     speaker_name = await person_name(db, session, speaker_id) or "?"
     text = body.strip()
+    command = Command(db, request, session, actor, speaker_id, speaker_name, manager, members, client_id)
     if text.startswith("/"):
-        return await run_command(Command(db, request, session, actor, speaker_id, speaker_name, manager, members,
-                                         client_id), text)
+        return await run_command(command, text)
+    call = parse_wake(text)
+    if call and call.kind == "init":
+        return await run_handler(command, Command.lead_init, "")
+    if call and call.kind == "rule":
+        return await run_handler(command, Command.rule, call.text)
     targets, rest = parse_mentions(text, members)
     if not rest:
         raise HTTPException(422, "Écrivez un message")
@@ -322,6 +390,18 @@ async def send_line(db, request, session, actor, speaker_id, manager, body, clie
                                   recipients=tuple((row["person_id"], row["player"]) for row in targets))
     return await post_message(db, session.id, kind="say", body=rest, sender_person_id=speaker_id,
                               sender_name=speaker_name, client_id=client_id)
+
+
+async def order_initiative(db, app, session, speaker_id: str, manager: bool, client_id: str):
+    """Initiative ordered by voice. Runs inside the worker's transaction for a transcript: it must neither
+    commit nor roll back, so it stops at the CommandError run_handler would treat the same way."""
+    members = await roster_members(db, app, session)
+    name = await person_name(db, session, speaker_id) or "?"
+    command = Command(db, None, session, None, speaker_id, name, manager, members, client_id)
+    try:
+        return await command.lead_init("")
+    except CommandError as error:
+        return await command.private(str(error))
 
 
 @router.post("/sessions/{session_id}/chat")

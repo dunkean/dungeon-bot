@@ -92,9 +92,11 @@ async function fillPersona(
 ) {
   await scope.getByLabel("Ton prénom (joueur)").fill(persona.player);
   await scope.getByLabel("Ton personnage").fill(persona.character);
+  const proceed = scope.getByRole("button", { name: "Continuer" });
+  await expect(proceed).toBeDisabled(); // the initiative is required
   await scope.getByLabel("Bonus d’initiative").fill(persona.bonus ?? "0");
   if (persona.gm) await scope.getByLabel("Je suis le MJ").check();
-  await scope.getByRole("button", { name: "Continuer" }).click();
+  await proceed.click();
 }
 
 /** Three full takes: the server wants 20 s of speech. */
@@ -405,14 +407,21 @@ test.describe("lobby chat", () => {
   });
 
   test("commands: NPCs, initiative, dice, emote, rule question, help", async () => {
-    await say(gm, "/pnj Gobelin +2");
-    await expect(chat(gm)).toContainText("PNJ enregistré : Gobelin (+2)");
-    await say(player, "/pnj Interdit +1");
+    await say(gm, "/npc Chef Orque -1");
+    await expect(chat(gm)).toContainText("PNJ enregistré : Chef Orque (-1)");
+    await say(gm, "/npc Gobelin +2 x4");
+    await expect(chat(gm)).toContainText(
+      "PNJ enregistrés : Gobelin 1 à Gobelin 4 (+2)",
+    );
+    await say(player, "/npc Interdit +1");
     await expect(chat(player)).toContainText("Seul le MJ ou l'organisateur");
 
     await say(player, "/init");
     const init = chat(owner).locator(".lc-msg.init").last();
-    await expect(init).toContainText("Gobelin");
+    await expect(init.locator("li", { hasText: "Gobelin" })).toHaveCount(4);
+    for (const name of ["Gobelin 1", "Gobelin 2", "Gobelin 3", "Gobelin 4"])
+      await expect(init).toContainText(name);
+    await expect(init).toContainText("Chef Orque");
     await expect(init).toContainText("Elara");
     await expect(init).toContainText("Thorin");
     await expect(chat(gm).locator(".lc-msg.init")).toHaveCount(1);
@@ -426,7 +435,7 @@ test.describe("lobby chat", () => {
       "Jean Claude sourit",
     );
 
-    await say(player, "/regle portée d'une boule de feu");
+    await say(player, "/rule portée d'une boule de feu");
     await expect(chat(gm).locator(".lc-msg.question").last()).toContainText(
       "portée d'une boule de feu",
     );
@@ -435,9 +444,43 @@ test.describe("lobby chat", () => {
       { timeout: 15000 },
     );
 
-    await say(player, "/qui");
+    // Merlin, written: a question goes to the rule agent, and the answer reaches the whole table.
+    await say(player, "Merlin, comment fonctionne la concentration ?");
+    for (const page of [owner, gm, second]) {
+      await expect(chat(page).locator(".lc-msg.question").last()).toContainText(
+        "comment fonctionne la concentration",
+      );
+      await expect(chat(page).locator(".lc-msg.answer")).toHaveCount(2, {
+        timeout: 15000,
+      });
+    }
+    const answer = await owner.evaluate(
+      async (id) =>
+        (
+          await (await fetch(`/api/v1/sessions/${id}/chat?limit=200`)).json()
+        ).messages.at(-1),
+      sessionId,
+    );
+    expect(answer.kind).toBe("rule_answer");
+    expect(answer.data.asker).toContain("Jean Claude");
+
+    // The name in play is table talk.
+    await say(player, "Merlin est mort");
+    await expect(chat(gm)).toContainText("Merlin est mort");
+    await expect(chat(gm).locator(".lc-msg.question")).toHaveCount(2);
+
+    // Ordering the initiative is for the table lead: the refusal stays private.
+    const refused = "Seul le MJ ou l'organisateur peut lancer l'initiative";
+    await say(player, "Merlin, lance l'init");
+    await expect(chat(player)).toContainText(refused);
+    await say(gm, "Merlin, lance l'init");
+    for (const page of [owner, player])
+      await expect(chat(page).locator(".lc-msg.init")).toHaveCount(2);
+    await expect(chat(owner)).not.toContainText(refused);
+
+    await say(player, "/who");
     await expect(chat(player)).toContainText("● Marie Dupont (Elara) · MJ");
-    await say(player, "/aide");
+    await say(player, "/help");
     await expect(chat(player)).toContainText("/roll 2d6+3 (ou /r)");
     await say(gm, "Après l'aide");
     await expect(chat(owner)).toContainText("Après l'aide");

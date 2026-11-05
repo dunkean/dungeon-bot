@@ -46,6 +46,8 @@ GAME_CONTEXT_MAX = 4000
 MAX_SEATS = 16
 SEAT_PUBLIC_KEYS = ("id", "player", "character", "role", "participant_id", "person_id", "claimed_at")
 INITIATIVE_BONUS_LIMIT = 50
+SAVE_KEYS = ("str", "dex", "con", "int", "wis", "cha")
+SAVE_MIN, SAVE_MAX = -20, 30
 
 
 def table_seats(settings: dict | None) -> list[dict]:
@@ -58,6 +60,24 @@ def table_seats(settings: dict | None) -> list[dict]:
     if not isinstance(seats, list):
         return []
     return [dict(seat) for seat in seats if isinstance(seat, dict) and seat.get("id")][:MAX_SEATS]
+
+
+def merged_saves(stored, sent: dict[str, Any] | None) -> dict[str, int]:
+    """Sent values over the stored ones: a null clears a save, and a null body clears them all."""
+    if sent is None:
+        return {}
+    unknown = sorted(set(sent) - set(SAVE_KEYS))
+    if unknown:
+        raise HTTPException(422, "Jet de sauvegarde inconnu : " + ", ".join(unknown))
+    saves = dict(stored) if isinstance(stored, dict) else {}
+    for key, value in sent.items():
+        if value is None:
+            saves.pop(key, None)
+        elif type(value) is not int or not SAVE_MIN <= value <= SAVE_MAX:
+            raise HTTPException(422, f"Jet de sauvegarde {key} : nombre entier de {SAVE_MIN} à {SAVE_MAX} attendu")
+        else:
+            saves[key] = value
+    return saves
 
 
 def public_seat(seat: dict) -> dict:

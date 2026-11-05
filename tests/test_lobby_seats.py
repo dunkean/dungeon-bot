@@ -140,6 +140,36 @@ async def test_manager_row_can_be_edited_by_its_person_only(app, client):
         await alice.aclose()
 
 
+async def test_a_new_persona_can_bring_its_saves(app, client):
+    _, session_id = await lobby(client)
+    base = f"/api/v1/sessions/{session_id}"
+    token = (await client.post(base + "/seat-link")).json()["url"].split("#", 1)[1]
+
+    async def join(browser, **body):
+        return await browser.post("/api/v1/seat-invite/claim", json={"token": token, "consents": CONSENTS, **body})
+
+    async with phone(app) as alice, phone(app) as bob, phone(app) as other, phone(app) as late:
+        filled = await join(alice, player="Alice", initiative_bonus=2, saves={"str": 3, "dex": -1})
+        assert filled.status_code == 200, filled.text
+        seen = await member(client, base, "Alice")
+        assert seen["saves"] == {"str": 3, "dex": -1, "con": None, "int": None, "wis": None, "cha": None}
+        assert seen["initiative_bonus"] == 2
+        for saves in (None, {}, {"str": None}):
+            joined = await join(bob, player="Bob", initiative_bonus=0, **({} if saves is None else {"saves": saves}))
+            assert joined.status_code == 200, joined.text
+            assert (await member(client, base, "Bob"))["saves"] is None  # shown as "non renseignés"
+        # Same bounds and same checks as PATCH roster, with nothing left behind.
+        for saves, detail in (({"str": 31}, "nombre entier"), ({"dex": -21}, "nombre entier"), ({"con": 1.5}, "nombre entier"),
+                              ({"wis": "2"}, "nombre entier"), ({"cha": True}, "nombre entier"), ({"luck": 1}, "inconnu")):
+            refused = await join(other, player="Carole", saves=saves)
+            assert refused.status_code == 422 and detail in refused.json()["detail"]
+        assert "Carole" not in {row["player"] for row in (await client.get(base + "/roster")).json()["members"]}
+        # Typing the name of a persona, or taking it back, does not touch its sheet.
+        await join(late, player="Alice", saves={"str": 9})
+        await join(late, seat_id=filled.json()["seat"]["id"], saves={"str": 9})
+        assert (await member(client, base, "Alice"))["saves"]["str"] == 3
+
+
 async def test_saves_and_npcs_are_visible_to_their_owner_the_gm_and_managers_only(app, client):
     _, base, token = await open_table(client)
     alice, bob, carole = phone(app), phone(app), phone(app)

@@ -20,8 +20,10 @@ from . import models as m
 from .domain import (
     INITIATIVE_BONUS_LIMIT,
     MANAGERS,
+    SAVE_KEYS,
     live_voices,
     lock_session,
+    merged_saves,
     roster_changed,
     session_access,
     table_seats,
@@ -34,8 +36,6 @@ router = APIRouter(prefix="/api/v1")
 
 PERSON_ROW = "p-"
 MAX_NPCS = 50
-SAVE_KEYS = ("str", "dex", "con", "int", "wis", "cha")
-SAVE_MIN, SAVE_MAX = -20, 30
 
 
 class Presence:
@@ -138,24 +138,6 @@ def shown_saves(saves) -> dict[str, int | None] | None:
     if not isinstance(saves, dict) or not any(saves.get(key) is not None for key in SAVE_KEYS):
         return None
     return {key: saves.get(key) for key in SAVE_KEYS}
-
-
-def merged_saves(stored, sent: dict[str, Any] | None) -> dict[str, int]:
-    """Sent values over the stored ones: a null clears a save, and a null body clears them all."""
-    if sent is None:
-        return {}
-    unknown = sorted(set(sent) - set(SAVE_KEYS))
-    if unknown:
-        raise HTTPException(422, "Jet de sauvegarde inconnu : " + ", ".join(unknown))
-    saves = dict(stored) if isinstance(stored, dict) else {}
-    for key, value in sent.items():
-        if value is None:
-            saves.pop(key, None)
-        elif type(value) is not int or not SAVE_MIN <= value <= SAVE_MAX:
-            raise HTTPException(422, f"Jet de sauvegarde {key} : nombre entier de {SAVE_MIN} à {SAVE_MAX} attendu")
-        else:
-            saves[key] = value
-    return saves
 
 
 def clean_npcs(npcs) -> list[dict]:

@@ -136,13 +136,19 @@ async def scrub_lobby(db, person_id, sessions):
             row.body = "Initiative : " + ", ".join(f"{entry['name']} {entry['total']}" for entry in kept)
 
 
+def chat_jobs(row) -> set[str]:
+    data = row.data_json or {}
+    return {str(job) for job in data.get("job_ids") or []} | ({str(data["job_id"])} if data.get("job_id") else set())
+
+
 async def purge_chat_answers(db, sessions):
-    """A chat answer repeats its question: it goes with the job erased along with its utterance."""
+    """A chat answer repeats its question, and a question asked aloud repeats the transcript: both go with
+    the job erased along with its utterance. An answer without any job left goes too."""
     rows = (await db.scalars(select(m.ChatMessage).where(
-        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind == "rule_answer"))).all()
-    jobs = {str(row.data_json.get("job_id")) for row in rows if row.data_json}
+        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind.in_(["rule_answer", "rule_question"])))).all()
+    jobs = {job for row in rows for job in chat_jobs(row)}
     known = set((await db.scalars(select(m.KnowledgeJob.id).where(m.KnowledgeJob.id.in_(jobs)))).all()) if jobs else set()
-    gone = [row.id for row in rows if str((row.data_json or {}).get("job_id")) not in known]
+    gone = [row.id for row in rows if not chat_jobs(row) & known and (row.kind == "rule_answer" or chat_jobs(row))]
     if gone:
         await db.execute(delete(m.ChatMessage).where(m.ChatMessage.id.in_(gone)))
 

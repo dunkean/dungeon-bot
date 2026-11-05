@@ -9,6 +9,8 @@ import {
   isNearBottom,
   mergeMessages,
   parseLeadingMentions,
+  parseBonus,
+  parseOptionalSaves,
   parseSaves,
   rollTotal,
   signed,
@@ -161,12 +163,61 @@ describe("commandHints", () => {
   it("lists every command for a lone slash", () => {
     expect(commandHints("/").length).toBeGreaterThanOrEqual(7);
   });
+  it("shows the assistant with the commands of a lone slash only", () => {
+    expect(commandHints("/").at(-1)?.usage).toContain("Merlin");
+    expect(commandHints("/r").map((c) => c.name)).not.toContain("Merlin,");
+  });
+  it("hides the French aliases", () => {
+    const names = commandHints("/").map((c) => c.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["/npc", "/rule", "/who", "/help"]),
+    );
+    for (const alias of ["/pnj", "/regle", "/qui", "/aide"]) {
+      expect(names).not.toContain(alias);
+      expect(commandHints(alias)).toEqual([]);
+    }
+  });
   it("filters by prefix and resolves aliases", () => {
     expect(commandHints("/in").map((c) => c.name)).toEqual(["/init"]);
-    expect(commandHints("/r").map((c) => c.name)).toEqual(["/roll", "/regle"]);
+    expect(commandHints("/r").map((c) => c.name)).toEqual(["/roll", "/rule"]);
+    expect(commandHints("/r? portée").map((c) => c.name)).toEqual(["/rule"]);
     expect(commandHints("/roll 2d6").map((c) => c.name)).toEqual(["/roll"]);
     expect(commandHints("/r 1d20").map((c) => c.name)).toEqual(["/roll"]);
     expect(commandHints("/unknown thing")).toEqual([]);
+  });
+});
+
+describe("join form", () => {
+  const blank = { str: "", dex: "", con: "", int: "", wis: "", cha: "" };
+  it("requires a whole initiative bonus, 0 included", () => {
+    expect(parseBonus("")).toBeNull();
+    expect(parseBonus("  ")).toBeNull();
+    expect(parseBonus("1.5")).toBeNull();
+    expect(parseBonus("abc")).toBeNull();
+    expect(parseBonus("51")).toBeNull();
+    expect(parseBonus("0")).toBe(0);
+    expect(parseBonus("-2")).toBe(-2);
+    expect(parseBonus("+3")).toBe(3);
+  });
+  it("leaves the saves null when nothing is filled", () => {
+    expect(parseOptionalSaves(blank)).toBeNull();
+    expect(parseOptionalSaves({ ...blank, dex: "  " })).toBeNull();
+  });
+  it("accepts some saves, a blank one counting as 0 like the sheet", () => {
+    expect(parseOptionalSaves({ ...blank, dex: "3", wis: "0" })).toEqual({
+      str: 0,
+      dex: 3,
+      con: 0,
+      int: 0,
+      wis: 0,
+      cha: 0,
+    });
+  });
+  it("rejects an invalid save, within the server's bounds", () => {
+    expect(parseOptionalSaves({ ...blank, dex: "1.5" })).toBeUndefined();
+    expect(parseOptionalSaves({ ...blank, dex: "31" })).toBeUndefined();
+    expect(parseOptionalSaves({ ...blank, dex: "-21" })).toBeUndefined();
+    expect(parseOptionalSaves({ ...blank, dex: "30" })?.dex).toBe(30);
   });
 });
 

@@ -4,7 +4,6 @@ import base64
 import contextlib
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
@@ -21,7 +20,7 @@ from sqlalchemy import func, or_, select, true, update
 from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
-from .chat import person_name, post_message, send_line
+from .chat import order_initiative, person_name, post_message
 from .domain import (
     act_as,
     append_event,
@@ -33,6 +32,7 @@ from .domain import (
 )
 from .routes import DB, Actor, public_settings
 from .security import Principal, aware, digest, now, secret
+from .wake import WAKE_MAX_AGE_MS, is_initiative, parse_follow_up, parse_wake
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -52,12 +52,23 @@ def job_json(job):
             "created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat()}
 
 
-async def enqueue(db, session, question, *, utterance=None, actor=None, private=False, tier="fast"):
+def wake_source(utterance_id: str) -> str:
+    """source_hash of a question asked by name. Such a job stands on the raw final: it must outlive the
+    curated text of its utterance, and no text can hash to this."""
+    return fingerprint("wake " + utterance_id)
+
+
+def asked_by_name(job) -> bool:
+    return bool(job.utterance_id) and job.source_hash == wake_source(job.utterance_id)
+
+
+async def enqueue(db, session, question, *, utterance=None, actor=None, private=False, tier="fast", wake=False):
+    """`wake`: a transcript line addressed by name, as explicit as a typed question."""
     if not knowledge_active(db, session) or not session.knowledge_base_id or not session.knowledge_revision:
         return []
     question = question.strip()[:2000]
-    source_hash = fingerprint(question)
-    if utterance:
+    source_hash = wake_source(utterance.id) if wake else fingerprint(question)
+    if utterance and not wake:
         changed = true() if utterance.superseded_by else m.KnowledgeJob.source_hash != source_hash
         stale = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.utterance_id == utterance.id,
             changed,
@@ -69,7 +80,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
                                f"knowledge-invalidated:{utterance.id}:{utterance.revision}")
         if utterance.superseded_by:
             return []
-    if actor is None:
+    if actor is None and not wake:
         # Automatic answers to rules questions heard at the table: off unless the lobby
         # manager enables them (env override kept for tests/ops).
         auto = bool((session.settings_json or {}).get("auto_rules_questions")) if hasattr(session, "settings_json") else False
@@ -78,7 +89,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
         if cloud_agents.enabled() and str(getattr(utterance, "category", "") or "") not in {"RULES_MECHANICS", "Category.RULES_MECHANICS"}:
             # The cloud model already sorted the line: only rules talk phrased as a question.
             return []
-    agents = QuestionRouter.route(question, explicit=actor is not None)
+    agents = QuestionRouter.route(question, explicit=actor is not None or wake)
     if not agents:
         return []
     if cloud_agents.enabled():
@@ -102,7 +113,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
             auth_session_id=actor.auth.id if actor else None, dedupe_key=key,
             base_id=session.knowledge_base_id, base_revision=session.knowledge_revision,
             agent=agent, question=question, source_hash=source_hash, visibility="private" if private else "table",
-            model_tier="smart" if tier == "smart" and actor else "fast",
+            model_tier="smart" if tier == "smart" and (actor or wake) else "fast",
             source_revision=utterance.revision if utterance else None)
         db.add(job)
         await db.flush()
@@ -110,6 +121,89 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
             await append_event(db, session.id, "knowledge.queued", job_json(job), "knowledge-queued:" + job.id)
         jobs.append(job)
     return jobs
+
+
+def too_old(session, utterance) -> bool:
+    """A spooled final delivered long after the speech is a replay. Utterances and session.started_at
+    share the session timeline: the audio socket anchors on that same date."""
+    if not session.started_at:
+        return False
+    return (now() - aware(session.started_at)).total_seconds() * 1000 - utterance.end_ms > WAKE_MAX_AGE_MS
+
+
+async def follow_replacement(db, utterance):
+    """Two microphones fused after the question fired: the answer follows the utterance that stays."""
+    jobs = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.utterance_id == utterance.id,
+        m.KnowledgeJob.source_hash == wake_source(utterance.id), m.KnowledgeJob.status != "obsolete"))).all()
+    for job in jobs:
+        job.utterance_id, job.source_hash = utterance.superseded_by, wake_source(utterance.superseded_by)
+
+
+async def ask_by_name(db, app, session, utterance, question):
+    person_id = utterance.person_id
+    try:
+        app.state.limiter.check(f"knowledge:{person_id or session.id}", 15, 60)
+    except HTTPException:
+        return
+    ensure_game_base(db, session)
+    tier = session_tuning(session.settings_json).rag_voice_tier
+    jobs = await enqueue(db, session, question, utterance=utterance, wake=True, tier=tier)
+    if jobs:
+        await post_message(db, session.id, kind="rule_question", body=question[:2000], client_id=utterance.id,
+                           sender_person_id=person_id,
+                           sender_name=await person_name(db, session, person_id) if person_id else None,
+                           data={"job_ids": [job.id for job in jobs]})
+
+
+async def heard_by_name(db, session, utterance) -> bool:
+    """React to a final addressed by name, from its raw text: curation and the lexicon may rewrite the name.
+    True when the line belongs to the assistant, so the automatic answers leave it alone.
+
+    The hook runs again on classification, correction and replacement. The `wake:` ledger key makes one
+    utterance act once, across API restarts; the event carries no text.
+    """
+    app = db.info.get("app")
+    if app is None or utterance.status == "PARTIAL":
+        return False
+    mark = "wake:" + utterance.id
+    marked = await db.scalar(select(m.SessionEvent.id).where(m.SessionEvent.session_id == session.id,
+                                                             m.SessionEvent.idempotency_key == mark))
+    if utterance.superseded_by:
+        if marked:
+            await follow_replacement(db, utterance)
+        return bool(marked)
+    raw = utterance.raw_text or ""
+    call = parse_wake(raw)
+    if marked or utterance.status != "FINAL_ASR" or session.status != "LIVE" or too_old(session, utterance):
+        return bool(marked) or call is not None
+    listener = app.state.wake
+    person_id = utterance.person_id
+    # Unattributed: only the microphone can tell that the second half comes from the same speaker.
+    speaker = person_id or f"stream:{utterance.primary_stream_id}"
+    waited = listener.take(session.id, speaker, utterance.start_ms)
+    if call is None:
+        call = parse_follow_up(raw) if waited else None
+        if call is None:
+            return False
+    if listener.cooling(session.id, person_id, utterance.end_ms):
+        return True
+    await append_event(db, session.id, "wake.heard", {"utterance_id": utterance.id}, mark)
+    if call.kind == "name":
+        listener.wait_for(session.id, speaker, utterance.end_ms)
+        return True
+    listener.fire(session.id, person_id, utterance.end_ms)
+    if call.kind == "rule":
+        await ask_by_name(db, app, session, utterance, call.text)
+    elif person_id:  # the initiative needs someone to check; an unknown voice is refused without a word
+        await order_initiative(db, app, session, person_id, False, utterance.id)
+    return True
+
+
+async def on_transcript(db, session, text, *, utterance):
+    """Transcript hook of the plugin: only a line addressed by name is explicit."""
+    if await heard_by_name(db, session, utterance):
+        return []
+    return await enqueue(db, session, text, utterance=utterance)
 
 
 def ensure_game_base(db, session):
@@ -250,17 +344,12 @@ async def transcribe_question(app, session, pcm: bytes) -> str:
     return " ".join(text.split())[:2000] if isinstance(text, str) else ""
 
 
-# Only a whole sentence that is this order: a question that merely mentions initiative goes to the agent.
-VOICE_INITIATIVE = re.compile(r"(?:on\s+)?(?:lance[zr]?|fais|faites|faire|jette[zr]?)\s+(?:l['’]\s*|les?\s+|un\s+jet\s+d['’]\s*)?initiatives?",
-                              re.IGNORECASE)
-
-
-async def run_voice_command(session_id: UUID, line: str, request: Request, db: DB, actor: Actor):
+async def run_voice_command(session_id: UUID, request: Request, db: DB, actor: Actor):
     _, _, manager = await session_access(db, str(session_id), actor)
     session = await lock_session(db, str(session_id))
     if session.status in {"STOPPING", "ENDED"}:
         raise HTTPException(409, "Cette partie est terminée")
-    await send_line(db, request, session, actor, actor.person.id, manager, line, str(uuid4()))
+    await order_initiative(db, request.app, session, actor.person.id, manager, str(uuid4()))
     await db.commit()
 
 
@@ -292,8 +381,11 @@ async def voice_question(session_id: UUID, request: Request, db: DB, actor: Acto
     text = await transcribe_question(request.app, session, pcm)
     if not text:
         raise HTTPException(422, "Question inaudible")
-    if not private and VOICE_INITIATIVE.fullmatch(text.strip(" .,!?…")):
-        await run_voice_command(session_id, "/init", request, db, actor)
+    call = parse_wake(text)
+    if call and call.text:
+        text = call.text  # the button already says who is addressed
+    if not private and is_initiative(text):
+        await run_voice_command(session_id, request, db, actor)
         return {"question": text, "jobs": [], "items": [], "tier": tier, "command": "/init"}
     result = await submit_question(session_id, Question(question=text, model=tier), request, db, actor,
                                    private=private, rate_limited=False)
@@ -317,7 +409,9 @@ async def current_access(db, job, session):
         return False
     if job.utterance_id:
         utterance = await db.get(m.Utterance, job.utterance_id)
-        if not utterance or utterance.superseded_by or utterance.status == "PARTIAL" or fingerprint((utterance.text or utterance.raw_text)[:2000]) != job.source_hash:
+        if not utterance or utterance.superseded_by or utterance.status == "PARTIAL":
+            return False
+        if not asked_by_name(job) and fingerprint((utterance.text or utterance.raw_text)[:2000]) != job.source_hash:
             return False
         # Still-consented capture is required before processing the derived query.
         sources = (await db.scalars(select(m.UtteranceSource).where(m.UtteranceSource.utterance_id == utterance.id))).all()
@@ -389,8 +483,12 @@ async def process_job(app, identifier):
         local_host = session.settings_json.get("compute_mode") == "local_host"
         store = catalog_for(db)
         tier = job.model_tier if job.model_tier in {"fast", "smart"} else "fast"
+        by_name = asked_by_name(job)
+        # A line caught by the microphones reaches the provider only with the lobby's opt-in, and alone:
+        # the table talk around it is not part of the request.
+        remote = cloud_agents.enabled() and (not by_name or bool(session.settings_json.get("remote_llm_opt_in")))
         context = []
-        if cloud_agents.enabled():
+        if remote and not by_name:
             rows = (await db.scalars(select(m.Utterance).where(m.Utterance.session_id == session.id,
                 m.Utterance.status != "PARTIAL", m.Utterance.superseded_by.is_(None))
                 .order_by(m.Utterance.start_ms.desc()).limit(10))).all()
@@ -402,7 +500,7 @@ async def process_job(app, identifier):
         citations = [Citation.model_validate({k: v for k, v in hit.items() if k not in {"score", "record_id"}}).model_dump() for hit in hits]
         result = extractive(citations)
         generation_failure = None
-        if cloud_agents.enabled():
+        if remote:
             try:
                 generated = await cloud_agents.answer_question(
                     store, request["base_id"], request["revision"], request["question"], request["agent"],
@@ -426,7 +524,7 @@ async def process_job(app, identifier):
                 if not set(answer.source_ids) <= {c["id"] for c in citations} or not answer.source_ids:
                     raise ValueError("Answer cited unknown or no passages")
                 result = answer.model_dump(mode="json")
-            except (httpx.HTTPError, ValueError, TimeoutError) as error:
+            except (httpx.HTTPError, HTTPException, ValueError, TimeoutError) as error:
                 # A truthful extract from the real database is still useful when
                 # a local LLM is unavailable; never label it as model inference.
                 generation_failure = type(error).__name__

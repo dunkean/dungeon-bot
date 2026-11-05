@@ -78,6 +78,10 @@ Rules for table code:
 - Seats, tuning, game context and plugin flags live in `Session.settings_json`, not in columns, so they need no migration.
 - The API assumes a single process: the broker, rate limiter and calibration rounds live in `app.state`.
 
+### Consent
+
+The owner collects consent on signed paper for table-link lobbies, which overrides the capture-consent guideline in AGENTS.md there: no consent screens, and scopes are recorded as `Consent` rows with `method="paper"`. The consent checks stay in the code, and the recording notice, export and erasure stay in the product.
+
 ### Modes and the request perimeter
 
 - `APP_MODE` is `production`, `demo` or `test`. Demo output is synthetic and labeled `[DÉMO]`. There is no automatic fallback to demo, and a production API rejects a demo worker (`worker_compatible`).

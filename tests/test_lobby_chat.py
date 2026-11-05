@@ -254,7 +254,7 @@ async def test_me_who_help_and_unknown(app, client):
         acted = await table.say("Alice", "/me sourit")
         assert (acted["kind"], acted["body"], acted["sender_name"]) == ("me", "sourit", "Alice")
         assert (await table.read("Carole"))[-1]["id"] == acted["id"]
-        for body, expected in (("/qui", "Jean Pierre"), ("/aide", "/roll"), ("/nimporte", "inconnue"), ("/me", "action")):
+        for body, expected in (("/who", "Jean Pierre"), ("/help", "/roll"), ("/nimporte", "inconnue"), ("/me", "action")):
             reply = await table.say("Alice", body)
             assert reply["kind"] == "system" and expected in reply["body"]
             assert reply["id"] not in {row["id"] for row in await table.read("Carole")}
@@ -283,6 +283,99 @@ async def test_npc_command_needs_gm_or_manager_and_stays_private(app, client):
                      if row["player"] == "MJ")
         assert [npc["name"] for npc in owner["npcs"]] == ["Ombre"]
         assert "Ombre" in {row["name"] for row in (await table.say("Alice", "/init"))["data"]["order"]}
+
+
+async def test_npc_groups_are_numbered_listed_and_removed_together(app, client):
+    async with Table(app, client) as table:
+        gm = lambda rows: next(row for row in rows if row["player"] == "Carole")  # noqa: E731
+
+        async def sheet():
+            rows = (await table.phones["Carole"].get(table.base + "/roster")).json()["members"]
+            return [(npc["name"], npc["initiative_bonus"]) for npc in gm(rows)["npcs"]]
+
+        added = await table.say("Carole", "/npc Gobelin +2 x4")
+        assert added["kind"] == "system" and "Gobelin 1 à Gobelin 4 (+2)" in added["body"]
+        assert await sheet() == [(f"Gobelin {index}", 2) for index in range(1, 5)]
+        assert len({npc["id"] for npc in gm((await table.phones["Carole"].get(table.base + "/roster")).json()["members"])["npcs"]}) == 4
+        await table.say("Carole", "/npc gobelin -1 X2")  # a second wave goes on from the first
+        assert (await sheet())[-2:] == [("gobelin 5", -1), ("gobelin 6", -1)]
+        await table.say("Carole", "/npc Chef Gobelin x1")
+        await table.say("Carole", "/npc Gobelin Noir +1")
+        await table.say("Carole", "/npc Rat ×3")
+        assert ("Chef Gobelin 1", 0) in await sheet() and ("Rat 3", 0) in await sheet()
+
+        shown = await table.say("Carole", "/npc")
+        assert shown["kind"] == "system" and "Gobelin 1 (+2)" in shown["body"] and "Rat 2 (+0)" in shown["body"]
+        assert shown["id"] not in {row["id"] for row in await table.read("Alice")}
+        assert shown["id"] not in {row["id"] for row in await table.read("owner")}
+
+        one = await table.say("Carole", "/npc -Gobelin 2")
+        assert "PNJ retiré : Gobelin 2" in one["body"] and ("Gobelin 2", 2) not in await sheet()
+        group = await table.say("Carole", "/npc -Gobelin")
+        assert "PNJ retirés : Gobelin (5)" in group["body"]
+        assert await sheet() == [("Chef Gobelin 1", 0), ("Gobelin Noir", 1), ("Rat 1", 0), ("Rat 2", 0), ("Rat 3", 0)]
+
+        cleared = await table.say("Carole", "/npc -all")
+        assert "vidée (5)" in cleared["body"] and await sheet() == []
+        await table.say("Carole", "/npc Rat x2")
+        assert "vidée (2)" in (await table.say("Carole", "/pnj -tout"))["body"] and await sheet() == []
+        assert "Aucun PNJ" in (await table.say("Carole", "/npc"))["body"]
+        assert "Aucun PNJ" in (await table.say("Carole", "/npc -all"))["body"]
+
+
+async def test_npc_groups_are_bounded_and_keep_the_permission(app, client):
+    async with Table(app, client) as table:
+        assert "MJ" in (await table.say("Alice", "/npc Gobelin x4"))["body"]
+        assert "MJ" in (await table.say("Alice", "/npc"))["body"]
+        assert "MJ" in (await table.say("Alice", "/npc -all"))["body"]
+        for body in ("/npc Gobelin x21", "/npc Gobelin x0"):
+            assert "Groupe limité à 20" in (await table.say("Carole", body))["body"]
+        for index in range(3):
+            await table.say("Carole", f"/npc Vague{index} x15")
+        assert "Fiche limitée à 50" in (await table.say("Carole", "/npc Rat x6"))["body"]
+        assert "enregistrés" in (await table.say("Carole", "/npc Rat x5"))["body"]
+        assert "Fiche limitée" in (await table.say("Carole", "/npc Rat x1"))["body"]
+        assert "trop long" in (await table.say("Carole", "/npc -all") and await table.say("Carole", f"/npc {'a' * 99} x2"))["body"]
+        assert "Bonus limité" in (await table.say("Carole", "/npc Rat +51 x2"))["body"]
+
+
+async def test_a_group_rolls_each_creature_and_fits_the_sheet_editor(app, client):
+    async with Table(app, client) as table:
+        await table.say("Carole", "/npc Gobelin +2 x3")
+        order = (await table.say("Alice", "/init"))["data"]["order"]
+        assert {f"Gobelin {index}" for index in (1, 2, 3)} <= {row["name"] for row in order}
+        roster = (await table.phones["Carole"].get(table.base + "/roster")).json()["members"]
+        carole = next(row for row in roster if row["player"] == "Carole")
+        saved = await table.phones["Carole"].patch(table.base + f"/roster/{carole['seat_id']}", json={"npcs": carole["npcs"]})
+        assert saved.status_code == 200, saved.text
+
+
+async def test_the_gm_and_a_seatless_owner_can_edit_their_npcs_from_their_own_row(app, client):
+    """What the sheet editor needs: the row is the reader's own (`me`), and is_manager or role gm shows the list."""
+    async with Table(app, client) as table:
+        for browser, player in ((table.phones["Carole"], "Carole"), (client, "MJ")):
+            await table.say("Carole" if player == "Carole" else "owner", "/npc Gobelin +2 x2")
+            roster = (await browser.get(table.base + "/roster")).json()
+            row = next(item for item in roster["members"] if item["person_id"] == roster["me"])
+            assert row["player"] == player and (row["role"] == "gm" or row["is_manager"])
+            assert [npc["name"] for npc in row["npcs"]] == ["Gobelin 1", "Gobelin 2"]
+            saved = await browser.patch(table.base + f"/roster/{row['seat_id']}", json={
+                "npcs": [*row["npcs"], {"name": "Rat", "initiative_bonus": 1}]})
+            assert saved.status_code == 200, saved.text
+            assert [npc["name"] for npc in saved.json()["npcs"]] == ["Gobelin 1", "Gobelin 2", "Rat"]
+
+
+@pytest.mark.parametrize("english, french", [("/npc Rat", "/pnj Rat"), ("/who", "/qui"), ("/help", "/aide")])
+async def test_french_commands_stay_silent_aliases(app, client, english, french):
+    async with Table(app, client) as table:
+        assert (await table.say("Carole", english))["kind"] == (await table.say("Carole", french))["kind"] == "system"
+
+
+async def test_rule_command_and_its_aliases(app, client):
+    async with Table(app, client) as table:
+        for body in ("/rule Une question ?", "/regle Une autre ?", "/règle Une troisième ?", "/r? Une quatrième ?"):
+            assert (await table.say("Alice", body))["kind"] == "rule_question"
+        assert "/rule" in (await table.say("Alice", "/rule"))["body"]
 
 
 async def run_agents(app):
@@ -334,7 +427,7 @@ async def test_voice_command_launches_the_initiative_instead_of_asking_the_agent
     pcm = b"\1\0" * 16000
     async with Table(app, client) as table:
         app.state.gpu.transcript = "Lance l'initiative !"
-        spoken = await table.phones["Alice"].post(table.base + "/knowledge/voice-question", content=pcm)
+        spoken = await table.phones["Carole"].post(table.base + "/knowledge/voice-question", content=pcm)
         assert spoken.status_code == 202, spoken.text
         assert spoken.json()["command"] == "/init" and spoken.json()["items"] == []
         assert (await table.read("Carole"))[-1]["kind"] == "init"

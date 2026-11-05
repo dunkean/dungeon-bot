@@ -14,6 +14,35 @@ export type SaveKey = keyof typeof SAVE_LABELS;
 export const SAVE_KEYS = Object.keys(SAVE_LABELS) as SaveKey[];
 export type Saves = Record<SaveKey, number>;
 
+export const INITIATIVE_BONUS_LIMIT = 50;
+export const SAVE_MIN = -20;
+export const SAVE_MAX = 30;
+
+/** A required whole number, within the server's bounds: blank is no answer, 0 is one. */
+export function parseBonus(text: string): number | null {
+  const trimmed = text.trim();
+  const value = Number(trimmed);
+  return trimmed !== "" &&
+    Number.isInteger(value) &&
+    Math.abs(value) <= INITIATIVE_BONUS_LIMIT
+    ? value
+    : null;
+}
+
+/** Saves of the join form: null when none is filled, undefined when one is invalid. */
+export function parseOptionalSaves(
+  draft: Record<SaveKey, string>,
+): Saves | null | undefined {
+  if (SAVE_KEYS.every((key) => !draft[key].trim())) return null;
+  const saves = parseSaves(draft);
+  if (!saves) return undefined;
+  return SAVE_KEYS.every(
+    (key) => saves[key] >= SAVE_MIN && saves[key] <= SAVE_MAX,
+  )
+    ? saves
+    : undefined;
+}
+
 /** Draft inputs to saving throw bonuses; empty means 0, null when one is not a whole number. */
 export function parseSaves(draft: Record<SaveKey, string>): Saves | null {
   const saves = {} as Saves;
@@ -262,24 +291,32 @@ export const COMMANDS: { name: string; usage: string; help: string }[] = [
   { name: "/roll", usage: "/roll 2d6+3", help: "Lance des dés (alias /r)" },
   { name: "/me", usage: "/me sourit", help: "Décrit une action" },
   {
-    name: "/pnj",
-    usage: "/pnj Gobelin +2",
-    help: "Ajoute un PNJ (/pnj -Gobelin le retire)",
+    name: "/npc",
+    usage: "/npc Gobelin +2 x4",
+    help: "Ajoute un PNJ ou un groupe (/npc -Gobelin, /npc -all, /npc)",
   },
   {
-    name: "/regle",
-    usage: "/regle question",
-    help: "Question de règle écrite (alias /r?)",
+    name: "/rule",
+    usage: "/rule question",
+    help: "Question de règle écrite",
   },
-  { name: "/qui", usage: "/qui", help: "Qui est à la table" },
-  { name: "/aide", usage: "/aide", help: "Liste des commandes" },
+  { name: "/who", usage: "/who", help: "Qui est à la table" },
+  { name: "/help", usage: "/help", help: "Liste des commandes" },
 ];
+
+/** The assistant, named at the start of a line: shown with the commands, it is no command. */
+export const WAKE_HINT = {
+  name: "Merlin,",
+  usage: "Merlin, ta question ?",
+  help: "Question de règle, à l’écrit ou à voix haute",
+};
 
 /** Commands matching what is being typed: only while the input starts with `/`. */
 export function commandHints(input: string): typeof COMMANDS {
   if (!input.startsWith("/")) return [];
+  if (input === "/") return [...COMMANDS, WAKE_HINT];
   const token = input.split(/\s/, 1)[0].toLocaleLowerCase("fr");
-  const aliases: Record<string, string> = { "/r": "/roll", "/r?": "/regle" };
+  const aliases: Record<string, string> = { "/r": "/roll", "/r?": "/rule" };
   const typed = input.includes(" ") ? (aliases[token] ?? token) : token;
   const exact = COMMANDS.find((command) => command.name === typed);
   if (input.includes(" ")) return exact ? [exact] : [];

@@ -287,7 +287,9 @@ function MessageLine({
             ?
           </span>
           <span className="lc-body">
-            {who} <span className="lc-text">{message.body}</span>
+            {/* Heard at the table from an unknown voice: no asker to show. */}
+            {message.sender_name ? who : null}{" "}
+            <span className="lc-text">{message.body}</span>
           </span>
         </div>
       );
@@ -1132,7 +1134,7 @@ export function LobbyChat({
                   !chat.failed &&
                   chat.messages.length === 0 && (
                     <p className="lc-empty">
-                      Aucun message. Écrivez ici, ou tapez <code>/aide</code>.
+                      Aucun message. Écrivez ici, ou tapez <code>/help</code>.
                     </p>
                   )}
                 {chat.messages.map((message) => (
@@ -1244,7 +1246,7 @@ export function LobbyChat({
                     placeholder={
                       phone
                         ? "Message ou /commande"
-                        : "Message, @nom pour un message privé, /aide"
+                        : "Message, @nom pour un message privé, /help"
                     }
                     aria-label="Message"
                     enterKeyHint="send"
