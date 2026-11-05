@@ -4,7 +4,9 @@ its voiceprint, and can add more players sitting by the same phone ("companions"
 
 Storage: session.settings_json["table_seats"] (list of seats) and ["seat_link"] (encrypted bearer
 token of the table link, so the owner's screen can show the QR again). A seat claimed on a phone
-gets an ephemeral Person; the phone keeps a resume code to reclaim it after losing its cookie.
+gets an ephemeral Person. A valid table link is enough to take back any guest persona, even one held
+by another phone: that adds a connection. A persona may be connected from several devices at once,
+each with its own microphone, all feeding the same person (voice, consents).
 Seat mode = the lobby has seats: only seated people are recorded, calibrated and attributed, and
 the generic invitations are refused (unknown people are blocked).
 """
@@ -20,10 +22,14 @@ from sqlalchemy import select
 from . import models as m
 from .consent_checks import consent_active
 from .domain import (
+    INITIATIVE_BONUS_LIMIT,
+    MANAGERS,
     MAX_SEATS,
     append_event,
+    live_voices,
     lock_session,
     public_seat,
+    roster_changed,
     session_access,
     table_seats,
 )
@@ -56,12 +62,12 @@ def required_scopes(session) -> list[str]:
 
 async def seat_status(db, session) -> list[dict]:
     """Public seats + live progress (voiceprint, microphone) for the owner's screen and the phones."""
+    seats = table_seats(session.settings_json)
+    voices = await live_voices(db, [seat.get("person_id") for seat in seats])
     rows = []
-    for seat in table_seats(session.settings_json):
+    for seat in seats:
         shown = public_seat(seat)
-        person_id = seat.get("person_id")
-        shown["voice_enrolled"] = bool(person_id and await db.scalar(select(m.VoiceProfile.id).where(
-            m.VoiceProfile.person_id == person_id, m.VoiceProfile.revoked_at.is_(None))))
+        shown["voice_ready"] = shown["voice_enrolled"] = seat.get("person_id") in voices
         shown["phone_holder"] = seat.get("phone_holder")
         rows.append(shown)
     return rows
@@ -103,6 +109,7 @@ async def put_seats(session_id: UUID, data: SeatsUpdate, db: DB, actor: Actor):
     session.settings_json = {**session.settings_json, "table_seats": seats}
     session.version += 1
     await append_event(db, session.id, "participant.updated", {"seats": len(seats)}, f"seats:{secret()}")
+    await roster_changed(db, session.id)
     await db.commit()
     return {"seats": await seat_status(db, session)}
 
@@ -126,9 +133,12 @@ async def sync_character(db, session, seat):
 
 async def release_participant(db, session, seat):
     participant = await db.get(m.SessionParticipant, seat["participant_id"])
-    if participant is not None and participant.left_at is None:
+    if participant is not None and participant.role in MANAGERS:
+        # A manager leaving the table stays in the lobby they run: back to not being a player.
+        participant.is_player, participant.character_id = False, None
+    elif participant is not None and participant.left_at is None:
         participant.left_at = now()
-    for key in ("person_id", "participant_id", "claimed_at", "resume_hash", "phone_holder"):
+    for key in ("person_id", "participant_id", "claimed_at", "resume_hash", "phone_holder", "holder_speaks_as"):
         seat.pop(key, None)
 
 
@@ -146,8 +156,45 @@ async def release_seat(session_id: UUID, seat_id: str, db: DB, actor: Actor):
     session.settings_json = {**session.settings_json, "table_seats": seats}
     session.version += 1
     await append_event(db, session.id, "participant.updated", {"seat": seat_id}, f"seat-release:{secret()}")
+    await roster_changed(db, session.id)
     await db.commit()
     return {"seats": await seat_status(db, session)}
+
+
+@router.post("/sessions/{session_id}/seats/{seat_id}/leave")
+async def leave_seat(session_id: UUID, seat_id: str, request: Request, response: Response, db: DB, actor: Actor):
+    """This connection stops being this persona. Voice profiles and consents are never touched.
+
+    - a seat held for the caller (companion, or a guest persona an account took back): it is let go,
+      and the persona stays seated with its voice, for anyone to take back;
+    - the seat of an account: it is freed, the account stays in the lobby with its rights, no longer
+      a speaker, and keeps its voice for its next seat;
+    - a guest's own seat: only this device disconnects, the persona stays seated with its voice.
+    """
+    await session_access(db, str(session_id), actor)
+    session = await lock_session(db, str(session_id))
+    seats = table_seats(session.settings_json)
+    seat = next((seat for seat in seats if seat["id"] == seat_id), None)
+    if seat is None:
+        raise HTTPException(404, "Place introuvable")
+    if seat.get("phone_holder") == actor.person.id:
+        seat.pop("phone_holder")
+        seat.pop("holder_speaks_as", None)
+    elif seat.get("person_id") != actor.person.id:
+        raise HTTPException(403, "Cette place n'est pas la vôtre")
+    elif actor.user:
+        await release_participant(db, session, seat)
+        if seat.get("typed"):
+            seats = [other for other in seats if other["id"] != seat_id]
+    else:
+        await db.delete(actor.auth)
+        for cookie in ("db_session", "db_csrf"):
+            response.delete_cookie(cookie, path="/", secure=request.app.state.config.cookie_secure, samesite="strict")
+    session.settings_json = {**session.settings_json, "table_seats": seats}
+    session.version += 1
+    await roster_changed(db, session.id)
+    await db.commit()
+    return {"left": True}
 
 
 @router.post("/sessions/{session_id}/seat-link")
@@ -240,7 +287,12 @@ class ClaimInput(TokenInput):
     player: str | None = Field(None, min_length=1, max_length=100)
     character: str | None = Field(None, max_length=100)
     consents: list[str] = Field(default_factory=list, max_length=10)
+    # Accepted for older clients; the link alone is enough now.
     resume: str | None = Field(None, max_length=100)
+    initiative_bonus: int | None = Field(None, ge=-INITIATIVE_BONUS_LIMIT, le=INITIATIVE_BONUS_LIMIT)
+    role: Literal["player", "gm"] | None = None
+    # "+ Ajouter un joueur": the seat joins this phone, which keeps its identity and its microphone.
+    add_to_phone: bool = False
 
 
 async def invitation_session(db, token: str, lock=False):
@@ -289,14 +341,70 @@ async def peek(data: TokenInput, request: Request, db: DB):
             "signed_in_account": bool(actor and actor.user)}
 
 
+def named_seat(seats: list[dict], player: str, character: str | None) -> dict | None:
+    """The seat a typed name refers to. Two seats for one human would split their voice across two
+    persons, so a known player or character name means that seat, never a duplicate."""
+    def fold(value) -> str:
+        return " ".join(str(value or "").split()).casefold()
+
+    for key, wanted in (("player", fold(player)), ("character", fold(player)), ("character", fold(character))):
+        seat = next((seat for seat in seats if wanted and fold(seat.get(key)) == wanted), None)
+        if seat is not None:
+            return seat
+    return None
+
+
+def apply_claim_fields(seats: list[dict], seat: dict, data: ClaimInput):
+    if data.role == "gm" and any(other is not seat and other.get("role") == "gm" for other in seats):
+        raise HTTPException(409, "Il y a déjà un MJ à cette table")
+    if data.role is not None:
+        seat["role"] = data.role
+    if data.initiative_bonus is not None:
+        seat["initiative_bonus"] = data.initiative_bonus
+
+
+async def claim_reply(db, session, seat, person, companion, resume=None) -> dict:
+    voices = await live_voices(db, [person.id])
+    return {"session_id": session.id, "seat": {**public_seat(seat), "voice_ready": person.id in voices},
+            "person": person_json(person), "companion": companion, "resume": resume}
+
+
+async def record_consents(db, session, person_id: str, granted: list[str]):
+    for scope in required_scopes(session):
+        if scope in granted and not await consent_active(db, person_id, scope):
+            db.add(m.Consent(person_id=person_id, scope=scope, legal_text_hash=digest(CONSENT_TEXT[scope]),
+                             version=1, method="table_seat"))
+
+
+async def take_back(db, request, response, session, seat, person, actor, data) -> bool:
+    """Connect this device to a held guest persona, on top of the devices already connected: each
+    registers its own microphone for the same person. Returns True when it is a companion of the caller.
+
+    An account keeps its own login: taking a persona without "add_to_phone" makes it speak as that
+    persona, while "add_to_phone" keeps the caller's identity untouched. Its microphone stays registered
+    to the account, so the consents given here are the account's.
+    """
+    if data.add_to_phone or (actor and actor.user):
+        seat["phone_holder"] = actor.person.id
+        seat.pop("holder_speaks_as", None)
+        if not data.add_to_phone:
+            seat["holder_speaks_as"] = True
+            await record_consents(db, session, actor.person.id, data.consents)
+        return True
+    await create_auth(db, response, request.app.state.config, person)
+    return False
+
+
 @router.post("/seat-invite/claim")
 async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
-    """Take a free seat on this phone.
+    """Take a seat on this device.
 
-    - phone without a seat in this lobby: the seat's person becomes the phone identity (cookie);
-    - phone already holding a seat: the new seat is a companion of the holder (same microphone,
+    - device without a seat in this lobby: the seat's person becomes the device identity (cookie);
+    - device already holding a seat: a free seat becomes a companion of the holder (same microphone,
       the holder's screen enrolls its voice and asks its questions with ?as_person=);
-    - browser signed in with an account: the account itself takes the seat (no logout).
+    - browser signed in with an account: the account itself takes a free seat (no logout);
+    - seat held elsewhere: this device connects to that persona too, see take_back;
+    - add_to_phone: whatever the seat, it becomes a companion and this device changes nothing else.
     """
     request.app.state.limiter.check(f"seat-claim:{request.client.host if request.client else '?'}", 40, 300)
     _, session = await invitation_session(db, data.token, lock=True)
@@ -305,42 +413,55 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
         name = " ".join((data.player or "").split())
         if not name:
             raise HTTPException(422, "Entrez votre nom")
-        if (session.settings_json or {}).get("seats_closed"):
-            raise HTTPException(409, "La table est complète : demandez à l'organisateur")
-        if len(seats) >= MAX_SEATS:
-            raise HTTPException(409, "Table complète")
-        if any(str(s.get("player", "")).casefold() == name.casefold() for s in seats):
-            raise HTTPException(409, "Ce nom est déjà à la table : choisissez-le dans la liste ou ajoutez une initiale")
-        seat = {"id": uuid4().hex[:12], "player": name,
-                "character": " ".join((data.character or "").split()) or None, "role": "player"}
-        seats.append(seat)
+        character = " ".join((data.character or "").split()) or None
+        seat = named_seat(seats, name, character)
+        if seat is None:
+            if (session.settings_json or {}).get("seats_closed"):
+                raise HTTPException(409, "La table est complète : demandez à l'organisateur")
+            if len(seats) >= MAX_SEATS:
+                raise HTTPException(409, "Table complète")
+            seat = {"id": uuid4().hex[:12], "player": name, "character": character, "role": "player", "typed": True}
+            seats.append(seat)
     else:
         seat = next((seat for seat in seats if seat["id"] == data.seat_id), None)
     if seat is None:
         raise HTTPException(404, "Place introuvable : le MJ a modifié la table, rechargez")
+    apply_claim_fields(seats, seat, data)
     actor = await authenticate(request, db, optional=True)
+    if data.add_to_phone:
+        try:
+            if actor is None:
+                raise HTTPException(404)
+            await session_access(db, session.id, actor)
+        except HTTPException:
+            raise HTTPException(409, "Rejoignez d'abord la table sur cet appareil") from None
     holder = None
     if actor is not None:
-        holder = next((s for s in seats if s.get("person_id") == actor.person.id and not s.get("phone_holder")), None)
+        holder = next((s for s in seats if s.get("person_id") == actor.person.id), None)
     if seat.get("person_id"):
-        # Reclaim: reload during the onboarding, or the same player after losing the cookie.
-        mine = actor is not None and actor.person.id in {seat["person_id"], seat.get("phone_holder")}
-        if not mine and not (data.resume and secrets.compare_digest(digest(data.resume), seat.get("resume_hash", ""))):
-            raise HTTPException(409, "Place déjà prise sur un autre téléphone")
-        person = await db.get(m.Person, seat["person_id"])
-        if person is None:
+        held = await db.get(m.Person, seat["person_id"])
+        if held is None:
             raise HTTPException(410, "Joueur effacé : demandez à l'organisateur de libérer la place")
-        if not mine:
-            seat.pop("phone_holder", None)  # the resuming phone becomes the holder of that seat
-            await create_auth(db, response, request.app.state.config, person)
-            session.settings_json = {**session.settings_json, "table_seats": seats}
+        if actor is not None and actor.person.id in {seat["person_id"], seat.get("phone_holder")}:
+            companion = actor.person.id != seat["person_id"]  # reload during the onboarding, or another tab
+            if companion and actor.user and not data.add_to_phone:
+                seat["holder_speaks_as"] = True  # added to this phone earlier, now taken for good
+                await record_consents(db, session, actor.person.id, data.consents)
+        elif held.user_id:
+            # The link hands over guest personas only: an account's person carries its rights in this
+            # lobby, and its personal data. Its owner reaches it with their own link.
+            raise HTTPException(409, "Ce personnage est lié à un compte : ouvrez le lien organisateur sur cet appareil")
+        else:
+            companion = await take_back(db, request, response, session, seat, held, actor, data)
+        session.settings_json = {**session.settings_json, "table_seats": seats}
+        await roster_changed(db, session.id)
+        reply = await claim_reply(db, session, seat, held, companion)
         await db.commit()
-        return {"session_id": session.id, "seat": public_seat(seat), "person": person_json(person),
-                "companion": bool(seat.get("phone_holder")), "resume": None}
+        return reply
     missing = [scope for scope in required_scopes(session) if scope not in data.consents]
     if missing:
         raise HTTPException(422, "Consentements requis : " + ", ".join(missing))
-    companion = holder is not None
+    companion = data.add_to_phone or holder is not None
     if not companion and actor is not None and actor.user:
         person = actor.person
         participant = await db.scalar(select(m.SessionParticipant).where(
@@ -359,10 +480,7 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
         if not companion:
             await create_auth(db, response, request.app.state.config, person)
     await db.flush()
-    for scope in required_scopes(session):
-        if not await consent_active(db, person.id, scope):
-            db.add(m.Consent(person_id=person.id, scope=scope, legal_text_hash=digest(CONSENT_TEXT[scope]),
-                             version=1, method="table_seat"))
+    await record_consents(db, session, person.id, data.consents)
     resume = secret()
     seat.update(person_id=person.id, participant_id=participant.id, claimed_at=now().isoformat(),
                 resume_hash=digest(resume))
@@ -375,9 +493,10 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
     session.version += 1
     await append_event(db, session.id, "participant.joined", {"participant_id": participant.id, "person_id": person.id},
                        f"seat-claim:{seat['id']}:{participant.id}")
+    await roster_changed(db, session.id)
+    reply = await claim_reply(db, session, seat, person, companion, resume)
     await db.commit()
-    return {"session_id": session.id, "seat": public_seat(seat), "person": person_json(person),
-            "companion": companion, "resume": resume}
+    return reply
 
 
 @router.get("/sessions/{session_id}/phone")

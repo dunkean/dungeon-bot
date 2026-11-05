@@ -57,10 +57,13 @@ export function VoiceQuestion({
   session,
   personId,
   players = [],
+  compact = false,
 }: {
   session: Session;
   personId?: string;
   players?: Seat[];
+  /** Lobby chat: only the push-to-talk button; the answer arrives as a chat message. */
+  compact?: boolean;
 }) {
   // Shared phone: the player who asks (the answer goes to the lobby and to this phone).
   const [asker, setAsker] = useState<string | null>(null);
@@ -243,6 +246,12 @@ export function VoiceQuestion({
     }
   }
 
+  useEffect(() => {
+    if (!compact || phase !== "done") return;
+    const timer = setTimeout(() => setPhaseBoth("idle"), 5000);
+    return () => clearTimeout(timer);
+  }, [compact, phase]);
+
   /* --- pointer / keyboard handling: hold to talk, or tap to start and tap to stop --- */
   const busy = phase === "sending" || !knowledgeEnabled;
   function onPointerDown(event: React.PointerEvent<HTMLButtonElement>) {
@@ -295,7 +304,7 @@ export function VoiceQuestion({
   }
 
   // Poll the answer of the created job(s) while waiting (public list or the caller's private list).
-  const waiting = phase === "done" && !!submitted?.jobIds.length;
+  const waiting = phase === "done" && !!submitted?.jobIds.length && !compact;
   const answers = useQuery({
     queryKey: [
       "voice-question-answer",
@@ -325,6 +334,51 @@ export function VoiceQuestion({
   if (!knowledgeEnabled || !session.knowledge_base_id) return null;
   const recording = phase === "recording" || phase === "starting";
   const remaining = Math.max(0, maxSeconds - seconds);
+  if (compact)
+    return (
+      <div className="vq-compact" aria-label="Question de règle à la voix">
+        <button
+          type="button"
+          className={"vq-button" + (recording ? " recording" : "")}
+          disabled={busy}
+          aria-pressed={recording}
+          title="Question de règle : maintenir pour parler (ou toucher pour démarrer, toucher pour envoyer)"
+          aria-label={
+            recording
+              ? "Envoyer la question de règle"
+              : "Question de règle : maintenir pour parler, ou toucher pour démarrer"
+          }
+          onPointerDown={onPointerDown}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          onClick={onClick}
+        >
+          <span className="vq-icon" aria-hidden="true">
+            {recording ? "●" : "📖"}
+          </span>
+          <span className="vq-label">
+            {phase === "starting"
+              ? "…"
+              : phase === "recording"
+                ? `${Math.ceil(remaining)} s`
+                : phase === "sending"
+                  ? "Envoi…"
+                  : "Règle ?"}
+          </span>
+        </button>
+        <div role="status" aria-live="polite">
+          {message && (
+            <p className={"vq-compact-msg" + (phase === "error" ? " alert" : "")}>{message}</p>
+          )}
+          {phase === "done" && (
+            <p className="vq-compact-msg">Question envoyée : la réponse arrive dans le chat.</p>
+          )}
+        </div>
+      </div>
+    );
   return (
     <section
       className="voice-question"

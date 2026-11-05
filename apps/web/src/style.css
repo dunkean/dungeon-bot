@@ -654,25 +654,3 @@ footer {
   z-index: 50;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
-
-/* simple table screen */
-.simple-table { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-.simple-table .st-head h1 { margin: 6px 0 2px; font-size: 1.5rem; }
-.simple-table .st-status { margin: 0; font-weight: 600; }
-.simple-table .st-status.live { color: #ff7b7b; }
-.simple-table .panel { margin: 0; }
-.simple-table .st-controls { display: flex; flex-direction: column; gap: 10px; }
-.simple-table .st-big { font-size: 1.25rem; padding: 16px; width: 100%; }
-.simple-table ul { list-style: none; padding: 0; margin: 6px 0; }
-.simple-table li { padding: 4px 0; }
-.simple-table .st-qr { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.simple-table .st-qr svg { background: #fff; border-radius: 8px; max-width: 100%; height: auto; }
-.simple-table .st-qr code { word-break: break-all; font-size: 0.75rem; }
-.simple-table .st-phone { display: flex; flex-direction: column; gap: 8px; }
-.simple-table .st-mic meter { width: 100%; }
-.simple-table .st-mic button { width: 100%; padding: 12px; }
-.simple-table .st-question .vq-button { width: 100%; font-size: 1.2rem; padding: 18px; }
-.simple-table .st-answers article { border-top: 1px solid #ffffff22; padding: 8px 0; }
-.simple-table .st-q { margin: 0 0 4px; }
-.simple-table .st-a { margin: 0; white-space: pre-wrap; opacity: 0.92; }
-.simple-table .st-full { align-self: center; opacity: 0.7; margin: 12px 0 24px; }

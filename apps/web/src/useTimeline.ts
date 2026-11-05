@@ -113,6 +113,11 @@ export function useTimeline(id: string, filters: TimelineFilters) {
                 normalizeCalibration(event.payload),
               );
             }
+            // Lobby chat: the event carries no content (whispers must not leak); refetch instead.
+            if (event.event_type === "chat.message")
+              client.invalidateQueries({ queryKey: ["chat", id] });
+            if (event.event_type === "roster.changed")
+              client.invalidateQueries({ queryKey: ["roster", id] });
             if (event.event_type.startsWith("knowledge.")) {
               client.invalidateQueries({ queryKey: ["knowledge", id] });
             }
@@ -160,8 +165,16 @@ export function useTimeline(id: string, filters: TimelineFilters) {
                 "Trou audio connu : " +
                   (event.payload.reason || "interruption du worker"),
               );
-            if (!event.event_type.startsWith("utterance"))
-              client.invalidateQueries({ queryKey: ["session", id] });
+            // Events come in bursts: restarting the fetch on each one would discard every response
+            // until the burst ends, and the status on screen would stay stale for seconds.
+            if (
+              !event.event_type.startsWith("utterance") &&
+              event.event_type !== "chat.message"
+            )
+              client.invalidateQueries(
+                { queryKey: ["session", id] },
+                { cancelRefetch: false },
+              );
           } catch {
             needSnapshot = true;
             setConnection("Flux incompatible · nouvelle vue demandée");

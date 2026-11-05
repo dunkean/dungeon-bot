@@ -70,16 +70,16 @@ async def test_prepared_table_seat_claim_shared_phone_and_roster(app, client):
         assert all(p["voice_enrolled"] for p in state["players"])
         assert state["seats_total"] == 3 and state["seats_ready"] == 2
 
-        # Another phone cannot take a claimed seat, nor act for Bob.
+        # A stale resume code changes nothing: the link is enough (see tests/test_lobby_seats.py).
         other = phone(app)
         try:
-            taken = await other.post("/api/v1/seat-invite/claim", json={
-                "token": token, "seat_id": alice_seat["id"], "consents": ["capture", "voiceprint"]})
-            assert taken.status_code == 409
-            # Same phone after losing its cookie: the resume code gives the seat back.
             resumed = await other.post("/api/v1/seat-invite/claim", json={
                 "token": token, "seat_id": alice_seat["id"], "resume": alice["resume"]})
             assert resumed.status_code == 200 and resumed.json()["person"]["id"] == alice["person"]["id"]
+            # One more connection: the first phone stays Alice, and both devices see her companion.
+            assert (await first.get("/api/v1/me")).json()["person"]["id"] == alice["person"]["id"]
+            assert {p["player"] for p in (await other.get(f"/api/v1/sessions/{session_id}/phone")).json()["players"]} == {
+                "Alice", "Bob"}
         finally:
             await other.aclose()
 
@@ -189,10 +189,10 @@ async def test_open_table_typed_names_and_admin_link(app, client):
             "token": token, "player": "Tom", "character": "Brakka", "consents": ["capture", "voiceprint"]})).json()
         assert tom["companion"] is True
         await enroll(first, session_id, as_person=tom["person"]["id"])
-        # Duplicate name refused; seats visible to the owner.
+        # A known name is that seat, never a duplicate; seats visible to the owner.
         dup = await first.post("/api/v1/seat-invite/claim", json={
             "token": token, "player": "léa", "consents": ["capture", "voiceprint"]})
-        assert dup.status_code == 409
+        assert dup.status_code == 200 and dup.json()["person"]["id"] == lea.json()["person"]["id"]
         owner = (await client.get(f"/api/v1/sessions/{session_id}/seats")).json()["seats"]
         assert [(s["player"], s["character"], s["voice_enrolled"]) for s in owner] == [
             ("Léa", "Elwen", True), ("Tom", "Brakka", True)]

@@ -6,8 +6,10 @@ from dungeonbot_contracts.privacy import configure_private_logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from starlette.requests import ClientDisconnect
 
 from .builtin_plugins import installed
+from .chat import router as chat_router
 from .config import Settings, settings
 from .db import Database
 from .exports import export_slots
@@ -21,6 +23,8 @@ from .privacy import command_loop
 from .realtime import router as websocket_router
 from .request_audit import audit_request, configure_request_audit
 from .retention import retention_loop
+from .roster import Presence
+from .roster import router as roster_router
 from .routes import internal, router
 from .seats import router as seats_router
 from .security import RateLimiter
@@ -67,8 +71,13 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.state.hosts = HostBroker()
     app.state.limiter = RateLimiter()
     app.state.audio_devices = set()
+    app.state.audio_holders = {}  # device id -> the socket streaming it
+    app.state.parked_links = {}  # device id -> worker stream waiting for its phone to come back
+    app.state.presence = Presence()
+    app.state.audio_progress = {}  # session id -> device id -> session time of the last forwarded audio
     app.state.export_slots = export_slots()
     app.state.session_states = {}
+    app.state.live_since = {}  # session id -> epoch ms of the last start/resume (capture floor for late audio)
     app.state.table_calibration = {}  # session id -> calibration round (memory only, mirrored in the ledger)
     app.state.table_locks = {}
     app.state.privacy_failure = None
@@ -85,11 +94,15 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
                 return JSONResponse({"detail": "Requête trop volumineuse"}, status_code=413)
             # Also enforce the limit on chunked bodies with no Content-Length.
             chunks, total = [], 0
-            async for chunk in request.stream():
-                total += len(chunk)
-                if total > 2_000_000:
-                    return JSONResponse({"detail": "Requête trop volumineuse"}, status_code=413)
-                chunks.append(chunk)
+            try:
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > 2_000_000:
+                        return JSONResponse({"detail": "Requête trop volumineuse"}, status_code=413)
+                    chunks.append(chunk)
+            except ClientDisconnect:
+                # A mobile upload cut mid-way: nobody is left to read this answer, and it is not a fault.
+                return JSONResponse({"detail": "Envoi interrompu"}, status_code=400)
             request._body = b"".join(chunks)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -111,6 +124,8 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.include_router(personal_router)
     app.include_router(table_router)
     app.include_router(seats_router)
+    app.include_router(roster_router)
+    app.include_router(chat_router)
     app.include_router(internal)
     app.include_router(websocket_router)
 

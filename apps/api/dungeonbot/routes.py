@@ -3,6 +3,7 @@ import base64
 import json
 import secrets
 from datetime import timedelta
+from time import time
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from .domain import (
     event_json,
     ingest_worker,
     lock_session,
+    roster_changed,
     session_access,
     session_tuning,
     table_seats,
@@ -52,6 +54,7 @@ from .security import (
     password_hasher,
     secret,
 )
+from .worker_link import release_parked
 
 
 class SessionActionConvertor(StringConvertor):
@@ -104,7 +107,7 @@ def campaign_json(campaign, membership=None):
 
 def public_settings(settings):
     """Settings as shown to clients: the table tuning is reduced to the phone-side (capture) fields."""
-    hidden = {"table_tuning", "seat_link", "admin_links", "table_seats"}
+    hidden = {"table_tuning", "seat_link", "admin_links", "table_seats", "person_sheets"}
     shown = {key: value for key, value in settings.items() if key not in hidden}
     shown["table_tuning_client"] = client_tuning(session_tuning(settings))
     # Table-link lobby (simple screen); seats themselves are served by /seats and /phone.
@@ -551,6 +554,8 @@ async def delete_session(session_id: UUID, request: Request, db: DB, actor: Acto
     await erase_session(db, session.id)
     await db.commit()
     request.app.state.table_calibration.pop(session.id, None)
+    request.app.state.live_since.pop(session.id, None)
+    request.app.state.audio_progress.pop(session.id, None)
 
 
 @router.post("/sessions/{session_id}/participants", status_code=201)
@@ -798,6 +803,7 @@ async def register_device(session_id: UUID, data: s.DeviceCreate, request: Reque
             )
         await db.execute(delete(m.CaptureDevicePerson).where(m.CaptureDevicePerson.device_id == device.id))
         device.name, device.status = data.name, "REGISTERED"
+        release_parked(request.app.state, device_id=device.id)
     else:
         device = m.CaptureDevice(session_id=session.id, owner_participant_id=own.id, name=data.name)
         db.add(device)
@@ -829,6 +835,10 @@ async def set_device_status(
         if len(active) >= request.app.state.config.max_devices_per_session:
             raise HTTPException(409, "Nombre maximal de microphones actifs atteint")
     device.status = data.status
+    if data.status in {"REGISTERED", "SUSPENDED"}:
+        # Deliberately stopped: the silence that follows is not a socket_down hole.
+        request.app.state.audio_progress.get(str(session_id), {}).pop(device.id, None)
+        release_parked(request.app.state, device_id=device.id)
     await append_event(
         db,
         str(session_id),
@@ -836,6 +846,7 @@ async def set_device_status(
         {"device_id": device.id, "status": device.status},
         f"quality:{secret()}",
     )
+    await roster_changed(db, str(session_id))
     await db.commit()
     return {"id": device.id, "status": device.status}
 
@@ -944,8 +955,13 @@ async def transition(
     )
     await db.commit()
     request.app.state.session_states[session.id] = session.status
+    if action in {"start", "resume"}:
+        request.app.state.live_since[session.id] = time() * 1000
     if action == "stop":
         request.app.state.table_calibration.pop(session.id, None)
+        request.app.state.live_since.pop(session.id, None)
+        request.app.state.audio_progress.pop(session.id, None)
+        release_parked(request.app.state, session_id=session.id)
     # Flush requires worker callbacks to acquire session lock; never hold DB transaction during RPC.
     if action == "stop":
         try:

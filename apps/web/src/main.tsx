@@ -9,6 +9,7 @@ import {
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   api,
+  APIError,
   type Campaign,
   type Health,
   type Me,
@@ -34,7 +35,7 @@ import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { TableJoin, tableLinkKey } from "./TableJoin";
 import { TableSeatsPanel, useSeats, type Seat } from "./TableSeats";
-import { SimpleTable } from "./SimpleTable";
+import { LobbyChat } from "./LobbyChat";
 import { UtteranceDetails } from "./UtteranceDetails";
 import {
   captureConstraints,
@@ -1180,7 +1181,7 @@ function SessionPage({
     refetchInterval: 5000,
   });
   const [workspace, setWorkspace] = useState<WorkspaceArea>("play");
-  // Table-link lobbies open on the simple screen; "Vue complète" keeps the full lobby.
+  // Table-link lobbies open on the lobby chat; the admin's "Vue complète" keeps the full lobby.
   const [simple, setSimple] = useState(
     () => localStorage.getItem("dungeonbot.full-view") !== "1",
   );
@@ -1312,8 +1313,13 @@ function SessionPage({
         );
     }
   }, [s, id, me.person.id]);
+  // A failed poll during a network outage must not stop the capture or hide the lobby:
+  // only a real refusal from the server does.
+  const refused =
+    session.error instanceof APIError &&
+    [401, 403, 404, 410].includes(session.error.status);
   useEffect(() => {
-    if (session.isError) {
+    if (refused) {
       mic.current?.pause();
       return;
     }
@@ -1323,8 +1329,9 @@ function SessionPage({
       if (s.status === "PAUSED") mic.current.suspendSession();
       else mic.current.pause();
     }
-  }, [s?.status, deviceId, id, session.isError]);
-  if (session.error) return <p role="alert">{session.error.message}</p>;
+  }, [s?.status, deviceId, id, refused]);
+  if (session.error && (refused || !s))
+    return <p role="alert">{session.error.message}</p>;
   if (!s) return <p>Chargement de la table…</p>;
   const rows = (transcript.data || []).filter((u) =>
     matchesFilters(u, filters),
@@ -1362,8 +1369,9 @@ function SessionPage({
     phonePlayers.length > 0;
   if (simple && tableMode)
     return (
-      <SimpleTable
+      <LobbyChat
         session={s}
+        utterances={rows}
         personId={me.person.id}
         gpuReady={!!gpu.data?.ready}
         players={phonePlayers}
@@ -1372,6 +1380,11 @@ function SessionPage({
         muted={!!capture.muted}
         onMic={prepare}
         onMute={() => mic.current?.setMuted(!mic.current.muted)}
+        onMicStop={() => {
+          if (!deviceId) return;
+          mic.current?.pause();
+          setDeviceId(null);
+        }}
         onFull={() => {
           localStorage.setItem("dungeonbot.full-view", "1");
           setSimple(false);

@@ -221,6 +221,25 @@ async def test_single_speaker_end_to_end(ids):
     assert h.items[0].final_values["text"] == final["text"]
 
 
+@pytest.mark.parametrize("gains", [(0.0, -2.0, -12.0), (-2.0, 0.0, -12.0)])
+async def test_two_phones_of_one_person_make_one_utterance_attributed_to_them(ids, gains):
+    """The owner's PC and phone both hear the sentence, whichever is closer: it stays one line."""
+    phones, people = ids
+    h = Harness(TableTuning(vad_mode="energy", asr_partials_ms=0, asr_streams=2, asr_alt_max_gap_db=6.0))
+    for stream, owner in ((phones[0], people[0]), (phones[1], people[0]), (phones[2], people[1])):
+        h.session.add_phone(stream, owner)
+    h.session.set_people(roster=[{"person_id": p, "name": p, "character": None, "role": "player"} for p in people[:2]],
+                         candidates=[], dictionary=[], remote_opt_in=False)
+    feed(h.session, h.clock, scenario(dict(zip(phones, gains, strict=True)), (3.0, 5.0)))
+    await h.session.flush()
+    finals = h.of("utterance.final")
+    assert len(finals) == 1
+    assert finals[0]["person_id"] == people[0]
+    assert finals[0]["primary_stream_id"] in phones[:2]
+    assert {s["stream_id"] for s in finals[0]["sources"]} == set(phones[:2])
+    assert [phone["owner_person_id"] for phone in h.session.status()["phones"]].count(people[0]) == 2
+
+
 async def test_alternative_phone_within_gap(ids):
     phones, people = ids
     h = Harness(TableTuning(vad_mode="energy", asr_partials_ms=0, asr_streams=2, asr_alt_max_gap_db=6.0))

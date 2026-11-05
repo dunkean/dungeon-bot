@@ -1,3 +1,4 @@
+import contextlib
 import json
 from typing import Any
 from uuid import UUID
@@ -7,6 +8,7 @@ from dungeonbot_contracts.table_tuning import TableTuning, apply_patch
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import (
@@ -26,6 +28,7 @@ from .models import (
     UtteranceSource,
     VoiceProfile,
     now,
+    uid,
 )
 from .security import Principal
 
@@ -42,6 +45,7 @@ CLIENT_TUNING_FIELDS = tuple(
 GAME_CONTEXT_MAX = 4000
 MAX_SEATS = 16
 SEAT_PUBLIC_KEYS = ("id", "player", "character", "role", "participant_id", "person_id", "claimed_at")
+INITIATIVE_BONUS_LIMIT = 50
 
 
 def table_seats(settings: dict | None) -> list[dict]:
@@ -60,7 +64,18 @@ def public_seat(seat: dict) -> dict:
     """Seat without its resume secret (hash)."""
     shown = {key: seat.get(key) for key in SEAT_PUBLIC_KEYS}
     shown["claimed"] = bool(seat.get("person_id"))
+    shown["initiative_bonus"] = int(seat.get("initiative_bonus") or 0)
     return shown
+
+
+async def live_voices(db: AsyncSession, person_ids) -> set[str]:
+    """Among these people, those with a usable voice profile."""
+    ids = [person_id for person_id in person_ids if person_id]
+    if not ids:
+        return set()
+    return set((await db.scalars(select(VoiceProfile.person_id).where(
+        VoiceProfile.person_id.in_(ids), VoiceProfile.revoked_at.is_(None),
+        VoiceProfile.expires_at.is_(None) | (VoiceProfile.expires_at > now())))).all())
 
 
 def seat_mode(settings: dict | None) -> bool:
@@ -314,6 +329,19 @@ async def append_event(
     )
     await db.flush()
     return event
+
+
+async def roster_changed(db: AsyncSession, session_id: str):
+    """Clients refetch the roster on this event: it carries no content."""
+    await append_event(db, session_id, "roster.changed", {}, f"roster:{uid()}")
+
+
+async def announce_roster(app, session_id: str):
+    """Roster change seen outside a request (socket opened or closed): never fails the caller."""
+    with contextlib.suppress(HTTPException, SQLAlchemyError):
+        async with app.state.db.sessions() as db:
+            await roster_changed(db, session_id)
+            await db.commit()
 
 
 def event_json(event):

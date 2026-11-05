@@ -195,6 +195,23 @@ export function TableSeatsPanel({ session }: { session: Session }) {
           <button disabled={busy || drafts === null} onClick={save}>
             Enregistrer la table
           </button>
+          {!link && (
+            <button
+              className="subtle"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const reply = await api<{ url: string }>(
+                    `/sessions/${session.id}/seat-link`,
+                    "POST",
+                  );
+                  setLink(reply.url);
+                })
+              }
+            >
+              Créer le lien de la table
+            </button>
+          )}
           {drafts !== null && (
             <button className="subtle" onClick={() => setDrafts(null)}>
               Annuler

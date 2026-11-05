@@ -231,6 +231,35 @@ class PrivateMessage(Entity, Base):
         return or_(cls.sender_person_id == person_id, cls.recipient_person_id == person_id)
 
 
+class ChatMessage(Entity, Base):
+    """Lobby chat line. `seq` is the ledger position of its chat.message event: the read cursor.
+
+    Deleting a person deletes what they wrote and the answers to their questions (`about_person_id`).
+    """
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq"),
+        UniqueConstraint("session_id", "sender_person_id", "client_id"),
+    )
+    session_id: Mapped[str] = fk("sessions")
+    seq: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(16))
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True)
+    sender_person_id: Mapped[str | None] = fk("persons", nullable=True)
+    sender_name: Mapped[str | None] = mapped_column(String(100))
+    about_person_id: Mapped[str | None] = fk("persons", nullable=True)
+    client_id: Mapped[str | None] = mapped_column(String(36))
+    body: Mapped[str] = mapped_column(Text)
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class ChatRecipient(Base):
+    __tablename__ = "chat_recipients"
+    message_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True)
+    person_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), ForeignKey("persons.id", ondelete="CASCADE"), primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+
+
 class CampaignMemory(Entity, Base):
     __tablename__ = "campaign_memories"
     __table_args__ = (UniqueConstraint("campaign_id", "author_person_id", "client_id"),)

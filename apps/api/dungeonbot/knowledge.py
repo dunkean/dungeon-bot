@@ -4,11 +4,12 @@ import base64
 import contextlib
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from dungeonbot_contracts.knowledge import Citation, KnowledgeAnswer, KnowledgeRequest
@@ -20,6 +21,7 @@ from sqlalchemy import func, or_, select, true, update
 from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
+from .chat import person_name, post_message, send_line
 from .domain import (
     act_as,
     append_event,
@@ -110,6 +112,17 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
     return jobs
 
 
+def ensure_game_base(db, session):
+    """Nobody picks a base in a table-link lobby: without one, use the default (SRD 5.2.1) rather than
+    refuse the question. A lobby that chose its base keeps it."""
+    if session.knowledge_base_id and session.knowledge_revision:
+        return
+    store = catalog_for(db)
+    if store.bases:
+        base = store.get(session.knowledge_base_id or store.default_id())
+        session.knowledge_base_id, session.knowledge_revision = base["id"], base["revision"]
+
+
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=2000)
@@ -169,7 +182,7 @@ async def set_auto_questions(session_id: UUID, data: AutoQuestions, db: DB, acto
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/questions", status_code=202)
 async def ask(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor):
-    return await submit_question(session_id, data, request, db, actor)
+    return {"items": (await submit_question(session_id, data, request, db, actor))["items"]}
 
 
 @router.get("/api/v1/sessions/{session_id}/knowledge/private-questions")
@@ -186,15 +199,16 @@ async def private_answers(session_id: UUID, db: DB, actor: Actor, as_person: UUI
 
 @router.post("/api/v1/sessions/{session_id}/knowledge/private-questions", status_code=202)
 async def ask_private(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor):
-    return await submit_question(session_id, data, request, db, actor, private=True)
+    return {"items": (await submit_question(session_id, data, request, db, actor, private=True))["items"]}
 
 
 async def submit_question(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor,
-                          *, private: bool = False, rate_limited: bool = True):
+                          *, private: bool = False, rate_limited: bool = True, client_id: str | None = None):
     await session_access(db, str(session_id), actor)
     if rate_limited:
         request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
     session = await lock_session(db, str(session_id))
+    ensure_game_base(db, session)
     if not knowledge_active(db, session):
         raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
     if not session.knowledge_base_id:
@@ -202,8 +216,15 @@ async def submit_question(session_id: UUID, data: Question, request: Request, db
     # Written questions only need the frozen base and the cloud agent, not the GPU:
     # they are available from the lobby onwards (preparation, rules checks before the game).
     jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model)
+    message = None
+    if jobs and not private:
+        # In the same transaction as the jobs: an agent cannot answer before the question shows.
+        message = await post_message(db, session.id, kind="rule_question", body=data.question, client_id=client_id,
+                                     sender_person_id=actor.person.id, sender_name=await person_name(db, session, actor.person.id),
+                                     data={"job_ids": [job.id for job in jobs]})
+    items = [job_json(job) for job in jobs]
     await db.commit()
-    return {"items": [job_json(job) for job in jobs]}
+    return {"items": items, "message": message}
 
 
 async def transcribe_question(app, session, pcm: bytes) -> str:
@@ -229,6 +250,20 @@ async def transcribe_question(app, session, pcm: bytes) -> str:
     return " ".join(text.split())[:2000] if isinstance(text, str) else ""
 
 
+# Only a whole sentence that is this order: a question that merely mentions initiative goes to the agent.
+VOICE_INITIATIVE = re.compile(r"(?:on\s+)?(?:lance[zr]?|fais|faites|faire|jette[zr]?)\s+(?:l['’]\s*|les?\s+|un\s+jet\s+d['’]\s*)?initiatives?",
+                              re.IGNORECASE)
+
+
+async def run_voice_command(session_id: UUID, line: str, request: Request, db: DB, actor: Actor):
+    _, _, manager = await session_access(db, str(session_id), actor)
+    session = await lock_session(db, str(session_id))
+    if session.status in {"STOPPING", "ENDED"}:
+        raise HTTPException(409, "Cette partie est terminée")
+    await send_line(db, request, session, actor, actor.person.id, manager, line, str(uuid4()))
+    await db.commit()
+
+
 @router.post("/api/v1/sessions/{session_id}/knowledge/voice-question", status_code=202)
 async def voice_question(session_id: UUID, request: Request, db: DB, actor: Actor,
                          model: Literal["fast", "smart"] | None = None, private: bool = False,
@@ -247,6 +282,7 @@ async def voice_question(session_id: UUID, request: Request, db: DB, actor: Acto
         raise HTTPException(413, f"Question vocale limitée à {tuning.rag_voice_max_s} secondes")
     if len(pcm) < 9600 or len(pcm) % 2:
         raise HTTPException(422, "PCM16 mono 16 kHz d'au moins 0,3 seconde requis")
+    ensure_game_base(db, session)
     if not knowledge_active(db, session):
         raise HTTPException(409, "Activez les références documentaires et le module de la base sélectionnée")
     if not session.knowledge_base_id:
@@ -256,9 +292,22 @@ async def voice_question(session_id: UUID, request: Request, db: DB, actor: Acto
     text = await transcribe_question(request.app, session, pcm)
     if not text:
         raise HTTPException(422, "Question inaudible")
+    if not private and VOICE_INITIATIVE.fullmatch(text.strip(" .,!?…")):
+        await run_voice_command(session_id, "/init", request, db, actor)
+        return {"question": text, "jobs": [], "items": [], "tier": tier, "command": "/init"}
     result = await submit_question(session_id, Question(question=text, model=tier), request, db, actor,
                                    private=private, rate_limited=False)
     return {"question": text, "jobs": result["items"], "items": result["items"], "tier": tier}
+
+
+async def mirror_answer(db, session, job):
+    """A table answer also shows in the chat, for everybody."""
+    result = job.result_json or {}
+    asker = (await with_askers(db, session, [job]))[0]["asker"]
+    await post_message(db, session.id, kind="rule_answer", sender_name="Agent", about_person_id=job.person_id,
+                       body=result.get("answer") or "Je n’ai pas pu répondre à cette question.",
+                       data={"asker": asker, "question": job.question, "citations": result.get("citations", []),
+                             "job_id": job.id, "status": job.status})
 
 
 async def current_access(db, job, session):
@@ -402,6 +451,7 @@ async def process_job(app, identifier):
         await db.flush()
         if job.visibility == "table":
             await append_event(db, session.id, "knowledge.answer", job_json(job), "knowledge-answer:" + job.id)
+            await mirror_answer(db, session, job)
         await db.commit()
 
 

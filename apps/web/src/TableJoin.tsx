@@ -1,15 +1,21 @@
-// Phone side of a prepared table (/t#token): pick your seat (player + character), consent, record
-// your voiceprint, then "add a player" on the same phone (loop) or enter the lobby.
+// Phone side of a table link (/t#token): take back a persona already in the lobby (its voiceprint is
+// kept) or create a new one (name, character, initiative bonus, GM or not), consent, then record the
+// voiceprint of a new persona. "Add a player" on the same phone loops back here.
 import { useEffect, useRef, useState } from "react";
 import { api, type Person } from "./api";
 import { getCaptureConstraints } from "./tableTypes";
 import type { Seat } from "./TableSeats";
+import { AndroidInstall } from "./AndroidInstall";
+import { claimMovesIdentity } from "./lobbyChatLogic";
 
+// A persona held in the lobby; `voice_ready` is set once its voiceprint exists.
+type Persona = Seat & { voice_ready?: boolean };
+type Picked = Persona & { initiative_bonus?: number };
 type Peek = {
   session_id: string;
   title: string;
   status: string;
-  seats: Seat[];
+  seats: Persona[];
   consents: Record<string, string>;
   phone: Seat[];
   me: Person | null;
@@ -19,7 +25,7 @@ type Peek = {
 };
 type Claim = {
   session_id: string;
-  seat: Seat;
+  seat: Persona;
   person: Person;
   companion: boolean;
   resume: string | null;
@@ -30,16 +36,36 @@ const consentLabels: Record<string, string> = {
   session_audio: "Conservation de l’audio de la partie",
   remote_llm: "Envoi du texte de mes répliques à l’IA en ligne annoncée",
 };
-export const tableLinkKey = (sessionId: string) => `dungeonbot.table-link:${sessionId}`;
+export const tableLinkKey = (sessionId: string) =>
+  `dungeonbot.table-link:${sessionId}`;
 const NEW_SEAT = "__new__";
 const resumeKey = (seatId: string) => `dungeonbot.seat-resume:${seatId}`;
 
-export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
-  const [token] = useState(() => location.hash.slice(1));
+type Choice = "resume" | "new";
+type Draft = { player: string; character: string; bonus: string; gm: boolean };
+
+export function TableJoin({
+  navigate,
+  linkToken,
+  addToPhone = false,
+}: {
+  navigate: (path: string) => void;
+  /** Table link token when opened over the lobby rather than from a /t#token URL. */
+  linkToken?: string;
+  /** Adds a person to this phone: the phone keeps its identity and its running microphone. */
+  addToPhone?: boolean;
+}) {
+  const [token] = useState(() => linkToken ?? location.hash.slice(1));
   const [peek, setPeek] = useState<Peek | null>(null);
   const [error, setError] = useState("");
-  const [picked, setPicked] = useState<Seat | null>(null);
-  const [newPlayer, setNewPlayer] = useState({ player: "", character: "" });
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [draft, setDraft] = useState<Draft>({
+    player: "",
+    character: "",
+    bonus: "0",
+    gm: false,
+  });
   const [claimed, setClaimed] = useState<Claim | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -56,7 +82,7 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
     if (token) void load();
   }, [token]);
 
-  async function claim(seat: Seat, consents: string[]) {
+  async function claim(seat: Picked, consents: string[]) {
     setBusy(true);
     setError("");
     try {
@@ -64,14 +90,33 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
       const result = await api<Claim>("/seat-invite/claim", "POST", {
         token,
         consents,
+        ...(addToPhone ? { add_to_phone: true } : {}),
         ...(typed
-          ? { player: seat.player, character: seat.character || null }
-          : { seat_id: seat.id, resume: localStorage.getItem(resumeKey(seat.id)) }),
+          ? {
+              player: seat.player,
+              character: seat.character || null,
+              initiative_bonus: seat.initiative_bonus ?? 0,
+              role: seat.role,
+            }
+          : {
+              seat_id: seat.id,
+              resume: localStorage.getItem(resumeKey(seat.id)),
+            }),
       });
-      if (result.resume) localStorage.setItem(resumeKey(seat.id), result.resume);
-      setClaimed(result);
+      if (result.resume)
+        localStorage.setItem(resumeKey(result.seat.id), result.resume);
+      // Only a real change of identity: this reset remounts the lobby, which stops a running microphone.
+      if (claimMovesIdentity(result, peek?.me))
+        window.dispatchEvent(new Event("dungeonbot-auth-changed"));
       setPicked(null);
-      window.dispatchEvent(new Event("dungeonbot-auth-changed"));
+      // Taking back a persona that already has its voiceprint: nothing to record, go straight in.
+      const voiceKnown =
+        !typed &&
+        (seat.voice_ready ||
+          result.seat.voice_ready ||
+          result.seat.voice_enrolled);
+      if (voiceKnown) navigate(`/sessions/${result.session_id}`);
+      else setClaimed(result);
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -82,7 +127,9 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
   if (!token)
     return (
       <section className="panel narrow">
-        <p role="alert">Lien incomplet : scannez à nouveau le QR code de la table.</p>
+        <p role="alert">
+          Lien incomplet : scannez à nouveau le QR code de la table.
+        </p>
       </section>
     );
   if (!peek)
@@ -99,99 +146,164 @@ export function TableJoin({ navigate }: { navigate: (path: string) => void }) {
         claim={claimed}
         onAddPlayer={() => {
           setClaimed(null);
+          setChoice(null);
           void load();
         }}
         onEnter={() => navigate(`/sessions/${peek.session_id}`)}
       />
     );
 
-  const free = peek.seats.filter((seat) => !seat.claimed);
+  const personas = peek.seats;
   const mine = peek.phone;
+  const canCreate = peek.open;
+  const current: Choice =
+    choice ?? (personas.length || !canCreate ? "resume" : "new");
+  const link = `${location.origin}/t#${token}`;
   return (
     <section className="panel narrow table-join">
       <p className="eyebrow">{peek.title}</p>
-      <h1>{mine.length ? "Ajouter un joueur sur ce téléphone" : "Qui êtes-vous ?"}</h1>
+      <h1>Rejoindre la table</h1>
       {mine.length > 0 && (
         <p className="muted">
           Déjà sur ce téléphone :{" "}
-          {mine.map((seat) => seat.player + (seat.character ? ` (${seat.character})` : "")).join(", ")}
+          {mine
+            .map(
+              (seat) =>
+                seat.player + (seat.character ? ` (${seat.character})` : ""),
+            )
+            .join(", ")}
         </p>
       )}
       {error && <p className="alert">{error}</p>}
       {!picked ? (
         <>
-          {peek.open && (
+          {canCreate && personas.length > 0 && (
+            <div className="join-tabs" role="tablist">
+              {(["resume", "new"] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={current === id}
+                  className={current === id ? "" : "subtle"}
+                  onClick={() => setChoice(id)}
+                >
+                  {id === "resume" ? "Reprendre" : "Nouveau"}
+                </button>
+              ))}
+            </div>
+          )}
+          {current === "resume" ? (
+            <>
+              {personas.length > 0 ? (
+                <p className="muted">
+                  Qui êtes-vous ? Vous gardez votre voix déjà enregistrée.
+                </p>
+              ) : (
+                <p>
+                  Personne n’est encore à cette table. Demandez à l’organisateur
+                  de vérifier la liste.
+                </p>
+              )}
+              <div className="seat-choices">
+                {personas.map((seat) => (
+                  <button
+                    key={seat.id}
+                    className="seat-choice"
+                    onClick={() => setPicked(seat)}
+                  >
+                    <strong>
+                      {seat.player}
+                      {seat.role === "gm" ? " · MJ" : ""}
+                    </strong>
+                    <span>
+                      {seat.character ||
+                        (seat.role === "gm" ? "Maître de jeu" : "Joueur")}
+                      {" · "}
+                      {seat.voice_ready || seat.voice_enrolled
+                        ? "✓ voix enregistrée"
+                        : "voix à faire"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
             <form
               className="new-player"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!newPlayer.player.trim()) return;
+                if (!draft.player.trim()) return;
+                const bonus = Number.parseInt(draft.bonus, 10);
                 setPicked({
                   id: NEW_SEAT,
-                  player: newPlayer.player.trim(),
-                  character: newPlayer.character.trim() || null,
-                  role: "player",
+                  player: draft.player.trim(),
+                  character: draft.character.trim() || null,
+                  role: draft.gm ? "gm" : "player",
                   participant_id: null,
                   person_id: null,
                   claimed: false,
                   claimed_at: null,
+                  initiative_bonus: Number.isFinite(bonus) ? bonus : 0,
                 });
               }}
             >
               <label>
                 Ton prénom (joueur)
                 <input
-                  value={newPlayer.player}
+                  value={draft.player}
                   maxLength={100}
                   autoComplete="given-name"
                   autoFocus
                   required
-                  onChange={(e) => setNewPlayer({ ...newPlayer, player: e.target.value })}
+                  onChange={(e) =>
+                    setDraft({ ...draft, player: e.target.value })
+                  }
                 />
               </label>
               <label>
                 Ton personnage
                 <input
-                  value={newPlayer.character}
+                  value={draft.character}
                   maxLength={100}
-                  placeholder="ex. Thorin (vide si tu es MJ)"
-                  onChange={(e) => setNewPlayer({ ...newPlayer, character: e.target.value })}
+                  placeholder="ex. Thorin"
+                  onChange={(e) =>
+                    setDraft({ ...draft, character: e.target.value })
+                  }
                 />
               </label>
-              <button disabled={!newPlayer.player.trim()}>Continuer</button>
+              <label>
+                Bonus d’initiative
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  step={1}
+                  value={draft.bonus}
+                  onChange={(e) =>
+                    setDraft({ ...draft, bonus: e.target.value })
+                  }
+                />
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={draft.gm}
+                  onChange={(e) => setDraft({ ...draft, gm: e.target.checked })}
+                />
+                <span>Je suis le MJ</span>
+              </label>
+              <button disabled={!draft.player.trim()}>Continuer</button>
             </form>
           )}
-          {free.length > 0 && peek.open && <p className="muted">ou choisis une place préparée :</p>}
-          {free.length === 0 && !peek.open && (
-            <p>Toutes les places sont prises. Demandez à l’organisateur de vérifier la liste.</p>
-          )}
-          <div className="seat-choices">
-            {free.map((seat) => (
-              <button key={seat.id} className="seat-choice" onClick={() => setPicked(seat)}>
-                <strong>{seat.player}</strong>
-                <span>{seat.role === "gm" ? "Maître de jeu" : seat.character || "Joueur"}</span>
-              </button>
-            ))}
-          </div>
           {mine.length > 0 && (
-            <button className="subtle" onClick={() => navigate(`/sessions/${peek.session_id}`)}>
+            <button
+              className="subtle"
+              onClick={() => navigate(`/sessions/${peek.session_id}`)}
+            >
               Retour au lobby
             </button>
           )}
-          <details className="muted">
-            <summary>Ma place est marquée prise ?</summary>
-            <p>
-              Si c’est votre téléphone et que la page a été fermée, rouvrez le lien sur le même
-              téléphone : vous retrouverez votre place. Sinon, l’organisateur peut la libérer.
-            </p>
-            {peek.seats
-              .filter((seat) => seat.claimed && localStorage.getItem(resumeKey(seat.id)))
-              .map((seat) => (
-                <button key={seat.id} className="subtle" disabled={busy} onClick={() => claim(seat, [])}>
-                  Reprendre la place de {seat.player}
-                </button>
-              ))}
-          </details>
+          {!addToPhone && <AndroidInstall link={link} />}
         </>
       ) : (
         <ConsentStep
@@ -213,7 +325,7 @@ function ConsentStep({
   onBack,
   onAccept,
 }: {
-  seat: Seat;
+  seat: Picked;
   scopes: Record<string, string>;
   busy: boolean;
   onBack: () => void;
@@ -225,18 +337,24 @@ function ConsentStep({
     <div className="consent-step">
       <h2>
         {seat.player}
-        {seat.character ? ` · ${seat.character}` : seat.role === "gm" ? " · Maître de jeu" : ""}
+        {seat.character
+          ? ` · ${seat.character}`
+          : seat.role === "gm"
+            ? " · Maître de jeu"
+            : ""}
       </h2>
       <p className="muted">
-        Pour jouer à cette table, {seat.player} doit accepter (chacun pour soi, même sur un
-        téléphone partagé) :
+        Pour jouer à cette table, {seat.player} doit accepter (chacun pour soi,
+        même sur un téléphone partagé) :
       </p>
       {Object.entries(scopes).map(([scope, text]) => (
         <label className="check" key={scope}>
           <input
             type="checkbox"
             checked={!!checked[scope]}
-            onChange={(e) => setChecked({ ...checked, [scope]: e.target.checked })}
+            onChange={(e) =>
+              setChecked({ ...checked, [scope]: e.target.checked })
+            }
           />
           <span>
             <strong>{consentLabels[scope] || scope}</strong>
@@ -246,7 +364,10 @@ function ConsentStep({
         </label>
       ))}
       <div className="lobby-invite-actions">
-        <button disabled={!all || busy} onClick={() => onAccept(Object.keys(scopes))}>
+        <button
+          disabled={!all || busy}
+          onClick={() => onAccept(Object.keys(scopes))}
+        >
           C’est moi, continuer
         </button>
         <button className="subtle" onClick={onBack}>
@@ -273,7 +394,9 @@ function VoiceOnboarding({
 }) {
   const query =
     `?session_id=${encodeURIComponent(sessionId)}` +
-    (claim.companion ? `&as_person=${encodeURIComponent(claim.person.id)}` : "");
+    (claim.companion
+      ? `&as_person=${encodeURIComponent(claim.person.id)}`
+      : "");
   const [done, setDone] = useState(false);
   const [attempt, setAttempt] = useState<string | null>(null);
   const [takes, setTakes] = useState(0);
@@ -321,7 +444,9 @@ function VoiceOnboarding({
     // Seat reclaimed after a reload: skip if this person already has a voiceprint.
     api<{ players: Seat[] }>(`/sessions/${sessionId}/phone`)
       .then((data) => {
-        const seat = data.players.find((item) => item.person_id === claim.person.id);
+        const seat = data.players.find(
+          (item) => item.person_id === claim.person.id,
+        );
         if (seat?.voice_enrolled) setDone(true);
       })
       .catch(() => {});
@@ -398,7 +523,9 @@ function VoiceOnboarding({
     setError("");
     setStatus("Vérification de la voix sur le PC de calcul…");
     try {
-      await api(`/voice-profiles/enroll/complete${query}`, "POST", { attempt_id: attempt });
+      await api(`/voice-profiles/enroll/complete${query}`, "POST", {
+        attempt_id: attempt,
+      });
       setDone(true);
       setStatus("");
     } catch (failure) {
@@ -410,20 +537,26 @@ function VoiceOnboarding({
     }
   }
 
-  const who = claim.person.display_name + (claim.seat.character ? ` (${claim.seat.character})` : "");
+  const who =
+    claim.person.display_name +
+    (claim.seat.character ? ` (${claim.seat.character})` : "");
   return (
     <section className="panel narrow table-join">
       <p className="eyebrow">EMPREINTE VOCALE</p>
       <h1>{who}</h1>
       {done ? (
         <>
-          <p role="status">✓ Voix enregistrée. {claim.person.display_name} est prêt.</p>
+          <p role="status">
+            ✓ Voix enregistrée. {claim.person.display_name} est prêt.
+          </p>
           <p className="muted">
-            Un autre joueur utilise ce téléphone ? Ajoutez-le maintenant, il fera aussi son
-            empreinte.
+            Un autre joueur utilise ce téléphone ? Ajoutez-le maintenant, il
+            fera aussi son empreinte.
           </p>
           <div className="lobby-invite-actions">
-            <button onClick={onAddPlayer}>+ Ajouter un joueur sur ce téléphone</button>
+            <button onClick={onAddPlayer}>
+              + Ajouter un joueur sur ce téléphone
+            </button>
             <button className="subtle" onClick={onEnter}>
               Entrer dans le lobby
             </button>
@@ -432,24 +565,29 @@ function VoiceOnboarding({
       ) : (
         <>
           <p>
-            {claim.companion ? `Passez le téléphone à ${claim.person.display_name}. ` : ""}
-            Lisez à voix haute, téléphone à 30-50 cm, sans que les autres parlent ({TAKES} prises de{" "}
-            {TAKE_SECONDS} s) :
+            {claim.companion
+              ? `Passez le téléphone à ${claim.person.display_name}. `
+              : ""}
+            Lisez à voix haute, téléphone à 30-50 cm, sans que les autres
+            parlent ({TAKES} prises de {TAKE_SECONDS} s) :
           </p>
           <blockquote>
-            « La vieille porte s’ouvre sur un escalier de pierre. Je demande à mes compagnons
-            s’ils ont aperçu la lumière au fond du couloir. » Puis présentez librement votre
-            personnage.
+            « La vieille porte s’ouvre sur un escalier de pierre. Je demande à
+            mes compagnons s’ils ont aperçu la lumière au fond du couloir. »
+            Puis présentez librement votre personnage.
           </blockquote>
           <p role="status">
-            Prise {Math.min(takes + (recording || uploading ? 1 : 0), TAKES)}/{TAKES}
+            Prise {Math.min(takes + (recording || uploading ? 1 : 0), TAKES)}/
+            {TAKES}
             {recording ? ` · ${seconds.toFixed(1)} s` : ""}
             {uploading ? " · envoi…" : ""}
           </p>
           <progress max={TAKE_SECONDS} value={recording ? seconds : 0} />
           <div className="lobby-invite-actions">
             {recording ? (
-              <button onClick={() => stopRef.current?.()}>Terminer la prise</button>
+              <button onClick={() => stopRef.current?.()}>
+                Terminer la prise
+              </button>
             ) : uploading ? (
               <button disabled>Envoi de la prise…</button>
             ) : pending.current ? (

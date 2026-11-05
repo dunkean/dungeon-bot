@@ -1,15 +1,29 @@
 import asyncio
 from datetime import timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from . import models as m
+from .domain import seat_people
 from .privacy import erase_session
 from .security import now
 
 
+async def seated_in_open_lobbies(db) -> set[str]:
+    """People holding a seat in a lobby that has not ended: a persona can be taken back at any time."""
+    rows = (await db.scalars(select(m.Session.settings_json).where(m.Session.status != "ENDED"))).all()
+    return {person_id for settings in rows for person_id in seat_people(settings)}
+
+
 async def purge_expired(db, guest_ttl_hours=24):
     current = now()
+    seated = await seated_in_open_lobbies(db)
+    if seated:
+        # The expiry stays a real bound, renewed at each pass: once the lobby ends (or the seat is
+        # released) nothing renews it and the person falls back to the rules below.
+        await db.execute(update(m.VoiceProfile).where(
+            m.VoiceProfile.person_id.in_(seated), m.VoiceProfile.expires_at.is_not(None),
+        ).values(expires_at=current + timedelta(hours=guest_ttl_hours)).execution_options(synchronize_session=False))
     expired_people = list((await db.scalars(select(m.VoiceProfile.person_id).where(m.VoiceProfile.expires_at <= current))).all())
     for person_id in sorted(set(expired_people)):
         db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": person_id}))
@@ -39,6 +53,8 @@ async def purge_expired(db, guest_ttl_hours=24):
         )
     ).all()
     for person in guest_people:
+        if person.id in seated:
+            continue
         if await db.scalar(select(m.VoiceProfile.id).where(m.VoiceProfile.person_id == person.id)):
             db.add(m.WorkerCommand(payload_json={"action": "revoke_person", "person_id": person.id}))
         await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person.id))

@@ -60,12 +60,17 @@ async def personal_export(request: Request, db: DB, actor: Actor):
     participants = list((await db.scalars(select(m.SessionParticipant).where(m.SessionParticipant.person_id == actor.person.id))).all())
     utterances = list((await db.scalars(select(m.Utterance).where(m.Utterance.person_id == actor.person.id))).all())
     from .assistant_data import memory_json
+    from .chat import messages_json
     from .knowledge import job_json
     from .messages import message_json
     messages = (await db.scalars(select(m.PrivateMessage).where(or_(
         m.PrivateMessage.sender_person_id == actor.person.id,
         m.PrivateMessage.recipient_person_id == actor.person.id,
     )).order_by(m.PrivateMessage.created_at, m.PrivateMessage.id))).all()
+    chat = (await db.scalars(select(m.ChatMessage).where(or_(
+        m.ChatMessage.sender_person_id == actor.person.id,
+        m.ChatMessage.id.in_(select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id == actor.person.id))),
+    ).order_by(m.ChatMessage.session_id, m.ChatMessage.seq))).all()
     content = {
         "schema_version": 1, "person": person_json(actor.person),
         "account": {"email": actor.user.email, "created_at": actor.user.created_at.isoformat()} if actor.user else None,
@@ -74,6 +79,7 @@ async def personal_export(request: Request, db: DB, actor: Actor):
             "legal_text_hash": row.legal_text_hash} for row in consents],
         "voice_profiles": voices,
         "private_messages": [message_json(row) for row in messages],
+        "chat_messages": await messages_json(db, chat),
         "private_agent_questions": [job_json(row) for row in (await db.scalars(select(m.KnowledgeJob).where(
             m.KnowledgeJob.person_id == actor.person.id, m.KnowledgeJob.visibility == "private")
             .order_by(m.KnowledgeJob.created_at, m.KnowledgeJob.id))).all()],

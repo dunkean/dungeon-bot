@@ -8,7 +8,7 @@ import asyncio
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from . import models as m
 from .domain import append_event, lock_session
@@ -105,6 +105,48 @@ def redact_json(value, targets):
     return None if isinstance(value, str) and value in targets else value
 
 
+async def scrub_lobby(db, person_id, sessions):
+    """What the foreign keys cannot reach: the person's seat and sheet (settings_json), the whispers
+    only they received, and their line in the initiative results shown to others."""
+    for session_id in sessions:
+        session = await lock_session(db, session_id)
+        settings = dict(session.settings_json or {})
+        seats = [dict(seat) for seat in settings.get("table_seats") or [] if seat.get("person_id") != person_id]
+        for seat in seats:
+            if seat.get("phone_holder") == person_id:
+                seat.pop("phone_holder")
+                seat.pop("holder_speaks_as", None)
+        sheets = {key: value for key, value in (settings.get("person_sheets") or {}).items() if key != person_id}
+        if "table_seats" in settings:
+            settings["table_seats"] = seats
+        if "person_sheets" in settings:
+            settings["person_sheets"] = sheets
+        session.settings_json = settings
+        await append_event(db, session_id, "roster.changed", {}, f"roster:{m.uid()}")
+    received = select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id == person_id)
+    alone = select(m.ChatRecipient.message_id).group_by(m.ChatRecipient.message_id).having(func.count() == 1)
+    await db.execute(delete(m.ChatMessage).where(m.ChatMessage.id.in_(received), m.ChatMessage.id.in_(alone)))
+    results = await db.stream_scalars(select(m.ChatMessage).where(
+        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind == "init"))
+    async for row in results:
+        order = (row.data_json or {}).get("order") or []
+        kept = [entry for entry in order if entry.get("person_id") != person_id]
+        if len(kept) != len(order):
+            row.data_json = {**row.data_json, "order": kept}
+            row.body = "Initiative : " + ", ".join(f"{entry['name']} {entry['total']}" for entry in kept)
+
+
+async def purge_chat_answers(db, sessions):
+    """A chat answer repeats its question: it goes with the job erased along with its utterance."""
+    rows = (await db.scalars(select(m.ChatMessage).where(
+        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind == "rule_answer"))).all()
+    jobs = {str(row.data_json.get("job_id")) for row in rows if row.data_json}
+    known = set((await db.scalars(select(m.KnowledgeJob.id).where(m.KnowledgeJob.id.in_(jobs)))).all()) if jobs else set()
+    gone = [row.id for row in rows if str((row.data_json or {}).get("job_id")) not in known]
+    if gone:
+        await db.execute(delete(m.ChatMessage).where(m.ChatMessage.id.in_(gone)))
+
+
 async def erase_person(db, person_id, user_id=None, *, restoring=False):
     await lock_person(db, person_id)
     from .assistant_data import purge_material
@@ -124,6 +166,7 @@ async def erase_person(db, person_id, user_id=None, *, restoring=False):
         targets.add(user_id)
     await remember_erasure(db, "person", [person_id])
     await erase_material(db, streams, utterance_ids, sessions, targets, user_id, person_ids=[person_id])
+    await scrub_lobby(db, person_id, sessions)
     await db.execute(delete(m.CharacterSheet).where(m.CharacterSheet.character_id.in_(
         select(m.Character.id).where(m.Character.owner_person_id == person_id))))
     await db.execute(delete(m.VoiceProfile).where(m.VoiceProfile.person_id == person_id))
@@ -158,6 +201,7 @@ async def erase_material(db, streams, utterance_ids, sessions, targets=(), user_
 
         await purge_material(db, utterance_ids, sessions)
         await db.execute(delete(m.Utterance).where(m.Utterance.id.in_(utterance_ids)))
+        await purge_chat_answers(db, sessions)
     if streams:
         await db.execute(delete(m.CaptureDevice).where(m.CaptureDevice.id.in_(streams)))
     # Preserve sequence/idempotency, erase payloads which carried these records.

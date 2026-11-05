@@ -23,9 +23,25 @@ supprime ces données, y compris dans la vue MD. Ils suivent aussi la suppressio
 partie et sa rétention de chronique. Les cinquante dernières questions privées sont
 consultables dans le lobby ; leur conservation en base n’est pas limitée à cette vue.
 
+## Chat du lobby
+
+Les messages du chat sont conservés en base (`chat_messages`, `chat_recipients`) avec leur auteur, l’heure et leurs destinataires. Un message commençant par `@Nom` n’est visible que de son expéditeur et de ses destinataires, y compris face aux MD et à l’organisateur. Les joueurs installés sur le même téléphone partagent cet écran : un message privé adressé à l’un d’eux s’affiche sur ce téléphone. Le texte n’entre jamais dans le journal partagé : l’événement `chat.message` ne porte que l’identifiant du message, ce qui révèle à chacun qu’un message existe, pas son contenu ni ses destinataires.
+
+Les réponses de l’agent aux questions de table sont recopiées dans le chat pour toute la table, avec le nom de la personne qui a posé la question. Les questions privées restent hors du chat.
+
+Le chat est exclu des exports de chronique et du contexte de l’assistant. L’export personnel inclut les messages écrits et les messages privés reçus. L’effacement d’une personne supprime ce qu’elle a écrit, les réponses à ses questions, les messages privés dont elle était l’unique destinataire, sa ligne dans les résultats d’initiative et sa place à la table ; un message privé à plusieurs personnes reste visible des autres, sans elle. Un texte d’un autre participant qui la citerait n’est pas réécrit. Le chat suit la suppression de la partie et sa rétention de chronique.
+
+Les jets de sauvegarde et la liste de PNJ d’une fiche ne sont servis qu’à sa personne (et aux joueurs de son téléphone), au MJ assis à la table et aux organisateurs. Les noms de PNJ deviennent publics au lancement de `/init`.
+
+## Reprendre un personnage
+
+Le lien de table suffit pour reprendre un personnage invité, même tenu par un autre appareil : le propriétaire du lobby a choisi cette simplicité. Reprendre ajoute une connexion : un personnage peut être connecté depuis plusieurs appareils à la fois, chacun avec son propre microphone, et tous alimentent la même personne, avec son empreinte vocale et ses consentements. L’utilisateur du nouvel appareil n’a pas à consentir de nouveau, et les appareils déjà connectés le restent : aucun n’est prévenu ni déconnecté. Qui détient le lien peut donc, en prenant un personnage invité, lire ses messages privés, télécharger son export personnel (empreinte comprise) et l’effacer : ce lien se partage comme une clé de la table, et se renouvelle depuis le lobby. Un compte qui reprend un personnage invité garde sa connexion, et son microphone reste enregistré à son nom : c’est lui qui consent, et ces consentements sont enregistrés pour son compte. Un personnage lié à un compte ne peut pas être repris ainsi, car il porte les droits et les données de ce compte. Un joueur ajouté à un téléphone (« Ajouter un joueur ») y reste rattaché sans changer l’identité du téléphone.
+
+Quitter une place (`POST /sessions/{id}/seats/{seat}/leave`) ne touche ni à l’empreinte vocale ni aux consentements. Un invité qui quitte déconnecte seulement cet appareil : le personnage reste assis et sa voix reste protégée par la règle des personnages assis. Un compte qui quitte sa place n’est plus un locuteur et retrouve son empreinte à sa prochaine place ; ses microphones s’arrêtent, sur toutes ses connexions. En revanche, une place libérée par l’organisateur n’est plus protégée : l’empreinte de cet invité suit alors la purge normale.
+
 ## Parcours individuels
 
-`GET /api/v1/me/export` télécharge l'identité, les consentements, les références vocales personnelles (embeddings et éventuels extraits PCM) et les répliques attribuées à cette personne. Aucun mot de passe, jeton, secret de chiffrement ou profil d'autrui n'est exporté. Les enregistrements de micros mélangés ne sont pas inclus. Une réplique UNKNOWN ne peut pas être attribuée personnellement avec certitude.
+`GET /api/v1/me/export` télécharge l'identité, les consentements, les références vocales personnelles (embeddings et éventuels extraits PCM), les répliques attribuées à cette personne et ses messages (voir plus haut). Aucun mot de passe, jeton, secret de chiffrement ou profil d'autrui n'est exporté. Les enregistrements de micros mélangés ne sont pas inclus. Une réplique UNKNOWN ne peut pas être attribuée personnellement avec certitude.
 
 `GET /api/v1/me/deletion-preview` affiche la portée de l'effacement. `DELETE /api/v1/me` exige la confirmation `SUPPRIMER` ; un compte inscrit doit fournir son mot de passe actuel. CSRF et Origin restent obligatoires. Un invité peut effacer son identité sans compte.
 
@@ -48,11 +64,12 @@ Un événement `privacy.erased` force les autres navigateurs autorisés à recha
 ## Durées techniques
 
 - Audio brut de partie : OFF par défaut ; seulement en mémoire pendant la capture.
-- Queue VM : au plus deux secondes de PCM ; queue worker bornée par `QUEUE_FRAMES`.
+- Queue VM : au plus 1 500 trames par microphone (30 s de PCM en trames de 20 ms), en mémoire seulement ; queue worker bornée par `QUEUE_FRAMES`. Après une coupure, un client peut renvoyer jusqu'à 30 s d'audio déjà capturé. La VM écarte tout ce qui a été capté pendant une pause de partie ou avant son démarrage, ainsi que ce qui a déjà été transmis.
 - Tour de parole worker : `MAX_TURN_SECONDS` (20 s par défaut). Après finalisation, waveform/embedding de fusion gardés en RAM au plus `FUSION_FINALIZE_RETENTION_SECONDS` (15 s par défaut, plafond 30 s), puis purgés par le job chaque seconde. Ce délai permet les finalisations concurrentes ; `FUSION_WINDOW_MS` (2 s) limite séparément l'écart temporel entre segments comparés. L'effacement d'une personne/session purge immédiatement les caches concernés.
 - Bridge Qwen optionnel : une seule prise par connexion, au plus 25 s, buffers d'état libérés à la fermeture. Cache multimodal et cache de préfixe vLLM désactivés pour éviter leur réutilisation entre prises. Les allocations physiques CPU/GPU ne sont pas une garantie d'effacement sécurisé de la mémoire par l'OS/pilote.
 - Extraits de référence : opt-in séparé ; `VOICE_SAMPLE_DAYS` (7 jours par défaut).
 - Profils invités et connexion invitée : `GUEST_TTL_HOURS` (24 h par défaut). L'expiration invalide aussi les candidats du worker.
+- Exception des personnages assis : tant qu'un invité occupe une place d'un lobby non terminé, le job de rétention repousse à chaque passage l'expiration de son profil vocal de `GUEST_TTL_HOURS`, et ne supprime ni ce profil ni ses enrôlements en cours, pour qu'il puisse reprendre son personnage avec sa voix. Cela vaut pour toute la vie du lobby, sans plafond : un lobby oublié garde ces empreintes jusqu'à sa fin ou sa suppression. Dès que la partie est terminée ou la place libérée, plus rien ne prolonge le profil : il est purgé comme les autres, au plus tard `GUEST_TTL_HOURS` après le dernier passage. Le retrait du consentement et l'effacement s'appliquent immédiatement, assis ou non. La connexion invitée garde sa durée de 24 h ; passé ce délai, l'appareil rouvre le lien de table pour reprendre son personnage.
 - Audio de partie conservé : durée de session de 1 à 30 jours, avec consentement de chacun ; purge explicite disponible.
 - Chronique : `transcript_retention_days` de la session ; sans durée configurée, conservation jusqu'à suppression explicite.
 - Job de rétention : `RETENTION_INTERVAL_SECONDS` (une heure par défaut). Un matériau expiré peut attendre ce job avant l'effacement physique en base ; l'accès audio vérifie aussi l'expiration.
