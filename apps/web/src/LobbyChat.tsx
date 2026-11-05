@@ -1180,6 +1180,20 @@ export function LobbyChat({
                     {sendError || capture.warning}
                   </p>
                 )}
+                {s.status === "PAUSED" ? (
+                  <p className="lc-notice" role="status">
+                    Partie en pause : rien n’est enregistré.
+                  </p>
+                ) : (
+                  s.status !== "LIVE" &&
+                  !ended && (
+                    <p className="lc-notice" role="status">
+                      {admin
+                        ? "La partie n’est pas lancée : touchez « Lancer » pour démarrer l’enregistrement."
+                        : "La partie n’est pas lancée : votre micro démarrera quand l’organisateur la lancera."}
+                    </p>
+                  )
+                )}
                 <form className="lc-form" onSubmit={submit}>
                   {canRecord && (
                     <button

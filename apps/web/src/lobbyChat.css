@@ -861,3 +861,10 @@ html.lobby-chat-open body {
   min-height: 18px;
   flex: none;
 }
+
+.lc-notice {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 14px;
+  color: #f0c674;
+}
