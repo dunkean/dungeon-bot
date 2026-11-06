@@ -79,7 +79,7 @@ const STATUS: Record<string, string> = {
   STOPPING: "Arrêt en cours…",
   ENDED: "Arrêtée",
 };
-type Tab = "chat" | "raw" | "clean";
+type Tab = "chat" | "raw" | "clean" | "recap";
 
 /* ---------- data ---------- */
 
@@ -788,6 +788,74 @@ function MemberEditor({
 
 /* ---------- transcription panes (admin) ---------- */
 
+type Recap = {
+  status: string;
+  summary?: { id: string; text: string }[];
+};
+
+/** The session summary, the same one the assistant keeps: extracts of the transcript, no paid model. */
+function RecapPane({ sessionId }: { sessionId: string }) {
+  const client = useQueryClient();
+  const key = ["lobby-recap", sessionId];
+  const state = useQuery({
+    queryKey: key,
+    queryFn: () =>
+      api<{ recap: Recap | null }>(`/sessions/${sessionId}/copilot`),
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function generate() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/sessions/${sessionId}/copilot/recap`, "POST");
+      await client.invalidateQueries({ queryKey: key });
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const recap = state.data?.recap;
+  const lines = recap?.summary ?? [];
+  return (
+    <section className="lc-pane" aria-label="Résumé">
+      <div className="lc-list">
+        <button
+          type="button"
+          className="lc-btn"
+          disabled={busy}
+          onClick={() => void generate()}
+        >
+          {busy
+            ? "Génération…"
+            : recap
+              ? "Refaire le résumé"
+              : "Faire le résumé"}
+        </button>
+        {(error || state.isError) && (
+          <p className="lc-error" role="alert">
+            {error || "Résumé indisponible pour le moment."}
+          </p>
+        )}
+        {recap?.status === "stale" && (
+          <p className="lc-notice">
+            Ce résumé n’est plus à jour : refaites-le.
+          </p>
+        )}
+        {state.isSuccess && recap?.status !== "stale" && !lines.length && (
+          <p className="lc-empty">Aucun résumé pour l’instant.</p>
+        )}
+        {lines.map((line) => (
+          <p key={line.id} className="lc-msg say">
+            <span className="lc-text">{line.text}</span>
+          </p>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function TranscriptPane({
   mode,
   utterances,
@@ -1129,6 +1197,7 @@ export function LobbyChat({
     ["chat", "Chat", "Chat"],
     ["raw", "Transcription brute", "Brute"],
     ["clean", "Transcription corrigée", "Corrigée"],
+    ["recap", "Résumé", "Résumé"],
   ];
 
   return (
@@ -1470,6 +1539,9 @@ export function LobbyChat({
                 </form>
               </div>
             </section>
+          )}
+          {admin && tab === "recap" && !splitOn && (
+            <RecapPane sessionId={s.id} />
           )}
           {showRaw && (
             <TranscriptPane
