@@ -16,7 +16,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api, type Session, type Utterance } from "./api";
 import type { Seat } from "./TableSeats";
-import { STOP_CONFIRM, TableJoin, tableLinkKey } from "./TableJoin";
+import {
+  STOP_CONFIRM,
+  TableJoin,
+  tableLinkKey,
+  voiceDeclinedKey,
+  VoiceOnboarding,
+} from "./TableJoin";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { AndroidInstall } from "./AndroidInstall";
 import { isDiscarded } from "./tableTypes";
@@ -33,6 +39,7 @@ import {
   keepPicks,
   leadMentions,
   isNearBottom,
+  managesAsPlayer,
   MIC_BADGE,
   mentionNames,
   mergeMessages,
@@ -54,6 +61,10 @@ import {
   type SaveKey,
   type Stream,
 } from "./lobbyChatLogic";
+
+const PLAYER_VIEW_KEY = "dungeonbot.player-view";
+// Table tests: the lobby is the whole product, so nothing on this screen leads out of it.
+const LOBBY_ONLY: boolean = true;
 import "./lobbyChat.css";
 
 const QRCodeSVG = lazy(() =>
@@ -926,12 +937,25 @@ export function LobbyChat({
   const ownSeat = members.find(
     (m) => m.person_id === selfId && !m.seat_id.startsWith("p-"),
   );
+  // Chosen per device: an organiser who plays can keep the player page on a phone, the
+  // organiser page on a PC. It changes this screen only, never the rights of the account.
+  const [wantsPlayerView, setWantsPlayerView] = useState(
+    () => localStorage.getItem(PLAYER_VIEW_KEY) === "1",
+  );
+  const asPlayer = managesAsPlayer(s.can_manage, !!ownSeat, wantsPlayerView);
+  function switchView() {
+    const next = !asPlayer;
+    if (next) localStorage.setItem(PLAYER_VIEW_KEY, "1");
+    else localStorage.removeItem(PLAYER_VIEW_KEY);
+    setWantsPlayerView(next);
+  }
   const gmView =
-    !!roster.data?.manager ||
-    members.some((m) => m.person_id === selfId && m.role === "gm");
+    !asPlayer &&
+    (!!roster.data?.manager ||
+      members.some((m) => m.person_id === selfId && m.role === "gm"));
   // Only capture stops: the lobby stays open, and the organiser can restart it.
   const stopped = ["STOPPING", "ENDED"].includes(s.status);
-  const admin = s.can_manage;
+  const admin = s.can_manage && !asPlayer;
 
   const [tab, setTab] = useState<Tab>("chat");
   const [split, setSplit] = useState(false);
@@ -967,15 +991,15 @@ export function LobbyChat({
   const picked = useRef<string[]>([]); // names chosen from the list, for the line being written
   const popover = useRef<HTMLDivElement | null>(null);
   const splitOn = admin && wide && split;
-  const showChat = tab === "chat" || splitOn;
+  const showChat = !admin || tab === "chat" || splitOn;
   const sticky = useStickyScroll(chat.messages.length, showChat);
 
   useEffect(() => {
-    if (!admin) return;
+    if (!s.can_manage) return;
     api<{ url: string }>(`/sessions/${s.id}/seat-link`, "POST")
       .then((reply) => setLink(reply.url))
       .catch(() => {});
-  }, [s.id, admin]);
+  }, [s.id, s.can_manage]);
 
   useEffect(() => {
     if (!showLink) return;
@@ -1015,13 +1039,28 @@ export function LobbyChat({
     });
   const ownCut = members.some((m) => m.person_id === selfId && m.mic === "cut");
   const canSpeak = !!s.own_participant_id;
-  // Only seated people are recorded: a lobby owner without a seat runs the table, no microphone.
-  const canRecord = canSpeak && !!ownSeat && !stopped;
+  // Seated people are the speakers. A lobby owner without a seat can still add a microphone: the
+  // server keeps it as an extra source, attributed to nobody.
+  const canRecord = canSpeak && (!!ownSeat || s.can_manage) && !stopped;
   const seatKnown = !!roster.data;
+  const wasSeated = useRef(false);
   useEffect(() => {
+    if (!seatKnown) return;
     // Left the table, maybe from another connection: nothing may keep recording this person.
-    if (seatKnown && !ownSeat) onMicStop();
+    // Only the leaving counts for an owner, whose microphone may be running without a seat.
+    if (!ownSeat && (!s.can_manage || wasSeated.current)) onMicStop();
+    wasSeated.current = !!ownSeat;
   }, [seatKnown, !!ownSeat]);
+  // A seated person without a voiceprint is asked on arrival, once: they may say no.
+  const [voiceAnswered, setVoiceAnswered] = useState(false);
+  const askVoice =
+    !voiceAnswered &&
+    !adding &&
+    gpuReady &&
+    !stopped &&
+    !!ownSeat &&
+    !ownSeat.voice_ready &&
+    !localStorage.getItem(voiceDeclinedKey(s.id, selfId));
 
   async function start() {
     // One click: make this phone's microphone ready if needed, then start.
@@ -1034,7 +1073,7 @@ export function LobbyChat({
       } catch (failure) {
         if (/microphone/i.test((failure as Error).message))
           throw new Error(
-            "Aucun micro actif : sur au moins un téléphone, touchez le bouton micro.",
+            "Aucun micro actif : sur au moins un appareil, touchez le bouton micro.",
           );
         throw failure;
       }
@@ -1081,8 +1120,8 @@ export function LobbyChat({
   const hints = commandHints(text, gmView);
   const level = Math.min(1, capture.level / 0.3);
   const micState = !micOn ? "off" : muted ? "muted" : "on";
-  const showRaw = tab === "raw" || splitOn;
-  const showClean = tab === "clean" || splitOn;
+  const showRaw = admin && (tab === "raw" || splitOn);
+  const showClean = admin && (tab === "clean" || splitOn);
   const tabs: [Tab, string, string][] = [
     ["chat", "Chat", "Chat"],
     ["raw", "Transcription brute", "Brute"],
@@ -1174,15 +1213,35 @@ export function LobbyChat({
                   {showLink && <LinkPopover link={link} />}
                 </div>
               )}
-              <button
-                type="button"
-                className="lc-btn ghost"
-                onClick={onFull}
-                title="Vue complète (console, réglages)"
-              >
-                ⚙<span className="lc-long"> Vue complète</span>
-              </button>
+              {!LOBBY_ONLY && (
+                <button
+                  type="button"
+                  className="lc-btn ghost"
+                  onClick={onFull}
+                  title="Vue complète (console, réglages)"
+                >
+                  ⚙<span className="lc-long"> Vue complète</span>
+                </button>
+              )}
             </>
+          )}
+          {s.can_manage && ownSeat && (
+            <button
+              type="button"
+              className="lc-btn ghost"
+              onClick={switchView}
+              aria-label={asPlayer ? "Vue organisateur" : "Vue joueur"}
+              title={
+                asPlayer
+                  ? "Afficher la page organisateur sur cet appareil"
+                  : "Afficher la page joueur sur cet appareil"
+              }
+            >
+              {asPlayer ? "👑" : "🎲"}
+              <span className="lc-long">
+                {asPlayer ? " Vue organisateur" : " Vue joueur"}
+              </span>
+            </button>
           )}
           <button
             type="button"
@@ -1340,7 +1399,9 @@ export function LobbyChat({
                         micNeedsTap
                           ? "Touchez pour réactiver votre micro"
                           : micState === "off"
-                            ? "Activer mon micro"
+                            ? ownSeat
+                              ? "Activer mon micro"
+                              : "Ajouter ce micro comme source, attribuée à personne"
                             : micState === "on"
                               ? "Micro actif : toucher pour le couper"
                               : "Micro en pause : toucher pour le reprendre"
@@ -1483,9 +1544,34 @@ export function LobbyChat({
           </button>
           {/* Over the lobby, not a page change: the running microphone must not stop. */}
           <TableJoin
-            navigate={() => setAdding(null)}
+            navigate={() => {
+              if (adding === "self") setVoiceAnswered(true); // the join just asked
+              setAdding(null);
+            }}
             linkToken={link.split("#")[1]}
             addToPhone={adding === "other"}
+          />
+        </div>
+      )}
+
+      {askVoice && ownSeat && (
+        <div
+          className="lc-join"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Empreinte vocale"
+        >
+          <VoiceOnboarding
+            sessionId={s.id}
+            claim={{
+              person: { id: selfId, display_name: ownSeat.player },
+              seat: { character: ownSeat.character },
+              companion: false,
+            }}
+            onEnter={() => {
+              setVoiceAnswered(true);
+              void queries.invalidateQueries({ queryKey: ["roster", s.id] });
+            }}
           />
         </div>
       )}

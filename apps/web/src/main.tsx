@@ -1151,9 +1151,9 @@ function SessionPage({
     refetchInterval: 5000,
   });
   const [workspace, setWorkspace] = useState<WorkspaceArea>("play");
-  // Table-link lobbies open on the lobby chat; the admin's "Vue complète" keeps the full lobby.
+  // Table-link lobbies open on the lobby chat; only ?console opens the full page (calibration, tuning).
   const [simple, setSimple] = useState(
-    () => localStorage.getItem("dungeonbot.full-view") !== "1",
+    () => !new URLSearchParams(location.search).has("console"),
   );
   const [joining, setJoining] = useState(
     () => new URLSearchParams(location.search).get("setup") === "1",
@@ -1378,22 +1378,13 @@ function SessionPage({
           mic.current?.pause();
           setDeviceId(null);
         }}
-        onFull={() => {
-          localStorage.setItem("dungeonbot.full-view", "1");
-          setSimple(false);
-        }}
+        onFull={() => setSimple(false)}
       />
     );
   return (
     <>
       {tableMode && (
-        <button
-          className="text-button"
-          onClick={() => {
-            localStorage.removeItem("dungeonbot.full-view");
-            setSimple(true);
-          }}
-        >
+        <button className="text-button" onClick={() => setSimple(true)}>
           ← Vue simple
         </button>
       )}

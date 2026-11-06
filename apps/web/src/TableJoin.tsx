@@ -41,6 +41,15 @@ type Claim = {
   companion: boolean;
   resume: string | null;
 };
+/** The fields the voice step needs: it also opens over the lobby, without a fresh claim. */
+type VoiceClaim = {
+  person: Pick<Person, "id" | "display_name">;
+  seat: Pick<Persona, "character">;
+  companion: boolean;
+};
+/** Set when this person said no to the voiceprint: this device stops asking in this lobby. */
+export const voiceDeclinedKey = (sessionId: string, personId: string) =>
+  `dungeonbot.voice-declined:${sessionId}:${personId}`;
 export const tableLinkKey = (sessionId: string) =>
   `dungeonbot.table-link:${sessionId}`;
 const tableSeatKey = (sessionId: string) =>
@@ -380,15 +389,15 @@ export function TableJoin({
 const TAKE_SECONDS = 10;
 const TAKES = 3;
 
-function VoiceOnboarding({
+export function VoiceOnboarding({
   sessionId,
   claim,
   onAddPlayer,
   onEnter,
 }: {
   sessionId: string;
-  claim: Claim;
-  onAddPlayer: () => void;
+  claim: VoiceClaim;
+  onAddPlayer?: () => void;
   onEnter: () => void;
 }) {
   const query =
@@ -403,7 +412,6 @@ function VoiceOnboarding({
   const [recording, setRecording] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [failures, setFailures] = useState(0);
   const stopRef = useRef<((discard?: boolean) => void) | null>(null);
   // Last take kept until the server confirms it (mobile uploads can fail or be slow).
   const pending = useRef<{ attempt: string; pcm: ArrayBuffer } | null>(null);
@@ -529,11 +537,15 @@ function VoiceOnboarding({
       setStatus("");
     } catch (failure) {
       setStatus("");
-      setFailures((n) => n + 1);
       setError((failure as Error).message + " — recommencez les prises.");
       setAttempt(null);
       setTakes(0);
     }
+  }
+
+  function decline() {
+    localStorage.setItem(voiceDeclinedKey(sessionId, claim.person.id), "1");
+    onEnter();
   }
 
   const who =
@@ -548,14 +560,18 @@ function VoiceOnboarding({
           <p role="status">
             ✓ Voix enregistrée. {claim.person.display_name} est prêt.
           </p>
-          <p className="muted">
-            Un autre joueur utilise ce téléphone ? Ajoutez-le maintenant, il
-            fera aussi son empreinte.
-          </p>
+          {onAddPlayer && (
+            <p className="muted">
+              Un autre joueur utilise ce téléphone ? Ajoutez-le maintenant, il
+              fera aussi son empreinte.
+            </p>
+          )}
           <div className="lobby-invite-actions">
-            <button onClick={onAddPlayer}>
-              + Ajouter un joueur sur ce téléphone
-            </button>
+            {onAddPlayer && (
+              <button onClick={onAddPlayer}>
+                + Ajouter un joueur sur ce téléphone
+              </button>
+            )}
             <button className="subtle" onClick={onEnter}>
               Entrer dans le lobby
             </button>
@@ -603,13 +619,10 @@ function VoiceOnboarding({
           </div>
           {status && <p role="status">{status}</p>}
           {error && <p className="alert">{error}</p>}
-          {failures > 0 && (
-            <details className="muted">
-              <summary>Ça ne passe pas ?</summary>
-              <button className="subtle" onClick={onEnter}>
-                Entrer quand même sans empreinte (reconnaissance moins bonne)
-              </button>
-            </details>
+          {!recording && !uploading && (
+            <button className="subtle" onClick={decline}>
+              Non, continuer sans empreinte (reconnaissance moins bonne)
+            </button>
           )}
         </>
       )}

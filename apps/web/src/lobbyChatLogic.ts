@@ -529,3 +529,12 @@ export function offsetClock(ms: number): string {
     ? `${hours}:${pad(minutes)}:${pad(seconds)}`
     : `${pad(minutes)}:${pad(seconds)}`;
 }
+
+/** True when an organiser shows the player page on this device: only someone seated has one. */
+export function managesAsPlayer(
+  canManage: boolean,
+  seated: boolean,
+  wanted: boolean,
+): boolean {
+  return canManage && seated && wanted;
+}

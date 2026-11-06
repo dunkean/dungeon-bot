@@ -7,6 +7,7 @@ import {
   initRows,
   insertMention,
   keepPicks,
+  managesAsPlayer,
   leadMentions,
   claimMovesIdentity,
   isNearBottom,
@@ -389,5 +390,18 @@ describe("connectionBadges", () => {
     expect(connectionBadges({ added: false, host: null, clients: [] })).toEqual(
       [],
     );
+  });
+});
+
+describe("managesAsPlayer", () => {
+  it("gives a seated organiser the player page when asked", () => {
+    expect(managesAsPlayer(true, true, true)).toBe(true);
+    expect(managesAsPlayer(true, true, false)).toBe(false);
+  });
+  it("keeps the organiser page for an organiser without a seat", () => {
+    expect(managesAsPlayer(true, false, true)).toBe(false);
+  });
+  it("does not apply to a plain player", () => {
+    expect(managesAsPlayer(false, true, true)).toBe(false);
   });
 });
