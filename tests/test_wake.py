@@ -93,6 +93,17 @@ def test_an_address_asks_a_rule(line, question):
     assert parse_wake(line) == WakeCall("rule", question)
 
 
+@pytest.mark.parametrize("line", ["Merlin donne moi la règle du camouflage", "Merlin dis-moi la règle",
+                                  "Merlin rappelle moi les règles du camouflage", "Merlin explique la règle"])
+def test_an_order_for_a_rule_needs_no_pause(line):
+    assert parse_wake(line).kind == "rule"
+
+
+@pytest.mark.parametrize("line", ["Merlin donne moi ton épée", "Merlin dis bonjour", "Merlin montre la carte"])
+def test_any_other_order_without_a_pause_is_table_talk(line):
+    assert parse_wake(line) is None
+
+
 @pytest.mark.parametrize("line", ["Merlin", "Merlain", "Merlaine", "MERLIN", "Mèrlin", "Mer-lin", "Mer lin"])
 def test_every_spelling_is_the_name(line):
     assert parse_wake(line) == WakeCall("name")
@@ -371,6 +382,30 @@ async def test_revisions_do_not_fire_again_and_keep_the_job(app, client):
         await run_agents(app)
         rows = await table.read("Carole")
         assert [row["data"]["status"] for row in rows if row["kind"] == "rule_answer"] == ["answered"]
+
+
+async def test_the_corrected_line_fires_when_the_raw_one_could_not(app, client):
+    async with Live(app, client) as table:
+        utterance = await table.hear("Merlin donne moi ton avis sur le camouflage", "Alice")
+        assert await table.spoken() == []
+        span = {"start_ms": table.clock - 1000, "end_ms": table.clock, "person_id": table.ids["Alice"],
+                "metadata": {"pipeline": "table", "attribution": "presence"}}
+        await table.deliver("utterance.classification", utterance, revision=2, text="camouflage", **span, interpretation={
+            "clean_text": "Merlin, donne-moi ton avis sur le camouflage.", "category": "RULES_MECHANICS"})
+        await table.deliver("utterance.classification", utterance, revision=3, text="camouflage", **span, interpretation={
+            "clean_text": "Merlin, donne-moi ton avis sur le camouflage !", "category": "RULES_MECHANICS"})
+        assert [row["kind"] for row in await table.spoken()] == ["rule_question"]
+        assert len(await table.jobs()) == 1
+
+
+async def test_a_corrected_table_talk_line_stays_silent(app, client):
+    async with Live(app, client) as table:
+        utterance = await table.hear("Merlin est mort", "Alice")
+        await table.deliver("utterance.classification", utterance, revision=2, text="mort",
+                            start_ms=table.clock - 1000, end_ms=table.clock, person_id=table.ids["Alice"],
+                            metadata={"pipeline": "table", "attribution": "presence"},
+                            interpretation={"clean_text": "Merlin est mort.", "category": "RULES_MECHANICS"})
+        assert await table.spoken() == [] and await table.jobs() == []
 
 
 async def test_a_redelivered_event_does_not_fire_again(app, client):

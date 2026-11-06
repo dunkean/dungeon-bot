@@ -168,8 +168,9 @@ async def ask_by_name(db, app, session, utterance, question, window=None):
 
 
 async def heard_by_name(db, session, utterance) -> bool:
-    """React to a final addressed by name, from its raw text: curation and the lexicon may rewrite the name.
-    True when the line belongs to the assistant, so the automatic answers leave it alone.
+    """React to a line addressed by name. The raw text decides first, because curation and the lexicon may
+    rewrite the name. Whisper rarely writes the pause an address needs, so the corrected line gets a second
+    look when it arrives. True when the line belongs to the assistant: the automatic answers leave it alone.
 
     The hook runs again on classification, correction and replacement. The `wake:` ledger key makes one
     utterance act once, across API restarts; the event carries no text.
@@ -185,8 +186,9 @@ async def heard_by_name(db, session, utterance) -> bool:
             await follow_replacement(db, utterance)
         return bool(marked)
     raw = utterance.raw_text or ""
-    call = parse_wake(raw)
-    if marked or utterance.status != "FINAL_ASR" or session.status != "LIVE" or too_old(session, utterance):
+    call = parse_wake(raw) or parse_wake(utterance.text or "")
+    fresh = utterance.status == "FINAL_ASR" or (utterance.status == "INTERPRETED" and call is not None)
+    if marked or not fresh or session.status != "LIVE" or too_old(session, utterance):
         return bool(marked) or call is not None or failed_order(raw)
     listener = app.state.wake
     person_id = utterance.person_id

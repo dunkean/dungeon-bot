@@ -12,7 +12,8 @@ name and reads as an address. The rule, in order; when in doubt it does not fire
 5. Only after a pause written after the name (",", ":", "?", "…"), it also fires when it ends with "?", or
    opens with a weaker question form ("qui", "que", "quand", "peut-on", "explique", "rappelle-moi").
    Without that pause "Merlin est mort ?" and "Merlin qui dort" are about Merlin, so they do not fire.
-6. Anything else, a plain statement after a comma included, is table talk.
+6. It orders a rule ("donne-moi la règle du camouflage"): fires, with or without a pause.
+7. Anything else, a plain statement after a comma included, is table talk.
 
 Rule 3 also covers the other orders, each a whole sentence: a dice roll ("lance deux d6 plus trois") and the
 turn orders ("tour suivant", "à qui le tour"). "lance" and "jette" with anything but dice stay silent, even
@@ -79,6 +80,7 @@ _UNAMBIGUOUS = re.compile(
 _WEAK = re.compile(
     r"(?:qui|que|quoi|qu'|où|quand|[aà]\s+(?:quel|qui|quoi|combien)|de\s+quoi|explique|rappelle|d[ée]cris"
     r"|r[ée]sume|[^\W\d_]+-(?:t-)?(?:je|tu|il|elle|on|nous|vous|ils|elles|moi)\b)(?:\b|(?<='))")
+_RULE_ORDER = re.compile(r"(?:donne|dis|explique|rappelle|lis|montre)(?:[\s-]+(?:moi|nous))?\s+.*\br[eè]gles?\b")
 _NUMBER = r"(?:\d+|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
 _WRITTEN_DICE = re.compile(r"(?:[+-]?(?:\d*d\d+|\d+))+")
 _SPOKEN_DICE = re.compile(
@@ -137,7 +139,7 @@ def find_name(text: str) -> int | None:
 
 def _asks(rest: str, paused: bool) -> bool:
     opening = rest.casefold().replace("’", "'")
-    if _UNAMBIGUOUS.match(opening):
+    if _UNAMBIGUOUS.match(opening) or _RULE_ORDER.match(opening):
         return True
     return paused and (rest.rstrip().endswith("?") or bool(_WEAK.match(opening)))
 
