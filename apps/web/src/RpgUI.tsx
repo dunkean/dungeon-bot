@@ -83,9 +83,7 @@ export function RpgShell({
           <span className="brand-seal">
             <Icon name="compass" size={28} />
           </span>
-          <span>
-            DungeonBot<small>La mémoire de votre table</small>
-          </span>
+          <span>DungeonBot</span>
         </a>
         <div className="rail-caption">Votre espace</div>
         <nav className="rail-nav">
@@ -107,15 +105,6 @@ export function RpgShell({
           {me?.is_admin &&
             link("/admin", "État des services", "settings", path === "/admin")}
         </nav>
-        <div className="rail-note">
-          <Icon name="shield" />
-          <p>
-            Votre histoire.
-            <br />
-            <strong>Votre table.</strong>
-          </p>
-          <span>Un espace pour vivre l’aventure et en garder le fil.</span>
-        </div>
         {me && (
           <div className="rail-account">
             <span className="avatar">{me.person.display_name.slice(0, 1)}</span>
@@ -141,14 +130,13 @@ export function RpgShell({
           <span>
             <Icon name="compass" size={16} />{" "}
             {path.startsWith("/sessions/")
-              ? "La table de jeu"
+              ? "Partie"
               : path.startsWith("/profile")
-                ? "Votre profil"
+                ? "Profil"
                 : path.startsWith("/campaigns/")
-                  ? "Votre campagne"
-                  : "Le carnet d’aventures"}
+                  ? "Campagne"
+                  : "Campagnes"}
           </span>
-          <span className="topbar-note">Chaque voix fait l’histoire.</span>
           <span className="mobile-brand">DungeonBot</span>
           {me && (
             <button
@@ -162,7 +150,7 @@ export function RpgShell({
         </header>
         <main id="main-content">{children}</main>
         <footer className="app-footer">
-          <span>DungeonBot</span> Des voix, des dés, des histoires.
+          <span>DungeonBot</span>
         </footer>
       </div>
     </div>
@@ -310,7 +298,7 @@ export function ParticipantsPreview({
   return (
     <section className="panel table-preview">
       <div className="section-label">
-        <Icon name="people" size={16} /> Autour de la table
+        <Icon name="people" size={16} /> Participants
       </div>
       <div className="table-portraits">
         {session.participants.map((p) => (

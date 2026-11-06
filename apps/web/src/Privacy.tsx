@@ -133,8 +133,8 @@ export function OwnershipActions({
     <section className="panel">
       <h2>Propriété et suppression</h2>
       <p>
-        Le transfert conserve la campagne et ses chroniques. Vous devenez co-MJ
-        ; le nouveau propriétaire pourra retirer vos droits.
+        Le transfert conserve la campagne et ses transcriptions. Vous devenez
+        co-MJ ; le nouveau propriétaire pourra retirer vos droits.
       </p>
       <form
         onSubmit={(event) => {
@@ -177,8 +177,9 @@ export function OwnershipActions({
         <button disabled={!target || !approved}>Transférer la campagne</button>
       </form>
       <p>
-        La suppression efface toutes les parties, chroniques et données vocales
-        invitées de cette campagne. Arrêtez ses captures avant de continuer.
+        La suppression efface toutes les parties, transcriptions et données
+        vocales invitées de cette campagne. Arrêtez ses captures avant de
+        continuer.
       </p>
       <form
         onSubmit={(event) => {

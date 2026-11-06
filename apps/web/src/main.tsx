@@ -192,7 +192,7 @@ function App() {
       ) : path === "/a" ? (
         <AdminLink navigate={navigate} />
       ) : me.isPending ? (
-        <p>Ouverture du grimoire…</p>
+        <p>Chargement…</p>
       ) : !me.data ? (
         <Auth action={action} />
       ) : path === "/profile" ? (
@@ -224,24 +224,13 @@ function Auth({ action }: { action: Action }) {
   return (
     <div className="auth-layout">
       <section>
-        <p className="eyebrow">LES DÉS TOMBENT. L’HISTOIRE RESTE.</p>
-        <h1>
-          Vivez la partie.
-          <br />
-          <em>Gardez chaque réplique.</em>
-        </h1>
+        <h1>DungeonBot</h1>
         <p className="intro">
-          Des voix autour d’une table, une mémoire commune. DungeonBot relie les
-          microphones de votre groupe et conserve un récit que votre MJ peut
-          corriger.
+          Transcription en direct des parties de jeu de rôle. Prototype de test.
         </p>
-        <div className="feature-line">
-          ● Transcription live <span>✦</span> Personnes & personnages{" "}
-          <span>✦</span> Historique révisé
-        </div>
       </section>
       <section className="panel">
-        <h2>{register ? "Entrez dans l’aventure" : "Retrouvez votre table"}</h2>
+        <h2>{register ? "Créer un compte" : "Connexion"}</h2>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -304,38 +293,6 @@ function Dashboard({ me, action }: { me: Me; action: Action }) {
   });
   return (
     <>
-      <div className="home-heading">
-        <div>
-          <p className="welcome">Bienvenue, {me.person.display_name}</p>
-          <h1>
-            Le prochain chapitre
-            <br />
-            <em>vous attend.</em>
-          </h1>
-        </div>
-        <span className="folio-mark" aria-hidden="true">
-          ✧
-        </span>
-      </div>
-      <section className="campaign-hero">
-        <div>
-          <span className="hero-kicker">Le carnet de vos aventures</span>
-          <h2>
-            Des histoires qui
-            <br />
-            restent avec vous.
-          </h2>
-          <p>
-            Rassemblez votre table. Retrouvez chaque voix,
-            <br className="desktop-break" /> chaque scène et chaque secret de la
-            partie.
-          </p>
-          <a className="hero-link" href="#campaigns">
-            Retrouver mes campagnes <Icon name="arrow" size={18} />
-          </a>
-        </div>
-        <span className="art-caption">Valombre, à l’heure bleue</span>
-      </section>
       {!me.user_id ? (
         <p className="empty">
           Votre invitation vous donne accès à une partie précise. Rouvrez son
@@ -345,10 +302,7 @@ function Dashboard({ me, action }: { me: Me; action: Action }) {
         <>
           <div className="title-row home-section-title" id="campaigns">
             <div>
-              <h2>Vos campagnes</h2>
-              <p className="muted">
-                Un univers, une table, une histoire à partager.
-              </p>
+              <h1>Campagnes</h1>
             </div>
             <Dialog.Root>
               <Dialog.Trigger asChild>
@@ -359,7 +313,7 @@ function Dashboard({ me, action }: { me: Me; action: Action }) {
               <Dialog.Portal>
                 <Dialog.Overlay className="dialog-overlay" />
                 <Dialog.Content className="dialog-content">
-                  <Dialog.Title>Une nouvelle aventure</Dialog.Title>
+                  <Dialog.Title>Nouvelle campagne</Dialog.Title>
                   <Dialog.Description>
                     Donnez un nom à votre campagne. Vous pourrez ensuite
                     préparer une table et inviter vos joueurs.
@@ -424,8 +378,7 @@ function Dashboard({ me, action }: { me: Me; action: Action }) {
           </div>
           {campaigns.data?.length === 0 && (
             <p className="empty">
-              Votre première aventure attend un nom. Créez une campagne pour
-              commencer.
+              Aucune campagne. Créez-en une pour commencer.
             </p>
           )}
         </>
@@ -475,9 +428,7 @@ function CampaignPage({ id, action }: { id: string; action: Action }) {
                   ? new Date(s.started_at).toLocaleDateString("fr-FR")
                   : "Lobby en préparation"}
               </p>
-              <span>
-                Rejoindre la table →
-              </span>
+              <span>Rejoindre la table →</span>
             </article>
           </Link>
         ))}
@@ -658,7 +609,6 @@ function GuestJoin({ action }: { action: Action }) {
   }, []);
   return (
     <section className="panel narrow">
-      <p className="eyebrow">UNE PLACE À VOTRE TABLE</p>
       <h1>Rejoindre la partie</h1>
       <p>
         Un pseudo suffit pour entrer dans le lobby, sans compte ni validation du
@@ -771,8 +721,7 @@ function Consents({ action }: { action: Action }) {
 function Profile({ me, action }: { me: Me; action: Action }) {
   return (
     <>
-      <p className="eyebrow">VOTRE IDENTITÉ AUTOUR DE LA TABLE</p>
-      <h1>Ma voix, mes choix</h1>
+      <h1>Ma voix et mes données</h1>
       <div className="grid">
         <section className="panel">
           <h2>{me.person.display_name}</h2>
@@ -1139,13 +1088,20 @@ function PhonePlayers({
 }) {
   const link = localStorage.getItem(tableLinkKey(sessionId));
   return (
-    <section className="panel phone-players" aria-label="Joueurs sur ce téléphone">
+    <section
+      className="panel phone-players"
+      aria-label="Joueurs sur ce téléphone"
+    >
       <h2>Sur ce téléphone</h2>
       <ul>
         {players.map((p) => (
           <li key={p.id}>
             <strong>{p.player}</strong>
-            {p.character ? ` · ${p.character}` : p.role === "gm" ? " · MJ" : ""}{" "}
+            {p.character
+              ? ` · ${p.character}`
+              : p.role === "gm"
+                ? " · MJ"
+                : ""}{" "}
             <span className={p.voice_enrolled ? "badge" : "muted"}>
               {p.voice_enrolled ? "✓ voix" : "empreinte manquante"}
             </span>
@@ -1449,17 +1405,11 @@ function SessionPage({
           <div className="hero-kicker">
             <span className={"status-beacon " + s.status.toLowerCase()} />
             {statusLabels[s.status]}
-            <span className="hero-divider">/</span>
-            {s.can_manage
-              ? "Votre écran de maître de jeu"
-              : "Votre table d’aventure"}
           </div>
           <h1>{s.title}</h1>
           <p>
-            {s.participants.length} personnes autour de la table <span>·</span>{" "}
-            {s.can_manage
-              ? "Vous êtes maître de jeu"
-              : "Bienvenue dans l’aventure"}
+            {s.participants.length} participant(s)
+            {s.can_manage && " · Maître de jeu"}
           </p>
         </div>
         <span className="hero-ornament" aria-hidden="true">
@@ -1495,7 +1445,7 @@ function SessionPage({
         <span>
           <span
             className={
-              connection === "Chronique connectée"
+              connection === "Transcription connectée"
                 ? "connection-dot"
                 : "connection-dot pending"
             }
@@ -1596,7 +1546,7 @@ function SessionPage({
             className="join-setup"
             aria-label="Préparer ma participation"
           >
-            <h2>Bienvenue à la table</h2>
+            <h2>Préparer ma participation</h2>
             <p>
               Acceptez la capture dans vos consentements, puis autorisez et
               testez votre microphone. Vous pouvez aussi configurer votre voix
@@ -1693,7 +1643,7 @@ function SessionPage({
             refresh={() => client.invalidateQueries()}
           />
           <section className="panel">
-            <h2>Autour de la table</h2>
+            <h2>Participants</h2>
             <p className="muted">
               MJ, fournisseur de calcul et joueur sont des rôles cumulables. Le
               fournisseur n’obtient pas les droits du MJ.
@@ -1896,7 +1846,7 @@ function SessionPage({
           <section className="panel transcript">
             <div className="title-row">
               <h2>
-                <span aria-hidden="true">#</span> La chronique
+                <span aria-hidden="true">#</span> La transcription
               </h2>
               <div className="chips">
                 {["json", "md", "txt"].map((format) => (
@@ -1911,7 +1861,7 @@ function SessionPage({
               </div>
             </div>
             <details className="transcript-filters">
-              <summary>Rechercher et filtrer la chronique</summary>
+              <summary>Rechercher et filtrer la transcription</summary>
               <div className="filters">
                 <label>
                   Catégorie
@@ -2502,7 +2452,9 @@ function TranscriptRows({
           </div>
         </>
       ) : rows.length > 80 ? (
-        <Suspense fallback={<p role="status">Ouverture de la chronique…</p>}>
+        <Suspense
+          fallback={<p role="status">Ouverture de la transcription…</p>}
+        >
           <VirtualChronicle
             rows={rows}
             follow={follow}
@@ -2524,7 +2476,7 @@ function TranscriptRows({
           className="transcript-scroll"
           tabIndex={0}
           role="log"
-          aria-label="Répliques de la chronique"
+          aria-label="Répliques de la transcription"
           aria-live={follow ? "polite" : "off"}
           onScroll={() => {
             const element = parent.current;

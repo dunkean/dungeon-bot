@@ -90,7 +90,7 @@ async def assistant(session_id: UUID, data: AssistantQuestion, request: Request,
     await validated_sources(db, session.campaign_id, used)
     if await db.scalar(select(m.SessionEvent.id).where(m.SessionEvent.session_id == str(session_id),
         m.SessionEvent.seq > before, m.SessionEvent.type == "privacy.erased").limit(1)):
-        raise HTTPException(409, "La chronique a été effacée pendant la réponse ; recommencez")
+        raise HTTPException(409, "La transcription a été effacée pendant la réponse ; recommencez")
     return {**result, "context_count": len(excerpts), "through_seq": before,
             "evidence": [excerpt for excerpt in reversed(excerpts) if excerpt["id"] in result["sources"]]}
 

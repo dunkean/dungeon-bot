@@ -70,7 +70,7 @@ export function useTimeline(id: string, filters: TimelineFilters) {
           `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1/sessions/${id}/events?ticket=${ticket}&after_seq=${lastSeq}`,
         );
         socket = ws;
-        ws.onopen = () => setConnection("Chronique connectée");
+        ws.onopen = () => setConnection("Transcription connectée");
         ws.onmessage = ({ data }) => {
           if (cancelled) return;
           try {

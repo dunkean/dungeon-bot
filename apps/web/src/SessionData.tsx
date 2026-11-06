@@ -45,7 +45,7 @@ export function SessionData({
         .
       </p>
       <p>
-        Chronique :{" "}
+        Transcription :{" "}
         {session.settings.transcript_retention_days
           ? `${session.settings.transcript_retention_days} jour(s) après la fin de partie`
           : "jusqu’à suppression explicite"}
@@ -100,7 +100,7 @@ export function SessionData({
             />
           </label>
           <label>
-            Conservation de la chronique (jours)
+            Conservation de la transcription (jours)
             <input
               name="transcriptDays"
               type="number"
@@ -110,8 +110,8 @@ export function SessionData({
             />
           </label>
           <p className="muted">
-            Laisser vide pour conserver la chronique jusqu’à sa suppression. Les
-            paramètres sont figés dès le démarrage.
+            Laisser vide pour conserver la transcription jusqu’à sa suppression.
+            Les paramètres sont figés dès le démarrage.
           </p>
           <label className="check">
             <input
@@ -198,8 +198,9 @@ export function SessionData({
           </button>
           <h3>Supprimer la partie</h3>
           <p>
-            La chronique, ses révisions et ses extraits audio seront effacés.
-            Télécharger un export auparavant si vous souhaitez le conserver.
+            La transcription, ses révisions et ses extraits audio seront
+            effacés. Télécharger un export auparavant si vous souhaitez le
+            conserver.
           </p>
           {deleting ? (
             <>

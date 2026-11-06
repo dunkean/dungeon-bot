@@ -33,7 +33,7 @@ export default function VirtualChronicle({
       className="transcript-scroll"
       tabIndex={0}
       role="log"
-      aria-label="Répliques de la chronique"
+      aria-label="Répliques de la transcription"
       aria-live={follow ? "polite" : "off"}
       onScroll={() => {
         const el = parent.current;

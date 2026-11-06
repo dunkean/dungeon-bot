@@ -107,7 +107,10 @@ test("a shared short link and QR admit players directly into voice setup", async
         .getByRole("link", { name: "Configurer ma voix (facultatif)" })
         .click();
       await expect(
-        guest.getByRole("heading", { name: "Ma voix, mes choix", exact: true }),
+        guest.getByRole("heading", {
+          name: "Ma voix et mes données",
+          exact: true,
+        }),
       ).toBeVisible();
     }
     const context = await browser.newContext({ ignoreHTTPSErrors: true });

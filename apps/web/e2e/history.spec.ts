@@ -94,7 +94,7 @@ test("long history renders a bounded DOM and supports accessible paging", async 
   await page.reload();
   await expect(
     page.getByText(
-      "500 réplique(s) chargée(s). Recherche et filtres sur toute la chronique.",
+      "500 réplique(s) chargée(s). Recherche et filtres sur toute la transcription.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -104,7 +104,7 @@ test("long history renders a bounded DOM and supports accessible paging", async 
     .click();
   await expect(
     page.getByText(
-      "1000 réplique(s) chargée(s). Recherche et filtres sur toute la chronique.",
+      "1000 réplique(s) chargée(s). Recherche et filtres sur toute la transcription.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -158,13 +158,13 @@ test("long history renders a bounded DOM and supports accessible paging", async 
     .getByLabel("Conservation audio (jours)", { exact: true })
     .fill("2");
   await page
-    .getByLabel("Conservation de la chronique (jours)", { exact: true })
+    .getByLabel("Conservation de la transcription (jours)", { exact: true })
     .fill("14");
   await page
     .getByRole("button", { name: "Enregistrer les paramètres", exact: true })
     .click();
   await expect(
-    page.getByText("Chronique : 14 jour(s) après la fin de partie.", {
+    page.getByText("Transcription : 14 jour(s) après la fin de partie.", {
       exact: true,
     }),
   ).toBeVisible();
