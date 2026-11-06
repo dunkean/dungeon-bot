@@ -291,6 +291,17 @@ html.lobby-chat-open body {
   background: #2a2619;
   border-color: #4d4429;
 }
+.lc-msg.card.save {
+  background: #2a1f2c;
+  border-color: #54345a;
+}
+.lc-secret {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #54345a;
+  text-transform: uppercase;
+  font-size: 12px;
+}
 .lc-msg.card.question {
   background: #1e2230;
   border-color: #353d5c;

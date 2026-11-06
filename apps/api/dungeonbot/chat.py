@@ -12,15 +12,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from . import models as m
 from .domain import (
     INITIATIVE_BONUS_LIMIT,
+    SAVE_LABELS,
     act_as,
     append_event,
     lock_session,
     roster_changed,
+    save_text,
     seat_people,
     session_access,
 )
@@ -28,7 +30,7 @@ from .roster import MAX_NPCS, PERSON_ROW, audience, npcs_of, roster_members, sav
 from .routes import DB, Actor
 from .schemas import Input
 from .security import Principal, aware
-from .wake import WAKE_NAMES, parse_wake
+from .wake import WAKE_NAMES, WINDOW_DEFAULT, WINDOW_MAX, parse_wake
 
 router = APIRouter(prefix="/api/v1")
 
@@ -37,18 +39,29 @@ MAX_SIDES = 1000
 MAX_MODIFIER = 1000
 MAX_NPC_GROUP = 20
 ALL_NPCS = {"all", "tout"}
+SAVE_ABILITIES = {**{key: key for key in SAVE_LABELS}, "for": "str", "sag": "wis"}
+MAX_SAVE_DC = 99
+NOBODY = "Quelqu'un"  # a roll heard from an unattributed voice
+NO_INITIATIVE = "Aucune initiative en cours : lancez /init"
 HELP = f"""Commandes :
 /init : lance l'initiative de toute la table
 /roll 2d6+3 (ou /r) : lance des dés
 /me sourit : décrit une action
 /npc Gobelin +2 x4 : ajoute un PNJ, ou un groupe Gobelin 1 à 4 (MJ ou organisateur)
 /npc -Gobelin : retire un PNJ ou tout son groupe ; /npc -all vide la liste ; /npc l'affiche
+/next : passe au tour suivant (MJ ou organisateur)
+/turn : à qui le tour ?
 /rule question : pose une question de règles
+/ask 5 qui a joué en dernier ? : question sur les dernières répliques ({WINDOW_DEFAULT} par défaut, {WINDOW_MAX} au plus)
 /who : liste les personnes présentes
 /help : affiche cette aide
 @Nom message : message privé (plusieurs @ possibles)
 {WAKE_NAMES[0].name}, ta question ? : question de règles, à l'écrit ou à voix haute
+{WAKE_NAMES[0].name}, regarde les 5 derniers dialogues et dis-moi qui a joué : relit les répliques
+{WAKE_NAMES[0].name}, lance 2d6+3 : lance des dés, à l'écrit ou à voix haute
+{WAKE_NAMES[0].name}, à qui le tour ? ; {WAKE_NAMES[0].name}, tour suivant (MJ ou organisateur)
 {WAKE_NAMES[0].name}, lance l'init : lance l'initiative (MJ ou organisateur)"""
+LEAD_HELP = "/save dex 14 : jet de sauvegarde secret de tous les joueurs, DD facultatif (MJ ou organisateur)"
 
 
 class ChatInput(Input):
@@ -60,9 +73,19 @@ class CommandError(Exception):
     """Shown to the sender only."""
 
 
-def visible_to(person_ids):
-    return or_(m.ChatMessage.is_public.is_(True), m.ChatMessage.sender_person_id.in_(person_ids),
-               m.ChatMessage.id.in_(select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id.in_(person_ids))))
+def visible_to(person_ids, secrets: bool = False):
+    """`secrets`: this browser may read the group saves. They follow the reader, not the audience: a player
+    holding the GM's seat on a shared phone reads for the GM, but not those."""
+    shown = and_(m.ChatMessage.kind != "save", or_(
+        m.ChatMessage.is_public.is_(True), m.ChatMessage.sender_person_id.in_(person_ids),
+        m.ChatMessage.id.in_(select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id.in_(person_ids)))))
+    return or_(shown, m.ChatMessage.kind == "save") if secrets else shown
+
+
+def secret_reader(session, actor, manager: bool) -> bool:
+    """A manager, or this browser's own person on a seat with role gm: a companion does not count."""
+    seat = seat_people(session.settings_json).get(speaking_person(session, actor))
+    return manager or bool(seat and seat.get("role") == "gm")
 
 
 async def messages_json(db, rows) -> list[dict]:
@@ -185,6 +208,15 @@ def table_lead(members: list[dict], person_id: str) -> bool:
     return bool(row and (row["is_manager"] or (row["role"] == "gm" and not row["seat_id"].startswith(PERSON_ROW))))
 
 
+def turns_of(session) -> dict | None:
+    turns = (session.settings_json or {}).get("turns")
+    return turns if isinstance(turns, dict) and turns.get("order") else None
+
+
+def turn_line(turns: dict) -> str:
+    return f"Tour {turns['round']} : {turns['order'][turns['index']]['name']}"
+
+
 def npc_line(npc: dict) -> str:
     return f"{npc.get('name')} ({int(npc.get('initiative_bonus') or 0):+d})"
 
@@ -195,7 +227,7 @@ class Command:
     request: Any  # none for a spoken order
     session: Any
     actor: Any
-    speaker_id: str
+    speaker_id: Any  # none for an unattributed voice
     speaker_name: str
     manager: bool
     members: list[dict]
@@ -210,16 +242,78 @@ class Command:
                                   sender_person_id=self.speaker_id, sender_name=self.speaker_name,
                                   recipients=((self.speaker_id, self.speaker_name),), client_id=self.client_id)
 
-    async def init(self, _):
+    async def players(self) -> set[str]:
         settings_seated = set(seat_people(self.session.settings_json))
         participants = (await self.db.scalars(select(m.SessionParticipant.person_id).where(
             m.SessionParticipant.session_id == self.session.id, m.SessionParticipant.left_at.is_(None),
             m.SessionParticipant.is_player.is_(True)))).all()
         # Table-link lobby: the seated people. Without seats: the players who joined.
-        order = initiative_order(self.members, settings_seated or set(participants))
+        return settings_seated or set(participants)
+
+    def lead(self) -> bool:
+        return self.manager or table_lead(self.members, self.speaker_id)
+
+    async def init(self, _):
+        order = initiative_order(self.members, await self.players())
         if not order:
             raise CommandError("Personne n'est encore assis à la table")
+        # The caller holds the session lock. A new initiative starts the turns over.
+        turns = {"order": [{key: row[key] for key in ("name", "person_id") if key in row} for row in order],
+                 "index": 0, "round": 1}
+        self.session.settings_json = {**self.session.settings_json, "turns": turns}
         return await self.public("init", order_text(order), {"order": order})
+
+    async def next_turn(self, _):
+        if not self.lead():
+            raise CommandError("Seul le MJ ou l'organisateur fait avancer les tours")
+        turns = turns_of(self.session)
+        if turns is None:
+            raise CommandError(NO_INITIATIVE)
+        index = turns["index"] + 1
+        wrapped = index >= len(turns["order"])
+        turns = {**turns, "index": 0 if wrapped else index, "round": turns["round"] + wrapped}
+        self.session.settings_json = {**self.session.settings_json, "turns": turns}
+        return await self.public("system", turn_line(turns))
+
+    async def turn(self, _):
+        turns = turns_of(self.session)
+        if turns is None:
+            raise CommandError(NO_INITIATIVE)
+        return await self.private(turn_line(turns))
+
+    async def heard_turn(self, _):
+        """Asked aloud: the whole table heard the question, and the voice may be unattributed."""
+        turns = turns_of(self.session)
+        if turns is None:
+            raise CommandError(NO_INITIATIVE)
+        return await self.public("system", turn_line(turns))
+
+    async def save(self, argument):
+        if not secret_reader(self.session, self.actor, self.manager):
+            raise CommandError("Seul le MJ ou l'organisateur lance un jet de sauvegarde secret")
+        parsed = re.fullmatch(r"(\S+)(?:\s+(\d{1,3}))?", argument)
+        ability = SAVE_ABILITIES.get(parsed.group(1).casefold()) if parsed else None
+        if parsed is None or ability is None:
+            raise CommandError("Usage : /save dex 14 (str dex con int wis cha, ou for sag ; DD facultatif)")
+        dc = int(parsed.group(2)) if parsed.group(2) else None
+        if dc is not None and not 1 <= dc <= MAX_SAVE_DC:
+            raise CommandError(f"DD limité à {MAX_SAVE_DC}")
+        players = await self.players()
+        rows = []
+        for member in self.members:
+            if member["person_id"] not in players or member["role"] == "gm":
+                continue
+            stored = (member["saves"] or {}).get(ability)
+            bonus, die = int(stored or 0), secrets.randbelow(20) + 1
+            rows.append({"name": member["character"] or member["player"], "person_id": member["person_id"], "roll": die,
+                         "bonus": bonus, "total": die + bonus, "passed": None if dc is None else die + bonus >= dc,
+                         "missing_bonus": stored is None})
+        if not rows:
+            raise CommandError("Aucun joueur assis à la table")
+        return await post_message(self.db, self.session.id, kind="save", body=save_text(ability, dc, rows), is_public=False,
+                                  sender_person_id=self.speaker_id, sender_name=self.speaker_name,
+                                  data={"ability": ability, "label": SAVE_LABELS[ability], "dc": dc, "rows": rows},
+                                  client_id=self.client_id)
 
     async def lead_init(self, _):
         if not self.manager and not table_lead(self.members, self.speaker_id):
@@ -232,6 +326,11 @@ class Command:
         if result["modifier"]:
             shown += f" {'+' if result['modifier'] > 0 else '-'} {abs(result['modifier'])}"
         return await self.public("roll", f"{shown} = {result['total']}", result)
+
+    async def heard_roll(self, argument):
+        """A roll asked in words: what was understood is shown, for the table to catch a bad transcription."""
+        result = roll_dice(argument)
+        return await self.public("roll", f"{result['expression']} → {result['total']}", result)
 
     async def me(self, argument):
         if not argument:
@@ -305,12 +404,22 @@ class Command:
     async def rule(self, argument):
         if not argument:
             raise CommandError("Posez la question : /rule portée d'une boule de feu")
+        return await self.submit(argument)
+
+    async def ask(self, argument):
+        parsed = re.fullmatch(r"(?:(\d{1,3})\s+)?(.+)", argument, re.DOTALL)
+        if not parsed:
+            raise CommandError("Posez la question : /ask 5 qui a joué en dernier ?")
+        lines = int(parsed.group(1)) if parsed.group(1) else WINDOW_DEFAULT
+        return await self.submit(parsed.group(2), window=max(1, min(lines, WINDOW_MAX)))
+
+    async def submit(self, text, window=None):
         from .knowledge import Question, submit_question
 
         person = await self.db.get(m.Person, self.speaker_id)
         asker = self.actor if person.id == self.actor.person.id else Principal(self.actor.auth, person, None)
-        result = await submit_question(UUID(self.session.id), Question(question=argument[:2000]), self.request, self.db,
-                                       asker, client_id=self.client_id)
+        result = await submit_question(UUID(self.session.id), Question(question=text[:2000]), self.request, self.db,
+                                       asker, client_id=self.client_id, window=window)
         if result["message"] is None:
             raise CommandError("Aucun agent n'a pris cette question en charge")
         return result["message"]
@@ -322,15 +431,20 @@ class Command:
         return await self.private("\n".join(lines) or "Personne à la table")
 
     async def help(self, _):
-        return await self.private(HELP)
+        lead = secret_reader(self.session, self.actor, self.manager)
+        return await self.private(f"{HELP}\n{LEAD_HELP}" if lead else HELP)
 
 
 # The owner keeps the typed /init open to everyone. To close it, map "/init" to Command.lead_init.
 COMMANDS = {"/init": Command.init, "/roll": Command.roll, "/r": Command.roll, "/me": Command.me, "/npc": Command.npc,
-            "/rule": Command.rule, "/who": Command.who, "/help": Command.help,
+            "/rule": Command.rule, "/ask": Command.ask, "/who": Command.who, "/help": Command.help,
+            "/next": Command.next_turn, "/turn": Command.turn, "/save": Command.save,
             # French names: silent aliases, kept out of the help and of the hints.
             "/pnj": Command.npc, "/regle": Command.rule, "/règle": Command.rule, "/r?": Command.rule,
             "/qui": Command.who, "/aide": Command.help}
+WRITTEN_ORDERS = {"init": Command.lead_init, "roll": Command.heard_roll, "next": Command.next_turn,
+                  "turn": Command.turn, "rule": Command.rule, "ask": Command.ask}
+SPOKEN_ORDERS = {**WRITTEN_ORDERS, "turn": Command.heard_turn}
 
 
 async def run_command(command: Command, text: str):
@@ -357,8 +471,9 @@ async def run_handler(command: Command, handler, argument: str):
 @router.get("/sessions/{session_id}/chat")
 async def read_chat(session_id: UUID, db: DB, actor: Actor, after: int | None = Query(None, ge=0),
                     limit: int = Query(200, ge=1, le=500)):
-    session, _, _ = await session_access(db, str(session_id), actor)
-    condition = [m.ChatMessage.session_id == session.id, visible_to(audience(session, actor))]
+    session, _, manager = await session_access(db, str(session_id), actor)
+    condition = [m.ChatMessage.session_id == session.id,
+                 visible_to(audience(session, actor), secret_reader(session, actor, manager))]
     if after is None:
         rows = list((await db.scalars(select(m.ChatMessage).where(*condition)
                                       .order_by(m.ChatMessage.seq.desc()).limit(limit))).all())[::-1]
@@ -377,10 +492,9 @@ async def send_line(db, request, session, actor, speaker_id, manager, body, clie
     if text.startswith("/"):
         return await run_command(command, text)
     call = parse_wake(text)
-    if call and call.kind == "init":
-        return await run_handler(command, Command.lead_init, "")
-    if call and call.kind == "rule":
-        return await run_handler(command, Command.rule, call.text)
+    if call and call.kind in WRITTEN_ORDERS:
+        argument = f"{call.count} {call.text}" if call.kind == "ask" else call.text
+        return await run_handler(command, WRITTEN_ORDERS[call.kind], argument)
     targets, rest = parse_mentions(text, members)
     if not rest:
         raise HTTPException(422, "Écrivez un message")
@@ -392,16 +506,17 @@ async def send_line(db, request, session, actor, speaker_id, manager, body, clie
                               sender_name=speaker_name, client_id=client_id)
 
 
-async def order_initiative(db, app, session, speaker_id: str, manager: bool, client_id: str):
-    """Initiative ordered by voice. Runs inside the worker's transaction for a transcript: it must neither
-    commit nor roll back, so it stops at the CommandError run_handler would treat the same way."""
+async def run_spoken(db, app, session, speaker_id: str | None, manager: bool, client_id: str, kind: str, argument=""):
+    """An order heard aloud. Runs inside the worker's transaction for a transcript: it must neither commit
+    nor roll back, so it stops at the CommandError run_handler would treat the same way. A roll beyond the
+    bounds does nothing, and an unattributed voice has nobody to tell."""
     members = await roster_members(db, app, session)
-    name = await person_name(db, session, speaker_id) or "?"
-    command = Command(db, None, session, None, speaker_id, name, manager, members, client_id)
+    name = await person_name(db, session, speaker_id) if speaker_id else None
+    command = Command(db, None, session, None, speaker_id, name or NOBODY, manager, members, client_id)
     try:
-        return await command.lead_init("")
+        return await SPOKEN_ORDERS[kind](command, argument)
     except CommandError as error:
-        return await command.private(str(error))
+        return await command.private(str(error)) if speaker_id and kind != "roll" else None
 
 
 @router.post("/sessions/{session_id}/chat")
@@ -415,8 +530,6 @@ async def write_chat(session_id: UUID, data: ChatInput, request: Request, db: DB
     existing = await db.scalar(select(m.ChatMessage).where(m.ChatMessage.session_id == session.id,
         m.ChatMessage.sender_person_id == speaker_id, m.ChatMessage.client_id == client_id))
     if existing is None:
-        if session.status in {"STOPPING", "ENDED"}:
-            raise HTTPException(409, "Cette partie est terminée")
         existing = await send_line(db, request, session, actor, speaker_id, manager, data.body, client_id)
     messages = await messages_json(db, [existing])
     await db.commit()

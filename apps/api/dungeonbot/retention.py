@@ -4,22 +4,23 @@ from datetime import timedelta
 from sqlalchemy import delete, select, update
 
 from . import models as m
-from .domain import seat_people
+from .domain import seat_mode, seat_people
 from .privacy import erase_session
 from .security import now
 
 
-async def seated_in_open_lobbies(db) -> set[str]:
-    """People holding a seat in a lobby that has not ended: a persona can be taken back at any time."""
-    rows = (await db.scalars(select(m.Session.settings_json).where(m.Session.status != "ENDED"))).all()
+async def seated_people(db) -> set[str]:
+    """People holding a seat, stopped lobbies included: a lobby is a campaign, restarted weeks later, and
+    nothing ends it but its deletion. Their persona can be taken back at any time."""
+    rows = (await db.scalars(select(m.Session.settings_json))).all()
     return {person_id for settings in rows for person_id in seat_people(settings)}
 
 
 async def purge_expired(db, guest_ttl_hours=24):
     current = now()
-    seated = await seated_in_open_lobbies(db)
+    seated = await seated_people(db)
     if seated:
-        # The expiry stays a real bound, renewed at each pass: once the lobby ends (or the seat is
+        # The expiry stays a real bound, renewed at each pass: once the lobby is deleted (or the seat is
         # released) nothing renews it and the person falls back to the rules below.
         await db.execute(update(m.VoiceProfile).where(
             m.VoiceProfile.person_id.in_(seated), m.VoiceProfile.expires_at.is_not(None),
@@ -38,6 +39,8 @@ async def purge_expired(db, guest_ttl_hours=24):
         await db.execute(delete(model).where(field <= current))
     sessions = (await db.scalars(select(m.Session).where(m.Session.status == "ENDED"))).all()
     for session in sessions:
+        if seat_mode(session.settings_json):
+            continue  # stopped, not finished: only the admin deletes a table-link lobby
         days = session.settings_json.get("transcript_retention_days")
         if days and session.ended_at:
             from .security import aware

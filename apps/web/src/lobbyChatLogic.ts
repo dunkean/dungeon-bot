@@ -83,7 +83,8 @@ export type MessageKind =
   | "roll"
   | "init"
   | "rule_question"
-  | "rule_answer";
+  | "rule_answer"
+  | "save";
 export type Message = {
   id: string;
   created_at: string;
@@ -156,6 +157,62 @@ export function insertMention(
   return tag + text;
 }
 
+function findTag(text: string, name: string): number {
+  const haystack = text.toLocaleLowerCase("fr");
+  const tag = `@${name}`.toLocaleLowerCase("fr");
+  for (
+    let index = haystack.indexOf(tag);
+    index >= 0;
+    index = haystack.indexOf(tag, index + 1)
+  )
+    if (!/[\p{L}\p{N}]/u.test(text[index + tag.length] ?? "")) return index;
+  return -1;
+}
+
+/**
+ * Names picked from the list always lead what is sent, whatever the order of the events behind the text:
+ * a keystroke landing before the tag must not turn a whisper into a public message. A tag that cannot be
+ * found goes back in front, so the worst outcome is a whisper or a refusal, never a public line.
+ */
+export function leadMentions(
+  text: string,
+  picked: string[],
+  known: string[] = [],
+): string {
+  const { mentions, rest: body } = parseLeadingMentions(text, [
+    ...known,
+    ...picked,
+  ]);
+  const led = new Set(mentions.map((name) => name.toLocaleLowerCase("fr")));
+  const missing = picked.filter(
+    (name) => !led.has(name.toLocaleLowerCase("fr")),
+  );
+  if (!missing.length) return text;
+  // Tags already in front stay there: "@Jean Pierre" must not lose a piece to a picked "Jean".
+  const lead = text.slice(0, text.length - body.length);
+  let rest = body;
+  const tags: string[] = [];
+  // Longest first: "@Jean" must not take a piece of "@Jean Pierre".
+  for (const name of [...missing].sort((a, b) => b.length - a.length)) {
+    const index = findTag(rest, name);
+    tags.push(`@${name}`);
+    if (index < 0) continue;
+    const end = index + name.length + 1;
+    rest = rest.slice(0, index) + rest.slice(end).replace(/^ /, "");
+  }
+  return `${tags.join(" ")} ${lead}${rest.trimStart()}`.trim();
+}
+
+/** The sender deleted a tag: only a shorter line can drop a pick. Any other change keeps it. */
+export function keepPicks(
+  before: string,
+  after: string,
+  picked: string[],
+): string[] {
+  if (after.length >= before.length) return picked;
+  return picked.filter((name) => findTag(after, name) >= 0);
+}
+
 /** Did this seat claim change who the browser is? A companion or an account's own seat leaves it as is. */
 export function claimMovesIdentity(
   claim: { companion: boolean; person: { id: string } },
@@ -182,6 +239,7 @@ const CARD_KINDS: MessageKind[] = [
   "init",
   "rule_question",
   "rule_answer",
+  "save",
 ];
 
 export function classifyMessage(
@@ -233,6 +291,44 @@ export function initRows(data: Record<string, unknown>): InitRow[] {
     .map((row, index) => ({ row, index }))
     .sort((a, b) => b.row.total - a.row.total || a.index - b.index)
     .map(({ row }) => row);
+}
+
+export type SaveRow = {
+  name: string;
+  roll: number;
+  bonus: number;
+  total: number;
+  passed: boolean | null;
+  missing_bonus: boolean;
+};
+
+/** Rows of a secret group save, highest first, tolerant of a malformed payload. */
+export function saveRows(data: Record<string, unknown>): SaveRow[] {
+  const raw = Array.isArray(data.rows) ? data.rows : [];
+  const rows: SaveRow[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.name !== "string" || typeof row.total !== "number") continue;
+    rows.push({
+      name: row.name,
+      roll: typeof row.roll === "number" ? row.roll : row.total,
+      bonus: typeof row.bonus === "number" ? row.bonus : 0,
+      total: row.total,
+      passed: typeof row.passed === "boolean" ? row.passed : null,
+      missing_bonus: row.missing_bonus === true,
+    });
+  }
+  return rows.sort((a, b) => b.total - a.total);
+}
+
+/** "d'après les 5 dernières répliques", for an answer read from the transcript. */
+export function contextLabel(data: Record<string, unknown>): string {
+  const lines = data.context_lines;
+  if (typeof lines !== "number") return "";
+  return lines === 1
+    ? "d’après la dernière réplique"
+    : `d’après les ${lines} dernières répliques`;
 }
 
 export function citationTitles(data: Record<string, unknown>): string[] {
@@ -295,13 +391,29 @@ export const COMMANDS: { name: string; usage: string; help: string }[] = [
     usage: "/npc Gobelin +2 x4",
     help: "Ajoute un PNJ ou un groupe (/npc -Gobelin, /npc -all, /npc)",
   },
+  { name: "/next", usage: "/next", help: "Tour suivant (MJ ou organisateur)" },
+  { name: "/turn", usage: "/turn", help: "À qui le tour ?" },
   {
     name: "/rule",
     usage: "/rule question",
     help: "Question de règle écrite",
   },
+  {
+    name: "/ask",
+    usage: "/ask 5 question",
+    help: "Question sur les dernières répliques",
+  },
   { name: "/who", usage: "/who", help: "Qui est à la table" },
   { name: "/help", usage: "/help", help: "Liste des commandes" },
+];
+
+/** Only offered to the GM and the managers: for anyone else the server refuses it. */
+export const LEAD_COMMANDS: typeof COMMANDS = [
+  {
+    name: "/save",
+    usage: "/save dex 14",
+    help: "Jet de sauvegarde secret de tous les joueurs, DD facultatif",
+  },
 ];
 
 /** The assistant, named at the start of a line: shown with the commands, it is no command. */
@@ -312,18 +424,19 @@ export const WAKE_HINT = {
 };
 
 /** Commands matching what is being typed: only while the input starts with `/`. */
-export function commandHints(input: string): typeof COMMANDS {
+export function commandHints(input: string, lead = false): typeof COMMANDS {
   if (!input.startsWith("/")) return [];
-  if (input === "/") return [...COMMANDS, WAKE_HINT];
+  const commands = lead ? [...COMMANDS, ...LEAD_COMMANDS] : COMMANDS;
+  if (input === "/") return [...commands, WAKE_HINT];
   const token = input.split(/\s/, 1)[0].toLocaleLowerCase("fr");
   const aliases: Record<string, string> = { "/r": "/roll", "/r?": "/rule" };
   const typed = input.includes(" ") ? (aliases[token] ?? token) : token;
-  const exact = COMMANDS.find((command) => command.name === typed);
+  const exact = commands.find((command) => command.name === typed);
   if (input.includes(" ")) return exact ? [exact] : [];
-  const starts = COMMANDS.filter((command) => command.name.startsWith(typed));
+  const starts = commands.filter((command) => command.name.startsWith(typed));
   const alias = Object.entries(aliases)
     .filter(([key]) => key.startsWith(typed))
-    .map(([, name]) => COMMANDS.find((command) => command.name === name))
+    .map(([, name]) => commands.find((command) => command.name === name))
     .filter((command): command is (typeof COMMANDS)[number] => !!command);
   return [...new Set([...starts, ...alias])];
 }

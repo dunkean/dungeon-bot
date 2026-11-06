@@ -82,10 +82,9 @@ test("browser PCM traverses real models and persists audited hypotheses", async 
       { timeout: 30000 },
     )
     .toBe(true);
-  await page
-    .getByRole("button", { name: "Terminer et finaliser", exact: true })
-    .click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Arrêter", exact: true }).click();
+  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
   const snapshot = await (await page.request.get(`${apiPath}/snapshot`)).json();
   const final = snapshot.utterances.find(
     (row: { raw_text: string; status: string }) =>

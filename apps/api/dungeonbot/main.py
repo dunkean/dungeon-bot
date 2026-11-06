@@ -11,6 +11,7 @@ from starlette.requests import ClientDisconnect
 from .builtin_plugins import installed
 from .chat import router as chat_router
 from .config import Settings, settings
+from .consent_checks import adopt_paper_lobbies
 from .db import Database
 from .exports import export_slots
 from .gpu import GPUClient, worker_compatible
@@ -47,6 +48,7 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
         async with app.state.db.sessions() as db:
             await synchronize_journal(db, journal)
             await apply_journal(db, journal)
+            await adopt_paper_lobbies(db)
             await db.commit()
         task = asyncio.create_task(retention_loop(app))
         privacy_task = asyncio.create_task(command_loop(app))

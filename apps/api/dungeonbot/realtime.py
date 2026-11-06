@@ -491,7 +491,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                             resumed = await db.scalar(
                                 select(m.SessionEvent.occurred_at)
                                 .where(m.SessionEvent.session_id == session_id,
-                                       m.SessionEvent.type == "session.resumed")
+                                       m.SessionEvent.type.in_(["session.resumed", "session.reopened"]))
                                 .order_by(m.SessionEvent.seq.desc())
                                 .limit(1)
                             )

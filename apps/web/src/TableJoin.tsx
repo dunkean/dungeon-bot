@@ -1,6 +1,7 @@
 // Phone side of a table link (/t#token): take back a persona already in the lobby (its voiceprint is
-// kept) or create a new one (name, character, initiative bonus, GM or not), consent, then record the
-// voiceprint of a new persona. "Add a player" on the same phone loops back here.
+// kept) or create a new one (name, character, initiative bonus, GM or not), then record the voiceprint of
+// a new persona. Consent is collected on paper by the organiser: nothing is asked here.
+// "Add a player" on the same phone loops back here.
 import { useEffect, useRef, useState } from "react";
 import { api, type Person } from "./api";
 import { getCaptureConstraints } from "./tableTypes";
@@ -27,7 +28,6 @@ type Peek = {
   title: string;
   status: string;
   seats: Persona[];
-  consents: Record<string, string>;
   phone: Seat[];
   me: Person | null;
   manager: boolean;
@@ -41,14 +41,12 @@ type Claim = {
   companion: boolean;
   resume: string | null;
 };
-const consentLabels: Record<string, string> = {
-  capture: "Enregistrement et transcription de ma voix pendant la partie",
-  voiceprint: "Empreinte vocale pour reconnaître qui parle",
-  session_audio: "Conservation de l’audio de la partie",
-  remote_llm: "Envoi du texte de mes répliques à l’IA en ligne annoncée",
-};
 export const tableLinkKey = (sessionId: string) =>
   `dungeonbot.table-link:${sessionId}`;
+const tableSeatKey = (sessionId: string) =>
+  `dungeonbot.table-seat:${sessionId}`;
+export const STOP_CONFIRM =
+  "Arrêter la partie ? Le lobby reste ouvert et vous pourrez la relancer : seul l’enregistrement s’arrête.";
 const NEW_SEAT = "__new__";
 const resumeKey = (seatId: string) => `dungeonbot.seat-resume:${seatId}`;
 
@@ -86,7 +84,6 @@ export function TableJoin({
   const [peek, setPeek] = useState<Peek | null>(null);
   const [error, setError] = useState("");
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [picked, setPicked] = useState<Picked | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [claimed, setClaimed] = useState<Claim | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,15 +100,28 @@ export function TableJoin({
   useEffect(() => {
     if (token) void load();
   }, [token]);
+  const reconnected = useRef(false);
+  useEffect(() => {
+    // Signed out by time, not by choice: take this phone's persona back without asking anything.
+    if (!peek || peek.me || addToPhone || reconnected.current) return;
+    reconnected.current = true;
+    const known = peek.seats.filter(
+      (seat) => seat.claimed && localStorage.getItem(resumeKey(seat.id)),
+    );
+    const own = localStorage.getItem(tableSeatKey(peek.session_id));
+    const seat =
+      peek.seats.find((item) => item.claimed && item.id === own) ??
+      (known.length === 1 ? known[0] : undefined);
+    if (seat) void claim(seat);
+  }, [peek]);
 
-  async function claim(seat: Picked, consents: string[]) {
+  async function claim(seat: Picked) {
     setBusy(true);
     setError("");
     try {
       const typed = seat.id === NEW_SEAT;
       const result = await api<Claim>("/seat-invite/claim", "POST", {
         token,
-        consents,
         ...(addToPhone ? { add_to_phone: true } : {}),
         ...(typed
           ? {
@@ -128,10 +138,11 @@ export function TableJoin({
       });
       if (result.resume)
         localStorage.setItem(resumeKey(result.seat.id), result.resume);
+      if (!result.companion)
+        localStorage.setItem(tableSeatKey(result.session_id), result.seat.id);
       // Only a real change of identity: this reset remounts the lobby, which stops a running microphone.
       if (claimMovesIdentity(result, peek?.me))
         window.dispatchEvent(new Event("dungeonbot-auth-changed"));
-      setPicked(null);
       // Taking back a persona that already has its voiceprint: nothing to record, go straight in.
       const voiceKnown =
         !typed &&
@@ -203,242 +214,166 @@ export function TableJoin({
         </p>
       )}
       {error && <p className="alert">{error}</p>}
-      {!picked ? (
-        <>
-          {canCreate && personas.length > 0 && (
-            <div className="join-tabs" role="tablist">
-              {(["resume", "new"] as const).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={current === id}
-                  className={current === id ? "" : "subtle"}
-                  onClick={() => setChoice(id)}
-                >
-                  {id === "resume" ? "Reprendre" : "Nouveau"}
-                </button>
-              ))}
-            </div>
-          )}
-          {current === "resume" ? (
-            <>
-              {personas.length > 0 ? (
-                <p className="muted">
-                  Qui êtes-vous ? Vous gardez votre voix déjà enregistrée.
-                </p>
-              ) : (
-                <p>
-                  Personne n’est encore à cette table. Demandez à l’organisateur
-                  de vérifier la liste.
-                </p>
-              )}
-              <div className="seat-choices">
-                {personas.map((seat) => (
-                  <button
-                    key={seat.id}
-                    className="seat-choice"
-                    onClick={() => setPicked(seat)}
-                  >
-                    <strong>
-                      {seat.player}
-                      {seat.role === "gm" ? " · MJ" : ""}
-                    </strong>
-                    <span>
-                      {seat.character ||
-                        (seat.role === "gm" ? "Maître de jeu" : "Joueur")}
-                      {" · "}
-                      {seat.voice_ready || seat.voice_enrolled
-                        ? "✓ voix enregistrée"
-                        : "voix à faire"}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <form
-              className="new-player"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!complete) return;
-                setPicked({
-                  id: NEW_SEAT,
-                  player: draft.player.trim(),
-                  character: draft.character.trim() || null,
-                  role: draft.gm ? "gm" : "player",
-                  participant_id: null,
-                  person_id: null,
-                  claimed: false,
-                  claimed_at: null,
-                  initiative_bonus: bonus,
-                  saves,
-                });
-              }}
+      {canCreate && personas.length > 0 && (
+        <div className="join-tabs" role="tablist">
+          {(["resume", "new"] as const).map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={current === id}
+              className={current === id ? "" : "subtle"}
+              onClick={() => setChoice(id)}
             >
-              <label>
-                Ton prénom (joueur)
-                <input
-                  value={draft.player}
-                  maxLength={100}
-                  autoComplete="given-name"
-                  autoFocus
-                  required
-                  onChange={(e) =>
-                    setDraft({ ...draft, player: e.target.value })
-                  }
-                />
-              </label>
-              <label>
-                Ton personnage
-                <input
-                  value={draft.character}
-                  maxLength={100}
-                  placeholder="ex. Thorin"
-                  onChange={(e) =>
-                    setDraft({ ...draft, character: e.target.value })
-                  }
-                />
-              </label>
-              <label>
-                Bonus d’initiative
-                {/* No numeric inputMode: an iPhone's keypad would have no minus sign. */}
+              {id === "resume" ? "Reprendre" : "Nouveau"}
+            </button>
+          ))}
+        </div>
+      )}
+      {current === "resume" ? (
+        <>
+          {personas.length > 0 ? (
+            <p className="muted">
+              Qui êtes-vous ? Vous gardez votre voix déjà enregistrée.
+            </p>
+          ) : (
+            <p>
+              Personne n’est encore à cette table. Demandez à l’organisateur de
+              vérifier la liste.
+            </p>
+          )}
+          <div className="seat-choices">
+            {personas.map((seat) => (
+              <button
+                key={seat.id}
+                className="seat-choice"
+                disabled={busy}
+                onClick={() => void claim(seat)}
+              >
+                <strong>
+                  {seat.player}
+                  {seat.role === "gm" ? " · MJ" : ""}
+                </strong>
+                <span>
+                  {seat.character ||
+                    (seat.role === "gm" ? "Maître de jeu" : "Joueur")}
+                  {" · "}
+                  {seat.voice_ready || seat.voice_enrolled
+                    ? "✓ voix enregistrée"
+                    : "voix à faire"}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <form
+          className="new-player"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!complete || busy) return;
+            void claim({
+              id: NEW_SEAT,
+              player: draft.player.trim(),
+              character: draft.character.trim() || null,
+              role: draft.gm ? "gm" : "player",
+              participant_id: null,
+              person_id: null,
+              claimed: false,
+              claimed_at: null,
+              initiative_bonus: bonus,
+              saves,
+            });
+          }}
+        >
+          <label>
+            Ton prénom (joueur)
+            <input
+              value={draft.player}
+              maxLength={100}
+              autoComplete="given-name"
+              autoFocus
+              required
+              onChange={(e) => setDraft({ ...draft, player: e.target.value })}
+            />
+          </label>
+          <label>
+            Ton personnage
+            <input
+              value={draft.character}
+              maxLength={100}
+              placeholder="ex. Thorin"
+              onChange={(e) =>
+                setDraft({ ...draft, character: e.target.value })
+              }
+            />
+          </label>
+          <label>
+            Bonus d’initiative
+            {/* No numeric inputMode: an iPhone's keypad would have no minus sign. */}
+            <input
+              type="number"
+              step={1}
+              min={-INITIATIVE_BONUS_LIMIT}
+              max={INITIATIVE_BONUS_LIMIT}
+              required
+              value={draft.bonus}
+              onChange={(e) => setDraft({ ...draft, bonus: e.target.value })}
+            />
+          </label>
+          {draft.bonus.trim() !== "" && bonus === null && (
+            <p className="alert">
+              Un nombre entier, de −{INITIATIVE_BONUS_LIMIT} à{" "}
+              {INITIATIVE_BONUS_LIMIT}.
+            </p>
+          )}
+          <fieldset className="join-saves">
+            <legend>Jets de sauvegarde (facultatif)</legend>
+            {SAVE_KEYS.map((key) => (
+              <label key={key}>
+                {SAVE_LABELS[key]}
                 <input
                   type="number"
                   step={1}
-                  min={-INITIATIVE_BONUS_LIMIT}
-                  max={INITIATIVE_BONUS_LIMIT}
-                  required
-                  value={draft.bonus}
+                  min={SAVE_MIN}
+                  max={SAVE_MAX}
+                  value={draft.saves[key]}
                   onChange={(e) =>
-                    setDraft({ ...draft, bonus: e.target.value })
+                    setDraft({
+                      ...draft,
+                      saves: { ...draft.saves, [key]: e.target.value },
+                    })
                   }
                 />
               </label>
-              {draft.bonus.trim() !== "" && bonus === null && (
-                <p className="alert">
-                  Un nombre entier, de −{INITIATIVE_BONUS_LIMIT} à{" "}
-                  {INITIATIVE_BONUS_LIMIT}.
-                </p>
-              )}
-              <fieldset className="join-saves">
-                <legend>Jets de sauvegarde (facultatif)</legend>
-                {SAVE_KEYS.map((key) => (
-                  <label key={key}>
-                    {SAVE_LABELS[key]}
-                    <input
-                      type="number"
-                      step={1}
-                      min={SAVE_MIN}
-                      max={SAVE_MAX}
-                      value={draft.saves[key]}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          saves: { ...draft.saves, [key]: e.target.value },
-                        })
-                      }
-                    />
-                  </label>
-                ))}
-              </fieldset>
-              {saves === undefined && (
-                <p className="alert">
-                  Jets de sauvegarde : nombres entiers, de {SAVE_MIN} à{" "}
-                  {SAVE_MAX}.
-                </p>
-              )}
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={draft.gm}
-                  onChange={(e) => setDraft({ ...draft, gm: e.target.checked })}
-                />
-                <span>Je suis le MJ</span>
-              </label>
-              <button disabled={!complete}>Continuer</button>
-            </form>
+            ))}
+          </fieldset>
+          {saves === undefined && (
+            <p className="alert">
+              Jets de sauvegarde : nombres entiers, de {SAVE_MIN} à {SAVE_MAX}.
+            </p>
           )}
-          {mine.length > 0 && (
-            <button
-              className="subtle"
-              onClick={() => navigate(`/sessions/${peek.session_id}`)}
-            >
-              Retour au lobby
-            </button>
-          )}
-          {!addToPhone && <AndroidInstall link={link} />}
-        </>
-      ) : (
-        <ConsentStep
-          seat={picked}
-          scopes={peek.consents}
-          busy={busy}
-          onBack={() => setPicked(null)}
-          onAccept={(scopes) => claim(picked, scopes)}
-        />
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.gm}
+              onChange={(e) => setDraft({ ...draft, gm: e.target.checked })}
+            />
+            <span>Je suis le MJ</span>
+          </label>
+          <button disabled={!complete || busy}>Continuer</button>
+        </form>
       )}
-    </section>
-  );
-}
-
-function ConsentStep({
-  seat,
-  scopes,
-  busy,
-  onBack,
-  onAccept,
-}: {
-  seat: Picked;
-  scopes: Record<string, string>;
-  busy: boolean;
-  onBack: () => void;
-  onAccept: (scopes: string[]) => void;
-}) {
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const all = Object.keys(scopes).every((scope) => checked[scope]);
-  return (
-    <div className="consent-step">
-      <h2>
-        {seat.player}
-        {seat.character
-          ? ` · ${seat.character}`
-          : seat.role === "gm"
-            ? " · Maître de jeu"
-            : ""}
-      </h2>
-      <p className="muted">
-        Pour jouer à cette table, {seat.player} doit accepter (chacun pour soi,
-        même sur un téléphone partagé) :
-      </p>
-      {Object.entries(scopes).map(([scope, text]) => (
-        <label className="check" key={scope}>
-          <input
-            type="checkbox"
-            checked={!!checked[scope]}
-            onChange={(e) =>
-              setChecked({ ...checked, [scope]: e.target.checked })
-            }
-          />
-          <span>
-            <strong>{consentLabels[scope] || scope}</strong>
-            <br />
-            <span className="muted">{text}</span>
-          </span>
-        </label>
-      ))}
-      <div className="lobby-invite-actions">
+      {mine.length > 0 && (
         <button
-          disabled={!all || busy}
-          onClick={() => onAccept(Object.keys(scopes))}
+          className="subtle"
+          onClick={() => navigate(`/sessions/${peek.session_id}`)}
         >
-          C’est moi, continuer
+          Retour au lobby
         </button>
-        <button className="subtle" onClick={onBack}>
-          Retour
-        </button>
-      </div>
-    </div>
+      )}
+      {!addToPhone && <AndroidInstall link={link} />}
+    </section>
   );
 }
 

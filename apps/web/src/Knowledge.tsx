@@ -240,7 +240,9 @@ export function KnowledgePanel({ session }: { session: Session }) {
                 await api(`/sessions/${session.id}/knowledge/auto`, "PUT", {
                   enabled: value,
                 });
-                await client.invalidateQueries({ queryKey: ["session", session.id] });
+                await client.invalidateQueries({
+                  queryKey: ["session", session.id],
+                });
               } catch (failure) {
                 setAuto(!value);
                 setError((failure as Error).message);
@@ -323,7 +325,11 @@ export function KnowledgePanel({ session }: { session: Session }) {
           >
             <div className="utterance-meta">
               <span className="badge">
-                {job.agent === "lore" ? "Agent lore" : "Agent règles"}
+                {job.agent === "lore"
+                  ? "Agent lore"
+                  : job.agent.startsWith("transcript")
+                    ? "Relecture de la table"
+                    : "Agent règles"}
               </span>
               <span>
                 {job.utterance_id
@@ -354,8 +360,8 @@ export function KnowledgePanel({ session }: { session: Session }) {
                       : job.result.method === "llm_knowledge"
                         ? `Connaissances de l’IA (hors base, à vérifier) · ${job.result.model}`
                         : job.result.method === "not_found"
-                      ? "Aucune source suffisante retrouvée"
-                      : "Extraits réels de la base · sans génération IA"}
+                          ? "Aucune source suffisante retrouvée"
+                          : "Extraits réels de la base · sans génération IA"}
                 </p>
                 {job.result.citations.map((citation) => (
                   <details key={citation.id}>

@@ -237,10 +237,9 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
       2,
     ),
   );
-  await page
-    .getByRole("button", { name: "Terminer et finaliser", exact: true })
-    .click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée", {
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Arrêter", exact: true }).click();
+  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée", {
     timeout: 45000,
   });
   await host.close();

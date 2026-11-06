@@ -60,9 +60,10 @@ async def authenticate(request: Request, db: AsyncSession, optional=False):
     return Principal(auth, person, user)
 
 
-async def create_auth(db: AsyncSession, response: Response, config: Settings, person: Person, user=None):
+async def create_auth(db: AsyncSession, response: Response, config: Settings, person: Person, user=None,
+                      hours: int | None = None):
     token, csrf = secret(), secret()
-    hours = config.session_ttl_hours if user else config.guest_ttl_hours
+    hours = hours or (config.session_ttl_hours if user else config.guest_ttl_hours)
     auth = AuthSession(
         token_hash=digest(token),
         csrf_hash=digest(csrf),

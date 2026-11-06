@@ -99,10 +99,9 @@ test("demo tone enrollment, transient personal test and own attribution dispute"
     .getByRole("button", { name: "Ce n’est pas moi", exact: true })
     .first();
   await expect(report).toBeVisible({ timeout: 15000 });
-  await page
-    .getByRole("button", { name: "Terminer et finaliser", exact: true })
-    .click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Arrêter", exact: true }).click();
+  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
   await report.click();
   await expect(
     page.getByText("Attribution contestée", { exact: true }),

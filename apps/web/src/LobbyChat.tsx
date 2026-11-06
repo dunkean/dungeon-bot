@@ -11,11 +11,12 @@ import {
   type CSSProperties,
   type FormEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api, type Session, type Utterance } from "./api";
 import type { Seat } from "./TableSeats";
-import { TableJoin, tableLinkKey } from "./TableJoin";
+import { STOP_CONFIRM, TableJoin, tableLinkKey } from "./TableJoin";
 import { VoiceQuestion } from "./VoiceQuestion";
 import { AndroidInstall } from "./AndroidInstall";
 import { isDiscarded } from "./tableTypes";
@@ -24,8 +25,11 @@ import {
   classifyMessage,
   clockTime,
   commandHints,
+  contextLabel,
   initRows,
   insertMention,
+  keepPicks,
+  leadMentions,
   isNearBottom,
   mentionNames,
   mergeMessages,
@@ -33,6 +37,7 @@ import {
   newClientId,
   offsetClock,
   parseSaves,
+  saveRows,
   rollTotal,
   SAVE_KEYS,
   SAVE_LABELS,
@@ -56,8 +61,8 @@ const STATUS: Record<string, string> = {
   READY: "Prête",
   LIVE: "En direct",
   PAUSED: "En pause",
-  STOPPING: "Finalisation…",
-  ENDED: "Terminée",
+  STOPPING: "Arrêt en cours…",
+  ENDED: "Arrêtée",
 };
 type Tab = "chat" | "raw" | "clean";
 
@@ -280,6 +285,47 @@ function MessageLine({
         </div>
       );
     }
+    case "save": {
+      const rows = saveRows(message.data);
+      const dc = typeof message.data.dc === "number" ? message.data.dc : null;
+      const label =
+        typeof message.data.label === "string" ? message.data.label : "";
+      return (
+        <div className="lc-msg card save">
+          <span className="lc-icon" aria-hidden="true">
+            🔒
+          </span>
+          <div className="lc-body">
+            <div>
+              <strong className="lc-secret">Secret</strong> Jet de sauvegarde{" "}
+              {label}
+              {dc !== null ? ` · DD ${dc}` : ""}{" "}
+              <span className="lc-by">MJ et organisateurs seulement</span>
+            </div>
+            {rows.length ? (
+              <ol className="lc-order">
+                {rows.map((row, index) => (
+                  <li key={index}>
+                    <span className="lc-who">{row.name}</span>
+                    <strong className="lc-total">{row.total}</strong>
+                    <span className="lc-calc">
+                      d20 {row.roll} {row.bonus >= 0 ? "+" : "−"}{" "}
+                      {Math.abs(row.bonus)}
+                      {row.missing_bonus ? " · bonus non renseigné" : ""}
+                    </span>
+                    {row.passed !== null && (
+                      <span>{row.passed ? "✓ réussi" : "✗ raté"}</span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <div className="lc-text">{message.body}</div>
+            )}
+          </div>
+        </div>
+      );
+    }
     case "rule_question":
       return (
         <div className="lc-msg card question">
@@ -297,13 +343,18 @@ function MessageLine({
       const asker =
         typeof message.data.asker === "string" ? message.data.asker : "";
       const sources = citationTitles(message.data);
+      const read = contextLabel(message.data);
       return (
         <div className="lc-msg card answer">
           <span className="lc-icon" aria-hidden="true">
             📖
           </span>
           <div className="lc-body">
-            <div className="lc-by">Règle{asker ? ` · pour ${asker}` : ""}</div>
+            <div className="lc-by">
+              {read ? "Relecture" : "Règle"}
+              {asker ? ` · pour ${asker}` : ""}
+              {read ? ` · ${read}` : ""}
+            </div>
             <div className="lc-text">{message.body}</div>
             {sources.length > 0 && (
               <div className="lc-by">Sources : {sources.join(" · ")}</div>
@@ -801,6 +852,7 @@ export function LobbyChat({
   players,
   capture,
   micOn,
+  micNeedsTap,
   muted,
   onMic,
   onMute,
@@ -814,6 +866,8 @@ export function LobbyChat({
   players: Seat[];
   capture: { status: string; level: number; warning: string | null };
   micOn: boolean;
+  /** Was on before a reload, and the browser wants a gesture to open it again. */
+  micNeedsTap: boolean;
   muted: boolean;
   onMic: () => Promise<void>;
   onMute: () => void;
@@ -836,7 +890,8 @@ export function LobbyChat({
   const gmView =
     !!roster.data?.manager ||
     members.some((m) => m.person_id === selfId && m.role === "gm");
-  const ended = ["STOPPING", "ENDED"].includes(s.status);
+  // Only capture stops: the lobby stays open, and the organiser can restart it.
+  const stopped = ["STOPPING", "ENDED"].includes(s.status);
   const admin = s.can_manage;
 
   const [tab, setTab] = useState<Tab>("chat");
@@ -870,17 +925,18 @@ export function LobbyChat({
   });
   const input = useRef<HTMLInputElement | null>(null);
   const pending = useRef<{ body: string; id: string } | null>(null);
+  const picked = useRef<string[]>([]); // names chosen from the list, for the line being written
   const popover = useRef<HTMLDivElement | null>(null);
   const splitOn = admin && wide && split;
   const showChat = tab === "chat" || splitOn;
   const sticky = useStickyScroll(chat.messages.length, showChat);
 
   useEffect(() => {
-    if (!admin || ended) return;
+    if (!admin) return;
     api<{ url: string }>(`/sessions/${s.id}/seat-link`, "POST")
       .then((reply) => setLink(reply.url))
       .catch(() => {});
-  }, [s.id, admin, ended]);
+  }, [s.id, admin]);
 
   useEffect(() => {
     if (!showLink) return;
@@ -911,9 +967,9 @@ export function LobbyChat({
   }
   const transition = (action: string) =>
     run(() => api(`/sessions/${s.id}/${action}`, "POST"));
-  const canSpeak = !!s.own_participant_id && !ended;
+  const canSpeak = !!s.own_participant_id;
   // Only seated people are recorded: a lobby owner without a seat runs the table, no microphone.
-  const canRecord = canSpeak && !!ownSeat;
+  const canRecord = canSpeak && !!ownSeat && !stopped;
   const seatKnown = !!roster.data;
   useEffect(() => {
     // Left the table, maybe from another connection: nothing may keep recording this person.
@@ -924,7 +980,8 @@ export function LobbyChat({
     // One click: make this phone's microphone ready if needed, then start.
     await run(async () => {
       if (s.status === "DRAFT") await api(`/sessions/${s.id}/ready`, "POST");
-      if (!micOn && canRecord) await onMic();
+      if (stopped) await api(`/sessions/${s.id}/restart`, "POST");
+      if (!micOn && canSpeak && ownSeat) await onMic();
       try {
         await api(`/sessions/${s.id}/start`, "POST");
       } catch (failure) {
@@ -938,21 +995,24 @@ export function LobbyChat({
   }
 
   function pick(member: Member) {
-    setText((current) => insertMention(current, member.player, known));
-    setShowMembers(false);
-    requestAnimationFrame(() => {
-      const field = input.current;
-      if (!field) return;
-      field.focus();
-      // The tag goes first: a caret left before it would turn the whisper into a public message.
-      field.setSelectionRange(field.value.length, field.value.length);
+    const field = input.current;
+    const next = insertMention(field?.value ?? text, member.player, known);
+    picked.current = [...new Set([...picked.current, member.player])];
+    // Value and caret in the same task: no keystroke can land between the tag and the caret.
+    flushSync(() => {
+      setText(next);
+      setShowMembers(false);
     });
+    field?.focus();
+    field?.setSelectionRange(next.length, next.length);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const body = text.trim();
+    // Whatever happened in the field, a picked name still leads: a whisper cannot go public.
+    const body = leadMentions(text.trim(), picked.current, known);
     if (!body || sending) return;
+    if (body !== text.trim()) setText(body);
     if (!pending.current || pending.current.body !== body)
       pending.current = { body, id: newClientId() };
     setSending(true);
@@ -960,6 +1020,7 @@ export function LobbyChat({
     try {
       await chat.send(body, pending.current.id);
       pending.current = null;
+      picked.current = [];
       setText("");
       sticky.toBottom();
     } catch (failure) {
@@ -970,7 +1031,7 @@ export function LobbyChat({
     }
   }
 
-  const hints = commandHints(text);
+  const hints = commandHints(text, gmView);
   const level = Math.min(1, capture.level / 0.3);
   const micState = !micOn ? "off" : muted ? "muted" : "on";
   const showRaw = tab === "raw" || splitOn;
@@ -991,12 +1052,23 @@ export function LobbyChat({
           <h1>{s.title}</h1>
           <span className={"lc-status " + s.status.toLowerCase()}>
             {STATUS[s.status] || s.status}
-            {!gpuReady && !ended && " · calcul non connecté"}
+            {!gpuReady && " · calcul non connecté"}
           </span>
         </div>
         <div className="lc-head-actions">
-          {admin && !ended && (
+          {admin && (
             <>
+              {stopped && (
+                <button
+                  type="button"
+                  className="lc-btn primary"
+                  disabled={busy}
+                  onClick={start}
+                  title="Relancer la partie"
+                >
+                  ▶<span className="lc-long"> Relancer</span>
+                </button>
+              )}
               {["DRAFT", "READY"].includes(s.status) && (
                 <button
                   type="button"
@@ -1035,12 +1107,10 @@ export function LobbyChat({
                   type="button"
                   className="lc-btn danger"
                   disabled={busy}
-                  onClick={() =>
-                    confirm("Terminer la partie ?") && transition("stop")
-                  }
-                  title="Terminer la partie"
+                  onClick={() => confirm(STOP_CONFIRM) && transition("stop")}
+                  title="Arrêter la partie"
                 >
-                  ■<span className="lc-long"> Terminer</span>
+                  ■<span className="lc-long"> Arrêter</span>
                 </button>
               )}
               {link && (
@@ -1163,6 +1233,7 @@ export function LobbyChat({
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
+                            picked.current = [];
                             setText(command.name + " ");
                             input.current?.focus();
                           }}
@@ -1182,13 +1253,22 @@ export function LobbyChat({
                     {sendError || capture.warning}
                   </p>
                 )}
+                {micNeedsTap && (
+                  <p className="lc-notice" role="status">
+                    Touchez le bouton micro pour le réactiver : la partie
+                    continue.
+                  </p>
+                )}
                 {s.status === "PAUSED" ? (
                   <p className="lc-notice" role="status">
                     Partie en pause : rien n’est enregistré.
                   </p>
+                ) : stopped ? (
+                  <p className="lc-notice" role="status">
+                    Partie arrêtée : l’organisateur peut la relancer.
+                  </p>
                 ) : (
-                  s.status !== "LIVE" &&
-                  !ended && (
+                  s.status !== "LIVE" && (
                     <p className="lc-notice" role="status">
                       {admin
                         ? "La partie n’est pas lancée : touchez « Lancer » pour démarrer l’enregistrement."
@@ -1204,11 +1284,13 @@ export function LobbyChat({
                       style={{ "--level": level } as CSSProperties}
                       aria-pressed={micState === "on"}
                       title={
-                        micState === "off"
-                          ? "Activer mon micro"
-                          : micState === "on"
-                            ? "Micro actif : toucher pour le couper"
-                            : "Micro en pause : toucher pour le reprendre"
+                        micNeedsTap
+                          ? "Touchez pour réactiver votre micro"
+                          : micState === "off"
+                            ? "Activer mon micro"
+                            : micState === "on"
+                              ? "Micro actif : toucher pour le couper"
+                              : "Micro en pause : toucher pour le reprendre"
                       }
                       aria-label={
                         micState === "off"
@@ -1240,6 +1322,11 @@ export function LobbyChat({
                     ref={input}
                     value={text}
                     onChange={(e) => {
+                      picked.current = keepPicks(
+                        text,
+                        e.target.value,
+                        picked.current,
+                      );
                       setText(e.target.value);
                       if (sendError) setSendError("");
                     }}
@@ -1296,7 +1383,7 @@ export function LobbyChat({
             onViewSheet={gmView ? setViewing : undefined}
           />
           {roster.isError && <p className="lc-error">Liste indisponible.</p>}
-          {admin && link && !ended && (
+          {admin && link && (
             <label className="lc-play-too">
               <input
                 type="checkbox"
@@ -1313,7 +1400,7 @@ export function LobbyChat({
               Je joue aussi
             </label>
           )}
-          {link && !ended && (
+          {link && (
             <button
               className="lc-btn ghost lc-add-player"
               onClick={() => {
@@ -1350,7 +1437,12 @@ export function LobbyChat({
       )}
 
       {viewing && (
-        <MemberSheet member={viewing} onClose={() => setViewing(null)} />
+        <MemberSheet
+          member={
+            members.find((row) => row.seat_id === viewing.seat_id) ?? viewing
+          }
+          onClose={() => setViewing(null)}
+        />
       )}
       {editing && (
         <MemberEditor

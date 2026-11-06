@@ -474,7 +474,7 @@ async def test_rule_questions_work_in_a_fresh_table_link_lobby(app, client, with
         await player.aclose()
 
 
-async def test_chat_is_closed_once_the_game_ended(app, client):
+async def test_chat_stays_open_once_the_game_is_stopped(app, client):
     _, session = await lobby(client)
     await prepare(client, session)
     base = f"/api/v1/sessions/{session}"
@@ -483,8 +483,8 @@ async def test_chat_is_closed_once_the_game_ended(app, client):
     assert said.status_code == 200, said.text
     assert (await client.post(base + "/stop")).status_code == 200
     late = await client.post(base + "/chat", json={"client_id": str(uuid4()), "body": "après"})
-    assert late.status_code == 409
-    assert [row["body"] for row in (await client.get(base + "/chat")).json()["messages"]] == ["avant la fin"]
+    assert late.status_code == 200, late.text
+    assert [row["body"] for row in (await client.get(base + "/chat")).json()["messages"]] == ["avant la fin", "après"]
 
 
 async def test_chat_needs_access_to_the_lobby(app, client):

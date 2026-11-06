@@ -570,8 +570,8 @@ async def test_a_withdrawn_consent_stops_the_job(app, client):
 async def run_with_cloud(app, table, monkeypatch, opt_in):
     calls = []
 
-    async def answer(store, base, revision, question, agent, citations, context=None, tier="smart"):
-        calls.append({"question": question, "context": context})
+    async def answer(store, base, revision, question, agent, citations, tier="smart"):
+        calls.append(question)
         return {"answer": "Réponse", "source_ids": [], "method": "llm_knowledge", "model": "fake", "citations": []}
 
     monkeypatch.setattr(cloud_agents, "enabled", lambda: True)
@@ -591,8 +591,7 @@ async def test_the_provider_gets_the_addressed_line_alone(app, client, monkeypat
     async with Live(app, client) as table:
         for scope in ("remote_llm",):
             await client.post("/api/v1/consents", json={"scope": scope, "granted": True})
-        calls = await run_with_cloud(app, table, monkeypatch, True)
-        assert calls == [{"question": "comment fonctionne la concentration ?", "context": []}]
+        assert await run_with_cloud(app, table, monkeypatch, True) == ["comment fonctionne la concentration ?"]
 
 
 async def test_without_the_opt_in_nothing_spoken_reaches_the_provider(app, client, monkeypatch):
@@ -604,24 +603,12 @@ async def test_without_the_opt_in_nothing_spoken_reaches_the_provider(app, clien
 
 async def test_a_missing_remote_consent_stops_the_job_with_the_opt_in(app, client, monkeypatch):
     async with Live(app, client) as table:
+        await client.post("/api/v1/consents", json={"scope": "remote_llm", "granted": False})
+        async with app.state.db.sessions() as db:  # only the consent is gone: the microphone stays declared
+            await db.execute(update(m.CaptureDevice).values(status="READY"))
+            await db.commit()
         assert await run_with_cloud(app, table, monkeypatch, True) == []
         assert [job.status for job in await table.jobs()] == ["obsolete"]
-
-
-async def test_typed_questions_keep_their_context(app, client, monkeypatch):
-    async with Live(app, client) as table:
-        calls = []
-
-        async def answer(store, base, revision, question, agent, citations, context=None, tier="smart"):
-            calls.append(context)
-            return {"answer": "Réponse", "source_ids": [], "method": "llm_knowledge", "model": "fake", "citations": []}
-
-        monkeypatch.setattr(cloud_agents, "enabled", lambda: True)
-        monkeypatch.setattr(cloud_agents, "answer_question", answer)
-        await table.hear("Il y a trois gobelins derrière la porte.", "Jean Pierre")
-        await table.say("Alice", "/rule Comment fonctionne la concentration ?")
-        await run_agents(app)
-        assert calls and "gobelins" in calls[0][0]
 
 
 async def test_an_erased_utterance_takes_its_question_along(app, client):

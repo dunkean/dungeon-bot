@@ -20,22 +20,32 @@ from sqlalchemy import func, or_, select, true, update
 from . import cloud_agents
 from . import models as m
 from .builtin_plugins import catalog_for, game_catalog, knowledge_active
-from .chat import order_initiative, person_name, post_message
+from .chat import person_name, post_message, run_spoken
+from .consent_checks import consent_active
 from .domain import (
     act_as,
     append_event,
     lock_session,
     seat_label,
+    seat_mode,
     seat_people,
     session_access,
     session_tuning,
+    utterance_discarded,
 )
 from .routes import DB, Actor, public_settings
 from .security import Principal, aware, digest, now, secret
-from .wake import WAKE_MAX_AGE_MS, is_initiative, parse_follow_up, parse_wake
+from .wake import WAKE_MAX_AGE_MS, WAKE_NAMES, failed_order, parse_follow_up, parse_wake, unparsed_roll
 
 router = APIRouter()
 log = logging.getLogger(__name__)
+
+TRANSCRIPT_AGENT = "transcript"  # job.agent is "transcript:<lines>"
+LINE_MAX_CHARS = 500
+LINES_MAX_CHARS = 8000
+LOCAL_READING = ("Réponds uniquement d'après les extraits, en nommant qui a dit quoi, en une à trois phrases. "
+                 "S'ils ne contiennent pas la réponse, dis que tu ne sais pas et n'invente rien. Question : ")
+SPOKEN_COMMANDS = {"init": "/init", "roll": "/roll", "next": "/next", "turn": "/turn"}
 
 
 @lru_cache(maxsize=1)
@@ -62,8 +72,10 @@ def asked_by_name(job) -> bool:
     return bool(job.utterance_id) and job.source_hash == wake_source(job.utterance_id)
 
 
-async def enqueue(db, session, question, *, utterance=None, actor=None, private=False, tier="fast", wake=False):
-    """`wake`: a transcript line addressed by name, as explicit as a typed question."""
+async def enqueue(db, session, question, *, utterance=None, actor=None, private=False, tier="fast", wake=False,
+                  window=None):
+    """`wake`: a transcript line addressed by name, as explicit as a typed question.
+    `window`: read that many transcript lines instead of the rules base."""
     if not knowledge_active(db, session) or not session.knowledge_base_id or not session.knowledge_revision:
         return []
     question = question.strip()[:2000]
@@ -89,7 +101,7 @@ async def enqueue(db, session, question, *, utterance=None, actor=None, private=
         if cloud_agents.enabled() and str(getattr(utterance, "category", "") or "") not in {"RULES_MECHANICS", "Category.RULES_MECHANICS"}:
             # The cloud model already sorted the line: only rules talk phrased as a question.
             return []
-    agents = QuestionRouter.route(question, explicit=actor is not None or wake)
+    agents = [f"{TRANSCRIPT_AGENT}:{window}"] if window else QuestionRouter.route(question, explicit=actor is not None or wake)
     if not agents:
         return []
     if cloud_agents.enabled():
@@ -139,7 +151,7 @@ async def follow_replacement(db, utterance):
         job.utterance_id, job.source_hash = utterance.superseded_by, wake_source(utterance.superseded_by)
 
 
-async def ask_by_name(db, app, session, utterance, question):
+async def ask_by_name(db, app, session, utterance, question, window=None):
     person_id = utterance.person_id
     try:
         app.state.limiter.check(f"knowledge:{person_id or session.id}", 15, 60)
@@ -147,7 +159,7 @@ async def ask_by_name(db, app, session, utterance, question):
         return
     ensure_game_base(db, session)
     tier = session_tuning(session.settings_json).rag_voice_tier
-    jobs = await enqueue(db, session, question, utterance=utterance, wake=True, tier=tier)
+    jobs = await enqueue(db, session, question, utterance=utterance, wake=True, tier=tier, window=window)
     if jobs:
         await post_message(db, session.id, kind="rule_question", body=question[:2000], client_id=utterance.id,
                            sender_person_id=person_id,
@@ -175,7 +187,7 @@ async def heard_by_name(db, session, utterance) -> bool:
     raw = utterance.raw_text or ""
     call = parse_wake(raw)
     if marked or utterance.status != "FINAL_ASR" or session.status != "LIVE" or too_old(session, utterance):
-        return bool(marked) or call is not None
+        return bool(marked) or call is not None or failed_order(raw)
     listener = app.state.wake
     person_id = utterance.person_id
     # Unattributed: only the microphone can tell that the second half comes from the same speaker.
@@ -184,7 +196,7 @@ async def heard_by_name(db, session, utterance) -> bool:
     if call is None:
         call = parse_follow_up(raw) if waited else None
         if call is None:
-            return False
+            return failed_order(raw)
     if listener.cooling(session.id, person_id, utterance.end_ms):
         return True
     await append_event(db, session.id, "wake.heard", {"utterance_id": utterance.id}, mark)
@@ -192,10 +204,10 @@ async def heard_by_name(db, session, utterance) -> bool:
         listener.wait_for(session.id, speaker, utterance.end_ms)
         return True
     listener.fire(session.id, person_id, utterance.end_ms)
-    if call.kind == "rule":
-        await ask_by_name(db, app, session, utterance, call.text)
-    elif person_id:  # the initiative needs someone to check; an unknown voice is refused without a word
-        await order_initiative(db, app, session, person_id, False, utterance.id)
+    if call.kind in {"rule", "ask"}:
+        await ask_by_name(db, app, session, utterance, call.text, call.count or None)
+    else:
+        await run_spoken(db, app, session, person_id, False, utterance.id, call.kind, call.text)
     return True
 
 
@@ -297,7 +309,8 @@ async def ask_private(session_id: UUID, data: Question, request: Request, db: DB
 
 
 async def submit_question(session_id: UUID, data: Question, request: Request, db: DB, actor: Actor,
-                          *, private: bool = False, rate_limited: bool = True, client_id: str | None = None):
+                          *, private: bool = False, rate_limited: bool = True, client_id: str | None = None,
+                          window: int | None = None):
     await session_access(db, str(session_id), actor)
     if rate_limited:
         request.app.state.limiter.check(f"knowledge:{actor.person.id}", 15, 60)
@@ -309,7 +322,7 @@ async def submit_question(session_id: UUID, data: Question, request: Request, db
         raise HTTPException(409, "Choisissez une base de jeu dans le lobby")
     # Written questions only need the frozen base and the cloud agent, not the GPU:
     # they are available from the lobby onwards (preparation, rules checks before the game).
-    jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model)
+    jobs = await enqueue(db, session, data.question, actor=actor, private=private, tier=data.model, window=window)
     message = None
     if jobs and not private:
         # In the same transaction as the jobs: an agent cannot answer before the question shows.
@@ -344,12 +357,10 @@ async def transcribe_question(app, session, pcm: bytes) -> str:
     return " ".join(text.split())[:2000] if isinstance(text, str) else ""
 
 
-async def run_voice_command(session_id: UUID, request: Request, db: DB, actor: Actor):
+async def run_voice_command(session_id: UUID, call, request: Request, db: DB, actor: Actor):
     _, _, manager = await session_access(db, str(session_id), actor)
     session = await lock_session(db, str(session_id))
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
-    await order_initiative(db, request.app, session, actor.person.id, manager, str(uuid4()))
+    await run_spoken(db, request.app, session, actor.person.id, manager, str(uuid4()), call.kind, call.text)
     await db.commit()
 
 
@@ -381,14 +392,17 @@ async def voice_question(session_id: UUID, request: Request, db: DB, actor: Acto
     text = await transcribe_question(request.app, session, pcm)
     if not text:
         raise HTTPException(422, "Question inaudible")
-    call = parse_wake(text)
-    if call and call.text:
-        text = call.text  # the button already says who is addressed
-    if not private and is_initiative(text):
-        await run_voice_command(session_id, request, db, actor)
-        return {"question": text, "jobs": [], "items": [], "tier": tier, "command": "/init"}
+    call = parse_wake(text) or parse_follow_up(text)  # the button already says who is addressed
+    if not private and call and call.kind in SPOKEN_COMMANDS:
+        await run_voice_command(session_id, call, request, db, actor)
+        return {"question": text, "jobs": [], "items": [], "tier": tier, "command": SPOKEN_COMMANDS[call.kind]}
+    if not private and unparsed_roll(text):
+        return {"question": text, "jobs": [], "items": [], "tier": tier}
+    if call and call.kind in {"rule", "ask"}:
+        text = call.text
+    window = call.count if call and call.kind == "ask" and not private else None
     result = await submit_question(session_id, Question(question=text, model=tier), request, db, actor,
-                                   private=private, rate_limited=False)
+                                   private=private, rate_limited=False, window=window)
     return {"question": text, "jobs": result["items"], "items": result["items"], "tier": tier}
 
 
@@ -399,7 +413,8 @@ async def mirror_answer(db, session, job):
     await post_message(db, session.id, kind="rule_answer", sender_name="Agent", about_person_id=job.person_id,
                        body=result.get("answer") or "Je n’ai pas pu répondre à cette question.",
                        data={"asker": asker, "question": job.question, "citations": result.get("citations", []),
-                             "job_id": job.id, "status": job.status})
+                             "job_id": job.id, "status": job.status,
+                             **({"context_lines": result["context_lines"]} if "context_lines" in result else {})})
 
 
 async def current_access(db, job, session):
@@ -483,16 +498,12 @@ async def process_job(app, identifier):
         local_host = session.settings_json.get("compute_mode") == "local_host"
         store = catalog_for(db)
         tier = job.model_tier if job.model_tier in {"fast", "smart"} else "fast"
-        by_name = asked_by_name(job)
-        # A line caught by the microphones reaches the provider only with the lobby's opt-in, and alone:
-        # the table talk around it is not part of the request.
-        remote = cloud_agents.enabled() and (not by_name or bool(session.settings_json.get("remote_llm_opt_in")))
-        context = []
-        if remote and not by_name:
-            rows = (await db.scalars(select(m.Utterance).where(m.Utterance.session_id == session.id,
-                m.Utterance.status != "PARTIAL", m.Utterance.superseded_by.is_(None))
-                .order_by(m.Utterance.start_ms.desc()).limit(10))).all()
-            context = [(row.text or row.raw_text)[:300] for row in reversed(rows) if (row.text or row.raw_text)]
+        # A line caught by the microphones reaches the provider only with the lobby's opt-in. No rule question
+        # carries the talk around it: only a question about the transcript reads that, see read_the_table.
+        remote = cloud_agents.enabled() and (not asked_by_name(job) or bool(session.settings_json.get("remote_llm_opt_in")))
+    if request["agent"].startswith(TRANSCRIPT_AGENT):
+        await read_the_table(app, identifier)
+        return
     try:
         if store.get(request["base_id"])["revision"] != request["revision"]:
             raise ValueError("Base snapshot differs")
@@ -504,7 +515,7 @@ async def process_job(app, identifier):
             try:
                 generated = await cloud_agents.answer_question(
                     store, request["base_id"], request["revision"], request["question"], request["agent"],
-                    citations, context, tier=tier)
+                    citations, tier=tier)
                 extra = [Citation.model_validate(c).model_dump() for c in generated.pop("citations")]
                 answer = KnowledgeAnswer.model_validate({**generated, "citations": []})
                 known = {c["id"]: c for c in [*citations, *extra]}
@@ -551,6 +562,121 @@ async def process_job(app, identifier):
             await append_event(db, session.id, "knowledge.answer", job_json(job), "knowledge-answer:" + job.id)
             await mirror_answer(db, session, job)
         await db.commit()
+
+
+async def speaker_label(db, session, row, names: dict) -> str:
+    """"Player (Character)" on a seat, else the display name with the character when known."""
+    key = (row.person_id, row.character_id)
+    if key not in names:
+        seat = seat_people(session.settings_json).get(row.person_id or "")
+        person = await db.get(m.Person, row.person_id) if row.person_id and not seat else None
+        character = await db.get(m.Character, row.character_id) if row.character_id and not seat else None
+        label = seat_label(seat) if seat else person.display_name if person else "Inconnu"
+        names[key] = f"{label} ({character.name})" if character else label
+    return names[key]
+
+
+async def table_lines(db, session, job) -> list[dict]:
+    """The last finalized lines before the question, oldest first. Whispers and private messages live
+    elsewhere; erased lines are gone; the line that asks, and its lone name, are not part of the talk."""
+    window = int(job.agent.partition(":")[2])
+    rows = (await db.scalars(select(m.Utterance).where(m.Utterance.session_id == session.id,
+        m.Utterance.status != "PARTIAL", m.Utterance.superseded_by.is_(None), m.Utterance.created_at <= job.created_at)
+        .order_by(m.Utterance.start_ms.desc(), m.Utterance.id).limit(window * 3 + 20))).all()
+    lines: list[dict] = []
+    names: dict = {}
+    room = LINES_MAX_CHARS
+    for row in rows:
+        text = " ".join((row.text or row.raw_text or "").split())[:LINE_MAX_CHARS]
+        call = parse_wake(row.raw_text or "")
+        if row.id == job.utterance_id or not text or utterance_discarded(row) or (call and call.kind == "name"):
+            continue
+        line = f"{await speaker_label(db, session, row, names)} : {text}"
+        room -= len(line)
+        if room < 0 or len(lines) >= window:
+            break
+        lines.append({"id": row.id, "person_id": row.person_id, "line": line})
+    return lines[::-1]
+
+
+async def consented_lines(db, session, lines: list[dict]) -> list[dict]:
+    """What may leave for the provider: the lobby's opt-in, then each speaker's own consent."""
+    if not session.settings_json.get("remote_llm_opt_in"):
+        return []
+    consented: dict[str, bool] = {}
+    for person_id in {line["person_id"] for line in lines if line["person_id"]}:
+        consented[person_id] = bool(await consent_active(db, person_id, "remote_llm"))
+    # A table-link lobby's paper covers everyone at the table: a voice nobody could name stays, as "Inconnu".
+    unnamed = seat_mode(session.settings_json)
+    return [line for line in lines if consented.get(line["person_id"]) or (unnamed and not line["person_id"])]
+
+
+async def read_the_table(app, identifier):
+    """A question about the recent transcript. No text of it is ever logged."""
+    async with app.state.db.sessions() as db:
+        job = await db.get(m.KnowledgeJob, identifier)
+        session = await db.get(m.Session, job.session_id)
+        lines = await table_lines(db, session, job)
+        remote_lines = await consented_lines(db, session, lines)
+        question, tier, session_id = job.question, job.model_tier, session.id
+        local_host = session.settings_json.get("compute_mode") == "local_host"
+    used: list[dict] = []
+    result = None
+    if remote_lines and cloud_agents.enabled():
+        try:
+            result = {**await cloud_agents.answer_from_lines(question, [row["line"] for row in remote_lines], tier=tier),
+                      "method": "cloud_llm"}
+            used = remote_lines
+        except (cloud_agents.LLMError, ValueError, KeyError, TypeError) as error:
+            log.warning("Transcript answer failed: %s", type(error).__name__)
+    if result is None and lines and local_host:
+        try:
+            generated = await app.state.hosts.get(session_id).rpc("assistant", {
+                "question": (LOCAL_READING + question)[:2000],
+                "excerpts": [{"id": row["id"], "text": row["line"]} for row in lines]}, timeout=40)
+            result = {"answer": str(generated["answer"])[:2000], "model": generated.get("model"), "method": "local_llm"}
+            used = lines
+        except (httpx.HTTPError, HTTPException, ValueError, KeyError, TypeError, TimeoutError) as error:
+            log.warning("Local transcript answer failed: %s", type(error).__name__)
+    async with app.state.db.sessions() as db:
+        job = await db.get(m.KnowledgeJob, identifier)
+        if not job or job.status != "running":
+            return
+        try:
+            session = await lock_session(db, job.session_id)
+        except HTTPException:
+            return
+        ids = [row["id"] for row in used]
+        still = set((await db.scalars(select(m.Utterance.id).where(m.Utterance.id.in_(ids)))).all()) if ids else set()
+        if not await current_access(db, job, session) or still != set(ids):
+            job.status = "obsolete"
+            await db.commit()
+            return
+        if result is None:
+            job.status, job.failure = "error", "no_transcript_reader"
+            await db.flush()
+            await tell_unread(db, session, job, bool(lines))
+            await db.commit()
+            return
+        job.status = "answered"
+        job.result_json = {**result, "source_ids": [], "citations": [], "context_lines": len(used), "context_ids": ids}
+        await db.flush()
+        # The ledger is kept after an erasure: the answer repeats people's words, so it stays out of it.
+        await append_event(db, session.id, "knowledge.answer", {**job_json(job), "result": None},
+                           "knowledge-answer:" + job.id)
+        await mirror_answer(db, session, job)
+        await db.commit()
+
+
+async def tell_unread(db, session, job, had_lines: bool):
+    if not job.person_id:
+        return
+    name = await person_name(db, session, job.person_id) or "?"
+    body = (f"{WAKE_NAMES[0].name} ne peut pas relire les répliques : il faut l'option de prestataire externe du lobby "
+            "et le consentement des personnes, ou le PC hôte." if had_lines
+            else f"{WAKE_NAMES[0].name} n'a aucune réplique récente à relire.")
+    await post_message(db, session.id, kind="system", body=body, is_public=False, sender_person_id=job.person_id,
+                       sender_name=name, recipients=((job.person_id, name),))
 
 
 async def agent_loop(app):

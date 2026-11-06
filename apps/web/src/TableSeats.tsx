@@ -40,7 +40,7 @@ export function TableSeatsPanel({ session }: { session: Session }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [big, setBig] = useState(false);
-  const ended = ["STOPPING", "ENDED"].includes(session.status);
+  const ended = session.status === "STOPPING"; // a stopped lobby stays open: its table can be edited
   const rows: Draft[] =
     drafts ??
     (seats.data?.seats || []).map((seat) => ({

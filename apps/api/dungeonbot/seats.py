@@ -20,7 +20,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from . import models as m
-from .consent_checks import consent_active
+from .consent_checks import adopt_paper_consent, record_paper_consent
 from .domain import (
     INITIATIVE_BONUS_LIMIT,
     MANAGERS,
@@ -34,13 +34,17 @@ from .domain import (
     session_access,
     table_seats,
 )
-from .routes import CONSENT_TEXT, DB, Actor, cipher, person_json
+from .routes import DB, Actor, cipher, person_json
 from .schemas import Input
 from .security import authenticate, aware, create_auth, digest, now, secret
 
 router = APIRouter(prefix="/api/v1")
 
-LINK_HOURS = 24 * 7
+# The table link lives as long as the lobby, until the admin renews it: this date is not enforced.
+LINK_HOURS = 24 * 365 * 10
+# A seated guest stays signed in for the campaign (browsers cap a cookie at 400 days). Past that, or for a
+# login older than this rule, the app takes the persona back by itself through the stored table link.
+CAMPAIGN_LOGIN_HOURS = 24 * 400
 
 
 class SeatInput(Input):
@@ -52,13 +56,6 @@ class SeatInput(Input):
 
 class SeatsUpdate(Input):
     seats: list[SeatInput] = Field(default_factory=list, max_length=MAX_SEATS)
-
-
-def required_scopes(session) -> list[str]:
-    """Consents a seated person must give on the phone (voiceprint: the onboarding is mandatory)."""
-    settings = session.settings_json or {}
-    return ["capture", "voiceprint"] + (["session_audio"] if settings.get("retain_audio") else []) + (
-        ["remote_llm"] if settings.get("remote_llm_opt_in") else [])
 
 
 async def seat_status(db, session) -> list[dict]:
@@ -87,8 +84,6 @@ async def get_seats(session_id: UUID, db: DB, actor: Actor):
 async def put_seats(session_id: UUID, data: SeatsUpdate, db: DB, actor: Actor):
     await session_access(db, str(session_id), actor, True)
     session = await lock_session(db, str(session_id))
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
     if sum(1 for seat in data.seats if seat.role == "gm") > 1:
         raise HTTPException(422, "Un seul meneur de jeu")
     old = {seat["id"]: seat for seat in table_seats(session.settings_json)}
@@ -203,9 +198,8 @@ async def seat_link(session_id: UUID, request: Request, db: DB, actor: Actor, re
     """The table link (QR on the table PC). Kept encrypted so the owner's screen can show it again."""
     await session_access(db, str(session_id), actor, True)
     session = await lock_session(db, str(session_id))
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
     result = await ensure_seat_link(db, request, session, renew)
+    adopt_paper_consent(session)
     await db.commit()
     return result
 
@@ -213,8 +207,7 @@ async def seat_link(session_id: UUID, request: Request, db: DB, actor: Actor, re
 async def ensure_seat_link(db, request, session, renew=False) -> dict:
     stored = (session.settings_json or {}).get("seat_link") or {}
     invitation = await db.get(m.Invitation, stored.get("invitation_id")) if stored.get("invitation_id") else None
-    usable = (invitation is not None and not invitation.revoked_at and aware(invitation.expires_at) > now())
-    if usable and not renew:
+    if invitation is not None and not invitation.revoked_at and not renew:
         token = cipher(request).decrypt(stored["ct"].encode()).decode()
     else:
         if invitation is not None and not invitation.revoked_at:
@@ -233,22 +226,27 @@ async def ensure_seat_link(db, request, session, renew=False) -> dict:
 # --------------------------------------------------------------------------------------------------
 # admin magic link: the lobby owner's personal link (no password), opens the lobby signed in
 # --------------------------------------------------------------------------------------------------
-ADMIN_LINK_HOURS = 24 * 7
+MAX_ADMIN_LINKS = 8
 
 
 @router.post("/sessions/{session_id}/admin-link")
-async def admin_link(session_id: UUID, request: Request, db: DB, actor: Actor):
-    """Personal sign-in link for the lobby manager (several devices: phone + PC). Never share it."""
+async def admin_link(session_id: UUID, request: Request, db: DB, actor: Actor, renew: bool = False):
+    """Personal sign-in link for the lobby manager (several devices: phone + PC). Never share it.
+    Like the table link it lasts as long as the lobby, and stays the same until `renew`."""
     await session_access(db, str(session_id), actor, True)
     if not actor.user:
         raise HTTPException(403, "Compte requis")
     session = await lock_session(db, str(session_id))
-    token = secrets.token_urlsafe(24)
-    links = [link for link in (session.settings_json or {}).get("admin_links", [])
-             if link.get("expires_at", "") > now().isoformat()][-4:]
-    links.append({"hash": digest(token), "user_id": actor.user.id,
-                  "expires_at": (now() + timedelta(hours=ADMIN_LINK_HOURS)).isoformat()})
-    session.settings_json = {**session.settings_json, "admin_links": links}
+    links = list((session.settings_json or {}).get("admin_links", []))
+    mine = next((link for link in links if link.get("user_id") == actor.user.id and link.get("ct")), None)
+    if mine and not renew:
+        token = cipher(request).decrypt(mine["ct"].encode()).decode()
+    else:
+        token = secrets.token_urlsafe(24)
+        links = [link for link in links if not (renew and link.get("user_id") == actor.user.id)][-(MAX_ADMIN_LINKS - 1):]
+        links.append({"hash": digest(token), "user_id": actor.user.id,
+                      "ct": cipher(request).encrypt(token.encode()).decode()})
+        session.settings_json = {**session.settings_json, "admin_links": links}
     await db.commit()
     return {"url": f"{request.app.state.config.public_origin}/a#{session.id}.{token}"}
 
@@ -264,8 +262,8 @@ async def admin_redeem(data: AdminRedeem, request: Request, response: Response, 
     session = await db.get(m.Session, str(data.session_id))
     links = (session.settings_json or {}).get("admin_links", []) if session else []
     link = next((link for link in links if secrets.compare_digest(link.get("hash", ""), digest(data.token))), None)
-    if link is None or link.get("expires_at", "") <= now().isoformat():
-        raise HTTPException(404, "Lien organisateur invalide ou expiré")
+    if link is None:
+        raise HTTPException(404, "Lien organisateur invalide ou remplacé")
     user = await db.get(m.User, link["user_id"])
     person = await db.scalar(select(m.Person).where(m.Person.user_id == link["user_id"])) if user else None
     if not user or not user.is_active or not person:
@@ -287,7 +285,7 @@ class ClaimInput(TokenInput):
     # Open table: no prepared seat, the player types their name and character.
     player: str | None = Field(None, min_length=1, max_length=100)
     character: str | None = Field(None, max_length=100)
-    consents: list[str] = Field(default_factory=list, max_length=10)
+    consents: list[str] = Field(default_factory=list, max_length=10)  # ignored: pages still open send it
     # Accepted for older clients; the link alone is enough now.
     resume: str | None = Field(None, max_length=100)
     initiative_bonus: int | None = Field(None, ge=-INITIATIVE_BONUS_LIMIT, le=INITIATIVE_BONUS_LIMIT)
@@ -304,11 +302,8 @@ async def invitation_session(db, token: str, lock=False):
         raise HTTPException(404, "Lien de table invalide")
     session = await (lock_session(db, invitation.session_id) if lock else db.get(m.Session, invitation.session_id))
     stored = (session.settings_json or {}).get("seat_link") or {}
-    if (invitation.revoked_at or aware(invitation.expires_at) <= now()
-            or stored.get("invitation_id") != invitation.id):
-        raise HTTPException(410, "Lien de table expiré ou remplacé : demandez le nouveau QR code")
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
+    if invitation.revoked_at or stored.get("invitation_id") != invitation.id:
+        raise HTTPException(410, "Lien de table remplacé : demandez le nouveau QR code")
     return invitation, session
 
 
@@ -337,7 +332,7 @@ async def peek(data: TokenInput, request: Request, db: DB):
     for seat in seats:
         seat.pop("phone_holder", None)
     return {"session_id": session.id, "title": session.title, "status": session.status, "seats": seats,
-            "consents": {scope: CONSENT_TEXT[scope] for scope in required_scopes(session)},
+            "consents": {},  # collected on paper by the organiser; kept for pages still open
             "phone": await phone_people(db, session, actor),
             "me": person_json(actor.person) if actor else None,
             "manager": manager, "open": not (session.settings_json or {}).get("seats_closed"),
@@ -375,13 +370,6 @@ async def claim_reply(db, session, seat, person, companion, resume=None) -> dict
             "person": person_json(person), "companion": companion, "resume": resume}
 
 
-async def record_consents(db, session, person_id: str, granted: list[str]):
-    for scope in required_scopes(session):
-        if scope in granted and not await consent_active(db, person_id, scope):
-            db.add(m.Consent(person_id=person_id, scope=scope, legal_text_hash=digest(CONSENT_TEXT[scope]),
-                             version=1, method="table_seat"))
-
-
 async def take_back(db, request, response, session, seat, person, actor, data) -> bool:
     """Connect this device to a held guest persona, on top of the devices already connected: each
     registers its own microphone for the same person. Returns True when it is a companion of the caller.
@@ -395,9 +383,11 @@ async def take_back(db, request, response, session, seat, person, actor, data) -
         seat.pop("holder_speaks_as", None)
         if not data.add_to_phone:
             seat["holder_speaks_as"] = True
-            await record_consents(db, session, actor.person.id, data.consents)
+            await record_paper_consent(db, actor.person.id, rejoining=True)
         return True
-    await create_auth(db, response, request.app.state.config, person)
+    # Only a missing row: the silent reconnection comes this way, and must not undo a withdrawal.
+    await record_paper_consent(db, person.id)
+    await create_auth(db, response, request.app.state.config, person, hours=CAMPAIGN_LOGIN_HOURS)
     return False
 
 
@@ -433,6 +423,7 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
     if seat is None:
         raise HTTPException(404, "Place introuvable : le MJ a modifié la table, rechargez")
     apply_claim_fields(seats, seat, data)
+    adopt_paper_consent(session)
     actor = await authenticate(request, db, optional=True)
     if data.add_to_phone:
         try:
@@ -452,7 +443,7 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
             companion = actor.person.id != seat["person_id"]  # reload during the onboarding, or another tab
             if companion and actor.user and not data.add_to_phone:
                 seat["holder_speaks_as"] = True  # added to this phone earlier, now taken for good
-                await record_consents(db, session, actor.person.id, data.consents)
+                await record_paper_consent(db, actor.person.id, rejoining=True)
         elif held.user_id:
             # The link hands over guest personas only: an account's person carries its rights in this
             # lobby, and its personal data. Its owner reaches it with their own link.
@@ -464,9 +455,6 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
         reply = await claim_reply(db, session, seat, held, companion)
         await db.commit()
         return reply
-    missing = [scope for scope in required_scopes(session) if scope not in data.consents]
-    if missing:
-        raise HTTPException(422, "Consentements requis : " + ", ".join(missing))
     companion = data.add_to_phone or holder is not None
     if not companion and actor is not None and actor.user:
         person = actor.person
@@ -484,9 +472,9 @@ async def claim(data: ClaimInput, request: Request, response: Response, db: DB):
         participant = m.SessionParticipant(session_id=session.id, person_id=person.id, role="guest", is_player=True)
         db.add(participant)
         if not companion:
-            await create_auth(db, response, request.app.state.config, person)
+            await create_auth(db, response, request.app.state.config, person, hours=CAMPAIGN_LOGIN_HOURS)
     await db.flush()
-    await record_consents(db, session, person.id, data.consents)
+    await record_paper_consent(db, person.id, rejoining=True)
     resume = secret()
     seat.update(person_id=person.id, participant_id=participant.id, claimed_at=now().isoformat(),
                 resume_hash=digest(resume))

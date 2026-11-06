@@ -45,13 +45,9 @@ async def test_prepared_table_seat_claim_shared_phone_and_roster(app, client):
     try:
         peek = (await first.post("/api/v1/seat-invite/peek", json={"token": token})).json()
         assert {seat["player"] for seat in peek["seats"]} == {"Alice", "Bob", "Carole"}
-        assert set(peek["consents"]) == {"capture", "voiceprint"} and peek["phone"] == []
+        assert peek["consents"] == {} and peek["phone"] == []  # collected on paper by the organiser
         alice_seat = next(seat for seat in peek["seats"] if seat["player"] == "Alice")
-        # Consents are mandatory.
-        refused = await first.post("/api/v1/seat-invite/claim", json={"token": token, "seat_id": alice_seat["id"]})
-        assert refused.status_code == 422
-        alice = await first.post("/api/v1/seat-invite/claim", json={
-            "token": token, "seat_id": alice_seat["id"], "consents": ["capture", "voiceprint"]})
+        alice = await first.post("/api/v1/seat-invite/claim", json={"token": token, "seat_id": alice_seat["id"]})
         assert alice.status_code == 200, alice.text
         alice = alice.json()
         assert alice["companion"] is False and alice["resume"] and alice["person"]["display_name"] == "Alice"

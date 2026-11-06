@@ -187,9 +187,8 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
     })
     .click();
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
-  await page
-    .getByRole("button", { name: "Terminer et finaliser", exact: true })
-    .click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Terminée");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Arrêter", exact: true }).click();
+  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
   await guestContext.close();
 });

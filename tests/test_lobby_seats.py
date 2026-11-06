@@ -366,14 +366,14 @@ async def test_account_taking_a_persona_gives_its_own_consents_for_its_microphon
     assert ready.status_code == 200, ready.text
 
 
-async def test_account_taking_a_persona_without_consent_gets_no_microphone(app, client):
+async def test_account_taking_a_persona_is_covered_by_the_paper_too(app, client):
     _, base, token = await open_table(client)
     guest = phone(app)
     joined = await claim(guest, token, player="Bob")
     await client.post("/api/v1/seat-invite/claim", json={"token": token, "seat_id": joined["seat"]["id"], "consents": []})
     own = (await client.get(base)).json()["own_participant_id"]
     device = (await client.post(base + "/devices", json={"name": "PC", "participant_ids": [own]})).json()
-    assert (await client.patch(f"{base}/devices/{device['id']}", json={"status": "READY"})).status_code == 409
+    assert (await client.patch(f"{base}/devices/{device['id']}", json={"status": "READY"})).status_code == 200
 
 
 async def test_add_to_phone_new_persona_under_a_seated_caller(app, client):
@@ -585,7 +585,7 @@ async def test_seated_guest_keeps_the_voice_past_the_guest_ttl_and_can_be_taken_
         await later.aclose()
 
 
-async def test_voice_is_purged_as_before_once_the_lobby_ended(app, client):
+async def test_voice_stays_kept_in_a_stopped_lobby(app, client):
     session_id, base, token = await open_table(client)
     device_id = await prepare(client, session_id)
     assert device_id
@@ -597,9 +597,9 @@ async def test_voice_is_purged_as_before_once_the_lobby_ended(app, client):
         assert (await client.post(base + "/stop")).status_code == 200
         await age(app, person)
         await purge(app)
-        assert await voice_of(app, person) is None
-        assert person in await commands(app)
-        assert (await first.post("/api/v1/seat-invite/peek", json={"token": token})).status_code == 409
+        assert await voice_of(app, person) is not None
+        assert person not in await commands(app)
+        assert (await first.post("/api/v1/seat-invite/peek", json={"token": token})).status_code == 200
     finally:
         await first.aclose()
 

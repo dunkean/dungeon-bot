@@ -67,7 +67,8 @@ async def personal_export(request: Request, db: DB, actor: Actor):
         m.PrivateMessage.sender_person_id == actor.person.id,
         m.PrivateMessage.recipient_person_id == actor.person.id,
     )).order_by(m.PrivateMessage.created_at, m.PrivateMessage.id))).all()
-    chat = (await db.scalars(select(m.ChatMessage).where(or_(
+    # A secret group save holds every player's roll: it stays out of any personal export.
+    chat = (await db.scalars(select(m.ChatMessage).where(m.ChatMessage.kind != "save", or_(
         m.ChatMessage.sender_person_id == actor.person.id,
         m.ChatMessage.id.in_(select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id == actor.person.id))),
     ).order_by(m.ChatMessage.session_id, m.ChatMessage.seq))).all()

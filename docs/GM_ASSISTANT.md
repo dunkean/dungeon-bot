@@ -104,6 +104,29 @@ sur un texte partiel, et une réplique reçue plus d’une minute après avoir �
 est ignorée. Ajouter ou changer un nom se fait sur une ligne de `WAKE_NAMES`
 dans `apps/api/dungeonbot/wake.py`.
 
+Merlin lance aussi les dés, pour tout le monde et à la vue de tous : « Merlin,
+lance deux d6 plus trois » ou « Merlin, lance 2d6+3 » affiche ce qui a été compris,
+« 2d6+3 → 11 », sous le nom de la personne, ou « Quelqu’un » pour une voix non
+attribuée. Un ordre de dés qui n’est pas compris ne fait rien, sans question de
+règles. Deux ordres de la même personne à moins de cinq secondes n’en font qu’un.
+
+« Merlin, à qui le tour ? » affiche le tour pour toute la table et « Merlin, tour
+suivant » le fait avancer (MJ ou organisateur). L’équivalent écrit est `/turn`, dont
+la réponse reste à son auteur, et `/next`. `/init` enregistre l’ordre, PNJ compris,
+et le remet au début ; le numéro de tour augmente à la fin de l’ordre. Le suivi est
+manuel et n’utilise aucun modèle.
+
+« Merlin, regarde les 5 derniers dialogues et dis-moi qui a joué en dernier » ou
+`/ask 5 qui a joué en dernier ?` répond d’après les répliques récentes. Il faut le
+mot « regarde » avec la fenêtre, ou après une pause avec une question : « Merlin
+regarde la porte » ne déclenche rien. Le modèle ne répond que d’après ces répliques
+et dit quand il ne sait pas. Les conditions d’envoi sont dans [PRIVACY.md](PRIVACY.md).
+
+`/save dex 14` lance en secret le jet de sauvegarde de chaque joueur assis, avec son
+bonus ; un joueur sans bonus renseigné compte 0 et sa ligne le signale. Le DD est
+facultatif. Le résultat n’apparaît qu’au MJ et aux organisateurs, et ne se demande
+jamais à voix haute.
+
 L’initiative demandée à Merlin, écrite ou parlée, et celle du bouton de question
 vocale sont réservées à l’organisateur et à la place de rôle MJ. Les autres reçoivent
 un message visible d’eux seuls ; une voix non attribuée est ignorée sans message.

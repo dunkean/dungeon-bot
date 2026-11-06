@@ -14,6 +14,14 @@ name and reads as an address. The rule, in order; when in doubt it does not fire
    Without that pause "Merlin est mort ?" and "Merlin qui dort" are about Merlin, so they do not fire.
 6. Anything else, a plain statement after a comma included, is table talk.
 
+Rule 3 also covers the other orders, each a whole sentence: a dice roll ("lance deux d6 plus trois") and the
+turn orders ("tour suivant", "à qui le tour"). "lance" and "jette" with anything but dice stay silent, even
+with a question mark: an order that was not understood must not become a rule question.
+
+"regarde" opens a question about the recent transcript, the only request that carries table talk. It needs
+the window ("regarde les 5 derniers dialogues et ...") or, after a pause, a question ("regarde qui a joué").
+"Merlin regarde la porte" and "Merlin, regarde la porte." do not fire.
+
 The line after a lone name follows rules 3 to 5, the name alone counting as the pause.
 """
 import re
@@ -44,6 +52,16 @@ WAKE_COOLDOWN_MS = 5000  # two microphones on one person give near-duplicates
 WAKE_MAX_AGE_MS = 60000  # a final delivered later than this is a replay, not a request
 WAKE_MEMORY = 512
 
+WINDOW_DEFAULT = 10  # transcript lines read by "regarde" and /ask
+WINDOW_MAX = 50
+
+NUMBER_WORDS = {
+    "un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "sept": 7, "huit": 8, "neuf": 9,
+    "dix": 10, "onze": 11, "douze": 12, "treize": 13, "quatorze": 14, "quinze": 15, "seize": 16, "dix-sept": 17,
+    "dix-huit": 18, "dix-neuf": 19, "vingt": 20, "trente": 30, "quarante": 40, "cinquante": 50, "soixante": 60,
+    "cent": 100,
+}
+
 # Only a whole sentence that is this order: a question that merely mentions initiative goes to the agent.
 VOICE_INITIATIVE = re.compile(
     r"(?:(?:on\s+)?(?:lance[zr]?|fais|faites|faire|jette[zr]?)\s+"
@@ -60,7 +78,21 @@ _UNAMBIGUOUS = re.compile(
     r"|est-ce\s+qu(?:e\b|')|qu'est-ce\b|c'est\s+quoi)\b")
 _WEAK = re.compile(
     r"(?:qui|que|quoi|qu'|où|quand|[aà]\s+(?:quel|qui|quoi|combien)|de\s+quoi|explique|rappelle|d[ée]cris"
-    r"|[^\W\d_]+-(?:t-)?(?:je|tu|il|elle|on|nous|vous|ils|elles|moi)\b)(?:\b|(?<='))")
+    r"|r[ée]sume|[^\W\d_]+-(?:t-)?(?:je|tu|il|elle|on|nous|vous|ils|elles|moi)\b)(?:\b|(?<='))")
+_NUMBER = r"(?:\d+|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
+_WRITTEN_DICE = re.compile(r"(?:[+-]?(?:\d*d\d+|\d+))+")
+_SPOKEN_DICE = re.compile(
+    rf"(?:(?P<count>{_NUMBER})\s*)?(?:d|de|des)(?:\s+(?:de|a))?\s*(?P<sides>{_NUMBER})(?:\s+faces)?"
+    rf"(?:\s*(?P<sign>plus|moins|\+|-)\s*(?P<bonus>{_NUMBER}))?")
+_ROLL_ORDER = re.compile(r"(?:on\s+)?(?P<verb>lance[zr]?|jette[z]?|jeter)\s+(?P<what>.+)")
+_NEXT_TURN = re.compile(r"(?:(?:au|joueur|tour)\s+)?suivant|prochain\s+tour|tour\s+d'apres")
+_WHOSE_TURN = re.compile(r"(?:c'est\s+)?a\s+qui\s+(?:le\s+tour|de\s+jouer|le\s+tour\s+de\s+jouer)|c'est\s+a\s+qui"
+                         r"|c'est\s+(?:le\s+|au\s+)?tour\s+de\s+qui|qui\s+joue")
+_WINDOW = re.compile(
+    rf"regarde\s+(?:(?:les?|la)\s+)?(?:(?P<before>{_NUMBER})\s+)?derni[eè]re?(?P<plural>s?)\s+"
+    rf"(?:(?P<after>{_NUMBER})\s+)?(?:dialogues?|r[eé]pliques?|[eé]changes?|phrases?)\b[\s,:;]*(?:(?:et|puis)\s+)?",
+    re.IGNORECASE)
+_LOOK = re.compile(r"regarde(?=[\s,:;]|$)[\s,:;]*(?:(?:et|puis)\s+)?", re.IGNORECASE)
 
 
 def fold(text: str) -> str:
@@ -75,8 +107,9 @@ def compact(text: str) -> str:
 
 @dataclass(frozen=True)
 class WakeCall:
-    kind: Literal["name", "init", "rule"]
+    kind: Literal["name", "init", "rule", "roll", "next", "turn", "ask"]
     text: str = ""
+    count: int = 0  # "ask": how many transcript lines to read
 
 
 def is_initiative(text: str) -> bool:
@@ -109,9 +142,60 @@ def _asks(rest: str, paused: bool) -> bool:
     return paused and (rest.rstrip().endswith("?") or bool(_WEAK.match(opening)))
 
 
+def number(text: str) -> int:
+    return int(text) if text.isdigit() else NUMBER_WORDS[text]
+
+
+def spoken_dice(text: str) -> str | None:
+    """The /roll expression of a written or transcribed formula: "deux dés de 6 plus trois" -> "2d6+3"."""
+    folded = fold(text).replace("−", "-").strip(" .,!?…")
+    written = re.sub(r"\s+", "", folded)
+    if "d" in written and _WRITTEN_DICE.fullmatch(written):
+        return written
+    match = _SPOKEN_DICE.fullmatch(folded)
+    if not match:
+        return None
+    formula = f"{number(match['count']) if match['count'] else 1}d{number(match['sides'])}"
+    if match["bonus"]:
+        formula += ("+" if match["sign"] in {"plus", "+"} else "-") + str(number(match["bonus"]))
+    return formula
+
+
+def _roll_order(rest: str) -> tuple[str | None, bool]:
+    """The formula of a roll order, and whether the line is an order whose dice were not understood."""
+    match = _ROLL_ORDER.fullmatch(fold(rest).strip(" .,!?…"))
+    if not match or is_initiative(rest):
+        return None, False
+    formula = spoken_dice(match["what"])
+    return formula, formula is None and match["verb"] not in {"lancer", "jeter"}
+
+
+def _read_ask(rest: str, paused: bool) -> WakeCall | None:
+    window = _WINDOW.match(rest)
+    if window:
+        count = window["before"] or window["after"]
+        lines = number(count.casefold()) if count else WINDOW_DEFAULT if window["plural"] else 1
+        question = rest[window.end():].strip()
+        return WakeCall("ask", question, max(1, min(lines, WINDOW_MAX))) if question else None
+    question = rest[_LOOK.match(rest).end():].strip()  # type: ignore[union-attr]
+    return WakeCall("ask", question, WINDOW_DEFAULT) if question and paused and _asks(question, True) else None
+
+
 def read_request(rest: str, paused: bool) -> WakeCall | None:
     if is_initiative(rest):
         return WakeCall("init", rest)
+    order = fold(rest).replace("’", "'").strip(" .,!?…")
+    if _NEXT_TURN.fullmatch(order):
+        return WakeCall("next")
+    if _WHOSE_TURN.fullmatch(order):
+        return WakeCall("turn")
+    formula, not_understood = _roll_order(rest)
+    if formula:
+        return WakeCall("roll", formula)
+    if not_understood:
+        return None
+    if _LOOK.match(rest):
+        return _read_ask(rest, paused)
     return WakeCall("rule", rest) if _asks(rest, paused) else None
 
 
@@ -125,6 +209,18 @@ def parse_wake(text: str) -> WakeCall | None:
     if not _WORD.search(rest):
         return WakeCall("name")
     return read_request(rest, bool(_PAUSE.match(after)))
+
+
+def unparsed_roll(text: str) -> bool:
+    """A roll order whose dice were not understood, with or without the name: it does nothing."""
+    end = find_name(text)
+    rest = text if end is None else text[end:].lstrip(" \t\r\n,:;.!?…—–-")
+    return _roll_order(rest)[1]
+
+
+def failed_order(text: str) -> bool:
+    """Addressed by name, but its dice were not understood: it belongs to nobody, automatic answers included."""
+    return find_name(text) is not None and unparsed_roll(text)
 
 
 def parse_follow_up(text: str) -> WakeCall | None:

@@ -114,7 +114,7 @@ async def pair(session_id: UUID, request: Request, db: DB, actor: Actor):
     await compute_access(db, str(session_id), actor)
     session = await lock_session(db, str(session_id))
     await compute_access(db, str(session_id), actor)
-    if session.status not in {"DRAFT", "READY", "PAUSED"}:
+    if session.status not in {"DRAFT", "READY", "PAUSED", "ENDED"}:
         raise HTTPException(409, "Mettez la partie en pause avant de changer son hôte")
     request.app.state.limiter.check(f"host-pair:{actor.person.id}", 10, 60)
     lease = await db.scalar(select(m.LocalHost).where(m.LocalHost.session_id == session.id))

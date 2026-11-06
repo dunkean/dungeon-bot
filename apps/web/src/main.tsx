@@ -33,7 +33,7 @@ import { TableConsole } from "./TableConsole";
 import { GameContextPanel } from "./GameContext";
 import { CalibrationBanner, RecordingNotice } from "./Calibration";
 import { VoiceQuestion } from "./VoiceQuestion";
-import { TableJoin, tableLinkKey } from "./TableJoin";
+import { STOP_CONFIRM, TableJoin, tableLinkKey } from "./TableJoin";
 import { TableSeatsPanel, useSeats, type Seat } from "./TableSeats";
 import { LobbyChat } from "./LobbyChat";
 import { UtteranceDetails } from "./UtteranceDetails";
@@ -84,8 +84,8 @@ const statusLabels: Record<string, string> = {
   READY: "Prête",
   LIVE: "En cours",
   PAUSED: "En pause",
-  STOPPING: "Finalisation",
-  ENDED: "Terminée",
+  STOPPING: "Arrêt en cours",
+  ENDED: "Arrêtée",
 };
 function useRoute() {
   const [path, setPath] = useState(location.pathname);
@@ -159,6 +159,12 @@ function App() {
     }
   }
   const sessionId = path.startsWith("/sessions/") ? path.split("/")[2] : null;
+  useEffect(() => {
+    // A guest signed out by time: the stored table link brings the persona back, with nothing to enter.
+    if (!(me.error instanceof APIError) || me.error.status !== 401) return;
+    const token = sessionId && localStorage.getItem(tableLinkKey(sessionId));
+    if (token) location.href = "/t#" + token;
+  }, [me.error, sessionId]);
   return (
     <RpgShell
       me={me.data}
@@ -470,10 +476,7 @@ function CampaignPage({ id, action }: { id: string; action: Action }) {
                   : "Lobby en préparation"}
               </p>
               <span>
-                {s.status === "ENDED"
-                  ? "Lire la chronique"
-                  : "Rejoindre la table"}{" "}
-                →
+                Rejoindre la table →
               </span>
             </article>
           </Link>
@@ -1106,6 +1109,17 @@ function AdminLink({ navigate }: { navigate: (path: string) => void }) {
     </section>
   );
 }
+const micOnKey = (sessionId: string, personId: string) =>
+  `dungeonbot.mic-on:${sessionId}:${personId}`;
+/** A browser that wants a gesture may leave the audio start pending for ever: that counts as a refusal. */
+const withinMicDelay = (opening: Promise<void>) =>
+  Promise.race([
+    opening,
+    new Promise<void>((_, refuse) =>
+      setTimeout(() => refuse(new Error("Micro en attente")), 4000),
+    ),
+  ]);
+
 function PhonePlayers({
   sessionId,
   players,
@@ -1211,6 +1225,7 @@ function SessionPage({
   });
   const mic = useRef<Microphone | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [micNeedsTap, setMicNeedsTap] = useState(false);
   const [group, setGroup] = useState<string[]>([]);
   const clientTuning = useClientTuning(
     id,
@@ -1305,14 +1320,35 @@ function SessionPage({
         (d) =>
           d.id === saved && d.owner_participant_id === s.own_participant_id,
       );
-      if (existing)
+      if (existing) {
         setGroup(
           existing.participant_ids.filter(
             (pid) => pid !== s.own_participant_id,
           ),
         );
+        // A reload during the game: the microphone comes back by itself if the browser allows it.
+        // A muted one stays off, and a gesture may be required; the session stays LIVE either way.
+        if (
+          s.status === "LIVE" &&
+          sessionStorage.getItem(micOnKey(id, me.person.id))
+        )
+          void withinMicDelay(mic.current!.prepare())
+            .then(() => setDeviceId(existing.id))
+            .catch(() => setMicNeedsTap(true));
+      }
     }
   }, [s, id, me.person.id]);
+  useEffect(() => {
+    // Remembered only while it records: muting it, or stopping it, is a choice a reload must not undo.
+    // Per tab: a reload brings it back, but a second tab must not fight the first for the device.
+    if (!deviceId) return;
+    if (capture.muted || !mic.current?.enabled)
+      sessionStorage.removeItem(micOnKey(id, me.person.id));
+    else {
+      sessionStorage.setItem(micOnKey(id, me.person.id), "1");
+      setMicNeedsTap(false);
+    }
+  }, [deviceId, capture, id, me.person.id]);
   // A failed poll during a network outage must not stop the capture or hide the lobby:
   // only a real refusal from the server does.
   const refused =
@@ -1377,6 +1413,7 @@ function SessionPage({
         players={phonePlayers}
         capture={capture}
         micOn={!!deviceId && !!mic.current?.enabled}
+        micNeedsTap={micNeedsTap}
         muted={!!capture.muted}
         onMic={prepare}
         onMute={() => mic.current?.setMuted(!mic.current.muted)}
@@ -1523,15 +1560,24 @@ function SessionPage({
           {["LIVE", "PAUSED"].includes(s.status) && (
             <button
               className="danger"
-              onClick={() => action(() => api(`/sessions/${id}/stop`, "POST"))}
+              onClick={() =>
+                confirm(STOP_CONFIRM) &&
+                action(() => api(`/sessions/${id}/stop`, "POST"))
+              }
             >
-              Terminer et finaliser
+              Arrêter
             </button>
           )}
-          <LobbyInvite
-            id={id}
-            disabled={["STOPPING", "ENDED"].includes(s.status)}
-          />
+          {["STOPPING", "ENDED"].includes(s.status) && (
+            <button
+              onClick={() =>
+                action(() => api(`/sessions/${id}/restart`, "POST"))
+              }
+            >
+              Relancer
+            </button>
+          )}
+          <LobbyInvite id={id} disabled={false} />
           <details className="invitation-history">
             <summary>Invitations</summary>
             <Invitations id={id} action={action} />

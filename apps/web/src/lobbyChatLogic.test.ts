@@ -5,13 +5,17 @@ import {
   commandHints,
   initRows,
   insertMention,
+  keepPicks,
+  leadMentions,
   claimMovesIdentity,
   isNearBottom,
   mergeMessages,
   parseLeadingMentions,
+  contextLabel,
   parseBonus,
   parseOptionalSaves,
   parseSaves,
+  saveRows,
   rollTotal,
   signed,
   type Message,
@@ -86,6 +90,7 @@ describe("classifyMessage", () => {
       "init",
       "rule_question",
       "rule_answer",
+      "save",
     ] as const)
       expect(classifyMessage(message({ id: kind, kind }), "p1").card).toBe(
         true,
@@ -167,6 +172,19 @@ describe("commandHints", () => {
     expect(commandHints("/").at(-1)?.usage).toContain("Merlin");
     expect(commandHints("/r").map((c) => c.name)).not.toContain("Merlin,");
   });
+  it("offers /save to the GM and the managers only", () => {
+    expect(commandHints("/").map((c) => c.name)).not.toContain("/save");
+    expect(commandHints("/sa")).toEqual([]);
+    expect(commandHints("/sa", true).map((c) => c.name)).toEqual(["/save"]);
+    expect(commandHints("/", true).map((c) => c.name)).toContain("/save");
+    expect(commandHints("/save dex 14", true).map((c) => c.name)).toEqual([
+      "/save",
+    ]);
+  });
+  it("lists the turn commands and /ask", () => {
+    const names = commandHints("/").map((c) => c.name);
+    expect(names).toEqual(expect.arrayContaining(["/next", "/turn", "/ask"]));
+  });
   it("hides the French aliases", () => {
     const names = commandHints("/").map((c) => c.name);
     expect(names).toEqual(
@@ -184,6 +202,88 @@ describe("commandHints", () => {
     expect(commandHints("/roll 2d6").map((c) => c.name)).toEqual(["/roll"]);
     expect(commandHints("/r 1d20").map((c) => c.name)).toEqual(["/roll"]);
     expect(commandHints("/unknown thing")).toEqual([]);
+  });
+});
+
+describe("secret saves and transcript answers", () => {
+  it("sorts the rows and keeps the flags", () => {
+    const rows = saveRows({
+      rows: [
+        { name: "A", roll: 3, bonus: 1, total: 4, passed: false },
+        { name: "B", total: 15, passed: true, missing_bonus: true },
+        { name: 3, total: 1 },
+        null,
+      ],
+    });
+    expect(rows.map((row) => row.name)).toEqual(["B", "A"]);
+    expect(rows[0].missing_bonus).toBe(true);
+    expect(rows[1].passed).toBe(false);
+    expect(saveRows({ rows: [{ name: "A", total: 2 }] })[0].passed).toBeNull();
+    expect(saveRows({})).toEqual([]);
+  });
+  it("says how many lines an answer read", () => {
+    expect(contextLabel({ context_lines: 5 })).toContain("les 5 dernières");
+    expect(contextLabel({ context_lines: 1 })).toContain("la dernière");
+    expect(contextLabel({})).toBe("");
+  });
+});
+
+describe("a picked name never goes public", () => {
+  const isWhisper = (body: string, names: string[]) =>
+    names.every((name) =>
+      parseLeadingMentions(body, names).mentions.includes(name),
+    );
+
+  it("moves a tag that text landed in front of", () => {
+    expect(
+      leadMentions("l@Jean Claude e secret du donjon", ["Jean Claude"]),
+    ).toBe("@Jean Claude le secret du donjon");
+  });
+  it("leaves a well-formed line alone", () => {
+    expect(leadMentions("@Alice psst", ["Alice"])).toBe("@Alice psst");
+    expect(leadMentions("@alice psst", ["Alice"])).toBe("@alice psst");
+    expect(leadMentions("bonjour @Alice", [])).toBe("bonjour @Alice");
+  });
+  it("whispers whatever the order of the keystrokes and the tag", () => {
+    const names = ["Jean Claude", "Marie Dupont"];
+    const typed = "le secret";
+    const line = "@Jean Claude @Marie Dupont ";
+    // Every position a burst of keystrokes can land in, the tags included.
+    for (let cut = 0; cut <= line.length; cut++)
+      for (let size = 1; size <= typed.length; size++) {
+        const body = leadMentions(
+          line.slice(0, cut) + typed.slice(0, size) + line.slice(cut),
+          names,
+        );
+        expect(body.startsWith("@")).toBe(true);
+      }
+  });
+  it("puts back a tag that has vanished from the line", () => {
+    expect(leadMentions("le secret", ["Alice"])).toBe("@Alice le secret");
+    expect(leadMentions("", ["Alice"])).toBe("@Alice");
+  });
+  it("keeps a broken tag from going public", () => {
+    const body = leadMentions("x@Jexan Claude secret", ["Jean Claude"]);
+    expect(isWhisper(body, ["Jean Claude"])).toBe(true);
+  });
+  it("does not take a piece of a longer name", () => {
+    expect(
+      leadMentions("x@Jean Pierre y@Jean z", ["Jean", "Jean Pierre"]),
+    ).toBe("@Jean Pierre @Jean xyz");
+    expect(
+      leadMentions("@Jean Pierre salut", ["Jean"], ["Jean", "Jean Pierre"]),
+    ).toBe("@Jean @Jean Pierre salut");
+  });
+  it("drops a pick only when the sender deletes its tag", () => {
+    expect(keepPicks("@Alice salut", "salut", ["Alice"])).toEqual([]);
+    expect(keepPicks("@Alice salut", "@Alice salu", ["Alice"])).toEqual([
+      "Alice",
+    ]);
+    expect(keepPicks("@Alice ", "x@Alice ", ["Alice"])).toEqual(["Alice"]);
+    expect(keepPicks("@Alice ", "@Axlice ", ["Alice"])).toEqual(["Alice"]);
+    expect(keepPicks("@Alice @Bob ", "@Bob ", ["Alice", "Bob"])).toEqual([
+      "Bob",
+    ]);
   });
 });
 

@@ -75,17 +75,6 @@ async function call(page: Page, route: string, data = {}) {
   });
 }
 
-async function checkAll(scope: Locator) {
-  const boxes = scope.getByRole("checkbox");
-  for (let index = 0; index < (await boxes.count()); index++)
-    await boxes.nth(index).check();
-}
-
-async function consent(scope: Locator) {
-  await checkAll(scope);
-  await scope.getByRole("button", { name: "C’est moi, continuer" }).click();
-}
-
 async function fillPersona(
   scope: Locator,
   persona: { player: string; character: string; bonus?: string; gm?: boolean },
@@ -107,9 +96,10 @@ async function recordVoice(scope: Locator) {
     "Prise suivante",
   ]) {
     await scope.getByRole("button", { name }).click({ timeout: 15000 });
-    await expect(
-      scope.getByRole("button", { name: "Terminer la prise" }),
-    ).toBeHidden({ timeout: 20000 });
+    // Seen first: toBeHidden alone passes at once while a slow device is still opening the microphone.
+    const stop = scope.getByRole("button", { name: "Terminer la prise" });
+    await expect(stop).toBeVisible({ timeout: 15000 });
+    await expect(stop).toBeHidden({ timeout: 30000 });
   }
   await scope
     .getByRole("button", { name: "Valider ma voix" })
@@ -233,7 +223,7 @@ test.describe("lobby chat", () => {
     await expect(owner.locator(".lc-mic")).toHaveCount(0);
   });
 
-  test("a table link creates a GM and a player, consents and voice included", async ({
+  test("a table link creates a GM and a player, no consent step, voice included", async ({
     browser,
   }) => {
     gm = await device(browser, PHONE);
@@ -245,7 +235,6 @@ test.describe("lobby chat", () => {
       bonus: "3",
       gm: true,
     });
-    await consent(gmJoin);
     await recordVoice(gmJoin);
     await expect(gm.locator(".lobby-chat")).toBeVisible();
 
@@ -258,7 +247,6 @@ test.describe("lobby chat", () => {
       character: "Thorin",
       bonus: "-1",
     });
-    await consent(join);
     await recordVoice(join);
     await expect(player.locator(".lobby-chat")).toBeVisible();
 
@@ -280,7 +268,6 @@ test.describe("lobby chat", () => {
     await second.goto(link);
     const join = second.locator("main, body").first();
     await join.locator(".seat-choice", { hasText: "Jean Claude" }).click();
-    await consent(join);
     await expect(second.locator(".lobby-chat")).toBeVisible();
     expect(await identity(second)).toBe("Jean Claude");
     expect((await roster(player)).me).toBe((await roster(second)).me);
@@ -583,7 +570,6 @@ test.describe("lobby chat", () => {
     const added = gm.getByRole("dialog", { name: "Ajouter un joueur" });
     await added.getByRole("tab", { name: "Nouveau" }).click();
     await fillPersona(added, { player: "Sophie Martin", character: "Lyra" });
-    await consent(added);
     await recordVoice(added);
     await expect(added).toBeHidden();
     await expect(gm.getByRole("button", { name: MIC_ON })).toBeVisible();
@@ -599,7 +585,6 @@ test.describe("lobby chat", () => {
     await second.getByRole("button", { name: "+ Ajouter un joueur" }).click();
     const existing = second.getByRole("dialog", { name: "Ajouter un joueur" });
     await existing.locator(".seat-choice", { hasText: "Sophie" }).click();
-    await consent(existing);
     await expect(existing).toBeHidden();
     await expect(second.getByRole("button", { name: MIC_ON })).toBeVisible();
     expect((await audioSockets(second)).length).toBe(sockets);
@@ -612,7 +597,6 @@ test.describe("lobby chat", () => {
     const self = owner.getByRole("dialog", { name: "Je joue aussi" });
     await self.getByRole("tab", { name: "Nouveau" }).click();
     await fillPersona(self, { player: "Robin", character: "Arwen", bonus: "2" });
-    await consent(self);
     await recordVoice(self);
     await expect(self).toBeHidden();
     await expect(box).toBeChecked();
@@ -686,19 +670,47 @@ test.describe("lobby chat", () => {
     await owner.setViewportSize(DESKTOP);
   });
 
-  test("Terminer ends the game for everyone with the microphones running", async () => {
-    owner.once("dialog", (dialog) => dialog.accept());
-    await owner.getByRole("button", { name: "Terminer" }).click();
+  test("a reload changes nothing: the game stays live, the microphone comes back", async () => {
+    await expect(owner.locator(".lc-status")).toContainText("En direct");
+    await micOf(owner, "Marie Dupont").toBe("on");
+    await gm.reload();
+    await expect(gm.locator(".lobby-chat")).toBeVisible();
+    await expect(gm.getByRole("button", { name: MIC_ON })).toBeVisible({
+      timeout: 15000,
+    });
+    await micOf(owner, "Marie Dupont").toBe("on");
+    await expect(owner.locator(".lc-status")).toContainText("En direct");
+  });
+
+  test("Arrêter keeps the lobby open and Relancer goes on", async () => {
+    let asked = "";
+    owner.once("dialog", (dialog) => {
+      asked = dialog.message();
+      void dialog.accept();
+    });
+    await owner.getByRole("button", { name: "Arrêter" }).click();
+    expect(asked).toContain("reste ouvert");
     for (const page of [owner, gm, player, second])
-      await expect(page.locator(".lc-status")).toContainText("Terminée", {
+      await expect(page.locator(".lc-status")).toContainText("Arrêtée", {
         timeout: 45000,
       });
     await expect(gm.locator(".lc-mic")).toHaveCount(0);
     await micOf(owner, "Marie Dupont").toBe("off");
-    await gm.getByLabel("Message").fill("encore là");
-    await gm.getByLabel("Message").press("Enter");
-    await expect(gm.locator(".lc-composer .lc-error")).toContainText(
-      "Cette partie est terminée",
+    await expect(gm.locator(".lc-notice")).toContainText(
+      "l’organisateur peut la relancer",
     );
+    await say(gm, "encore là");
+    await expect(chat(owner)).toContainText("encore là");
+    await expect(player.getByRole("button", { name: "Relancer" })).toHaveCount(
+      0,
+    );
+
+    await owner.getByRole("button", { name: "Relancer" }).click();
+    for (const page of [owner, gm, player, second])
+      await expect(page.locator(".lc-status")).toContainText("En direct", {
+        timeout: 20000,
+      });
+    await micOf(owner, "Marie Dupont").toBe("on");
+    await expect(chat(gm)).toContainText("encore là");
   });
 });

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, or_, select, update
 
 from . import models as m
-from .domain import append_event, lock_session
+from .domain import append_event, lock_session, save_text
 from .erasure_journal import ErasureJournal
 from .security import digest
 
@@ -121,19 +121,51 @@ async def scrub_lobby(db, person_id, sessions):
             settings["table_seats"] = seats
         if "person_sheets" in settings:
             settings["person_sheets"] = sheets
+        if isinstance(settings.get("turns"), dict):
+            settings["turns"] = turns_without(settings["turns"], person_id)
         session.settings_json = settings
         await append_event(db, session_id, "roster.changed", {}, f"roster:{m.uid()}")
     received = select(m.ChatRecipient.message_id).where(m.ChatRecipient.person_id == person_id)
     alone = select(m.ChatRecipient.message_id).group_by(m.ChatRecipient.message_id).having(func.count() == 1)
     await db.execute(delete(m.ChatMessage).where(m.ChatMessage.id.in_(received), m.ChatMessage.id.in_(alone)))
     results = await db.stream_scalars(select(m.ChatMessage).where(
-        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind == "init"))
+        m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind.in_(["init", "save"])))
     async for row in results:
+        if row.kind == "save":
+            rolled = (row.data_json or {}).get("rows") or []
+            left = [entry for entry in rolled if entry.get("person_id") != person_id]
+            if len(left) != len(rolled):
+                row.data_json = {**row.data_json, "rows": left}
+                row.body = save_text(row.data_json["ability"], row.data_json.get("dc"), left)
+            continue
         order = (row.data_json or {}).get("order") or []
         kept = [entry for entry in order if entry.get("person_id") != person_id]
         if len(kept) != len(order):
             row.data_json = {**row.data_json, "order": kept}
             row.body = "Initiative : " + ", ".join(f"{entry['name']} {entry['total']}" for entry in kept)
+
+
+def turns_without(turns: dict, person_id: str) -> dict | None:
+    """The turn order without this person, the current turn staying on whoever holds it."""
+    order = turns.get("order") or []
+    kept = [entry for entry in order if entry.get("person_id") != person_id]
+    if not kept:
+        return None
+    index = int(turns.get("index") or 0)
+    before = sum(1 for entry in order[:index] if entry.get("person_id") == person_id)
+    return {**turns, "order": kept, "index": (index - before) % len(kept)}
+
+
+async def purge_read_answers(db, sessions):
+    """An answer read from the transcript repeats what people said: it goes when one of its lines goes."""
+    jobs = (await db.scalars(select(m.KnowledgeJob).where(m.KnowledgeJob.session_id.in_(sessions),
+                                                          m.KnowledgeJob.agent.like("transcript%")))).all()
+    for job in jobs:
+        lines = set((job.result_json or {}).get("context_ids") or [])
+        left = set((await db.scalars(select(m.Utterance.id).where(m.Utterance.id.in_(lines)))).all()) if lines else set()
+        if left != lines:
+            await db.delete(job)
+    await db.flush()
 
 
 def chat_jobs(row) -> set[str]:
@@ -144,6 +176,7 @@ def chat_jobs(row) -> set[str]:
 async def purge_chat_answers(db, sessions):
     """A chat answer repeats its question, and a question asked aloud repeats the transcript: both go with
     the job erased along with its utterance. An answer without any job left goes too."""
+    await purge_read_answers(db, sessions)
     rows = (await db.scalars(select(m.ChatMessage).where(
         m.ChatMessage.session_id.in_(sessions), m.ChatMessage.kind.in_(["rule_answer", "rule_question"])))).all()
     jobs = {job for row in rows for job in chat_jobs(row)}

@@ -1,5 +1,13 @@
 # Effacement et rétention
 
+## Consentement sur papier
+
+Dans un lobby à lien de table, le consentement est recueilli **sur papier par l’organisateur du lobby** : chaque joueur signe une feuille avant de jouer, et l’application ne pose aucune question. Elle ne voit pas cette feuille et ne peut pas vérifier qu’elle a été signée : la responsabilité de la recueillir, de la conserver et d’en informer chacun est celle de l’organisateur.
+
+L’application enregistre, pour chaque personne qui rejoint la table ou ouvre un micro, une ligne `consents` par portée (`capture`, `voiceprint`, `session_audio`, `remote_llm`) avec `method="paper"`, l’heure et l’empreinte du texte. Toutes les vérifications existantes s’appliquent à ces lignes comme à un consentement donné à l’écran. L’option de prestataire externe (`remote_llm_opt_in`) est donc active par défaut dans ces lobbys ; l’organisateur peut la couper.
+
+Le retrait reste possible à tout moment dans « Ma voix & mes données » et s’applique immédiatement. Un retrait n’est pas annulé automatiquement : une personne qui a retiré une portée ne la retrouve qu’en rejoignant de nouveau la table, pas au redémarrage de l’API, à l’ouverture d’un micro ni à la reconnexion silencieuse de son téléphone. L’effacement d’une personne supprime ses lignes, et rien ne les recrée tant qu’elle ne rejoint pas la table. L’export personnel les inclut. La notice « Partie enregistrée » et la notification de micro sur Android restent affichées. Hors lien de table, chacun consent à l’écran comme avant.
+
 ## Échanges hors conversation
 
 Le bouton « Mettre mon enregistrement en pause » coupe le microphone de cet appareil :
@@ -31,17 +39,29 @@ Les réponses de l’agent aux questions de table sont recopiées dans le chat p
 
 Le chat est exclu des exports de chronique et du contexte de l’assistant. L’export personnel inclut les messages écrits et les messages privés reçus. L’effacement d’une personne supprime ce qu’elle a écrit, les réponses à ses questions, les messages privés dont elle était l’unique destinataire, sa ligne dans les résultats d’initiative et sa place à la table ; un message privé à plusieurs personnes reste visible des autres, sans elle. Un texte d’un autre participant qui la citerait n’est pas réécrit. Le chat suit la suppression de la partie et sa rétention de chronique.
 
-Les jets de sauvegarde et la liste de PNJ d’une fiche ne sont servis qu’à sa personne (et aux joueurs de son téléphone), au MJ assis à la table et aux organisateurs. Les noms de PNJ deviennent publics au lancement de `/init`.
+Les jets de sauvegarde et la liste de PNJ d’une fiche ne sont servis qu’à sa personne (et aux joueurs de son téléphone), au MJ assis à la table et aux organisateurs. Les noms de PNJ deviennent publics au lancement de `/init`. L’ordre d’initiative et le tour courant sont gardés dans la partie, hors de ce que le serveur renvoie aux clients ; effacer une personne la retire de cet ordre.
 
 ## Merlin, l’assistant appelé par son nom
 
-Une réplique finale qui commence par le nom de l’assistant et se lit comme une demande (voir [GM_ASSISTANT.md](GM_ASSISTANT.md)) devient une question publique, comme un appui sur le bouton de question vocale. Seule cette réplique part vers l’agent de règles, sans le nom ; quand le nom et la question arrivent en deux répliques, seule la seconde part. Le reste de la table n’est envoyé nulle part de nouveau, et les dix répliques de contexte jointes aux questions écrites ne sont pas jointes à celle-ci.
+Une réplique finale qui commence par le nom de l’assistant et se lit comme une demande (voir [GM_ASSISTANT.md](GM_ASSISTANT.md)) devient une question publique, comme un appui sur le bouton de question vocale. Seule cette réplique part vers l’agent de règles, sans le nom ; quand le nom et la question arrivent en deux répliques, seule la seconde part. Aucune question de règles, écrite ou parlée, ne porte les répliques de la table : seule la relecture décrite plus bas le fait, sur demande explicite.
 
 La question apparaît dans le chat de tous, avec le nom de la personne attribuée ; une voix non attribuée reste sans nom. Comme toute question de table, elle est conservée dans `knowledge_jobs` et le journal partagé porte son texte (`knowledge.queued`). L’événement `wake.heard` ne porte que l’identifiant de la réplique. Rien n’est journalisé de la transcription, et l’API ne garde en mémoire que des horodatages par personne, en nombre borné.
 
-Le traitement revérifie les consentements des micros sources de la réplique avant la réponse. Sans l’option de lobby « prestataire externe » (`remote_llm_opt_in`), le texte d’une réplique captée ne part pas vers le prestataire, même si l’agent en ligne du site est configuré : la réponse vient de l’agent local ou d’un extrait de la base. Avec cette option, chaque personne déclarée sur le micro doit avoir donné son consentement `remote_llm`, sinon la question est abandonnée. Les questions écrites et le bouton de question vocale sont des gestes explicites : ils gardent leur comportement.
+Le traitement revérifie les consentements des micros sources de la réplique avant la réponse. Sans l’option de lobby « prestataire externe » (`remote_llm_opt_in`, active par défaut pour un lien de table), le texte d’une réplique captée ne part pas vers le prestataire, même si l’agent en ligne du site est configuré : la réponse vient de l’agent local ou d’un extrait de la base. Avec cette option, chaque personne déclarée sur le micro doit avoir son consentement `remote_llm`, sinon la question est abandonnée. Les questions écrites et le bouton de question vocale sont des gestes explicites : ils gardent leur comportement.
 
 Effacer une réplique efface la question qui en découle, sa réponse et leurs copies dans le chat, y compris quand la question était sans nom.
+
+## Relecture des dernières répliques
+
+« Merlin, regarde les 5 derniers dialogues et dis-moi… » et `/ask 5 …` sont le seul parcours qui envoie à un modèle ce que les autres ont dit. Le serveur joint les N dernières répliques finales (10 par défaut, 50 au plus, 500 caractères par réplique, 8 000 au total), sous la forme « personne : texte corrigé ». Il en écarte les répliques partielles, remplacées, effacées ou écartées par la curation, ainsi que la réplique qui pose la question. Les messages privés et le chat ne sont jamais joints.
+
+Vers le prestataire en ligne, il faut l’option de lobby `remote_llm_opt_in`, et chaque réplique n’est jointe que si la personne attribuée a son consentement `remote_llm` actif. Une réplique sans personne attribuée est jointe sous le nom « Inconnu » dans un lobby à lien de table, couvert par le papier, et retirée ailleurs. S’il ne reste rien, ou si l’agent en ligne est coupé, la question passe à l’agent du PC hôte, qui reste dans le lobby et reçoit toutes les répliques de la fenêtre. Sans l’un ni l’autre, seule la personne qui a demandé reçoit un message discret.
+
+La réponse est publique dans le chat, comme une réponse de règles, et indique le nombre de répliques lues. Elle répète ce qui a été dit : elle n’entre pas dans le journal partagé, et effacer l’une de ses répliques efface la réponse, la question et leurs copies dans le chat. Le contenu n’est jamais journalisé.
+
+## Jets de sauvegarde secrets
+
+`/save dex 14` est réservé au MJ et aux organisateurs, à l’écrit uniquement. Le résultat (`save` dans `chat_messages`) contient le jet de chaque joueur assis. Il n’est servi qu’aux organisateurs et à la personne de la place MJ, selon le rôle au moment de la lecture : un MJ retiré de sa place ne le lit plus, et un joueur qui tient la place du MJ sur un téléphone partagé non plus. Il est exclu de tous les exports personnels, celui du MJ compris, puisqu’il porte les jets de tous. Le journal partagé ne porte que son identifiant, comme pour un message privé : un joueur peut voir qu’un message existe, pas son contenu ni sa nature. Effacer une personne retire sa ligne.
 
 ## Reprendre un personnage
 
@@ -79,9 +99,11 @@ Un événement `privacy.erased` force les autres navigateurs autorisés à recha
 - Bridge Qwen optionnel : une seule prise par connexion, au plus 25 s, buffers d'état libérés à la fermeture. Cache multimodal et cache de préfixe vLLM désactivés pour éviter leur réutilisation entre prises. Les allocations physiques CPU/GPU ne sont pas une garantie d'effacement sécurisé de la mémoire par l'OS/pilote.
 - Extraits de référence : opt-in séparé ; `VOICE_SAMPLE_DAYS` (7 jours par défaut).
 - Profils invités et connexion invitée : `GUEST_TTL_HOURS` (24 h par défaut). L'expiration invalide aussi les candidats du worker.
-- Exception des personnages assis : tant qu'un invité occupe une place d'un lobby non terminé, le job de rétention repousse à chaque passage l'expiration de son profil vocal de `GUEST_TTL_HOURS`, et ne supprime ni ce profil ni ses enrôlements en cours, pour qu'il puisse reprendre son personnage avec sa voix. Cela vaut pour toute la vie du lobby, sans plafond : un lobby oublié garde ces empreintes jusqu'à sa fin ou sa suppression. Dès que la partie est terminée ou la place libérée, plus rien ne prolonge le profil : il est purgé comme les autres, au plus tard `GUEST_TTL_HOURS` après le dernier passage. Le retrait du consentement et l'effacement s'appliquent immédiatement, assis ou non. La connexion invitée garde sa durée de 24 h ; passé ce délai, l'appareil rouvre le lien de table pour reprendre son personnage.
+- Exception des personnages assis : un lobby à lien de table est une campagne. Arrêter la partie n'en termine rien, et l'organisateur peut la relancer des semaines plus tard. **Les empreintes vocales des personnes assises sont donc conservées, sans échéance automatique, jusqu'à ce que l'organisateur supprime le lobby, libère la place, ou que la personne soit effacée.** Le job de rétention repousse à chaque passage l'expiration de leur profil vocal, et ne supprime ni ce profil ni leurs enrôlements en cours, que la partie soit arrêtée ou non : un lobby oublié garde ces empreintes jusqu'à sa suppression. Dès que la place est libérée ou le lobby supprimé, plus rien ne prolonge le profil : il est purgé comme les autres, au plus tard `GUEST_TTL_HOURS` après le dernier passage. Le retrait du consentement et l'effacement s'appliquent immédiatement, assis ou non. La connexion d'un invité assis dure 400 jours, le maximum d'un cookie de navigateur ; passé ce délai, ou pour une connexion plus ancienne, l'appareil reprend son personnage par le lien de table qu'il a gardé, sans rien demander.
+- Liens : le lien de table et le lien organisateur durent autant que le lobby, jusqu'à ce que l'organisateur les renouvelle. Le lien de table reste utilisable partie arrêtée.
+- Une partie arrêtée n'enregistre rien : seule la capture s'arrête. Le chat, les commandes et les questions de règles restent disponibles.
 - Audio de partie conservé : durée de session de 1 à 30 jours, avec consentement de chacun ; purge explicite disponible.
-- Chronique : `transcript_retention_days` de la session ; sans durée configurée, conservation jusqu'à suppression explicite.
+- Chronique : `transcript_retention_days` de la session ; sans durée configurée, conservation jusqu'à suppression explicite. Cette durée ne s'applique pas à un lobby à lien de table, qui n'est jamais terminé : seul l'organisateur le supprime.
 - Job de rétention : `RETENTION_INTERVAL_SECONDS` (une heure par défaut). Un matériau expiré peut attendre ce job avant l'effacement physique en base ; l'accès audio vérifie aussi l'expiration.
 - Tombstones : conservés afin d'empêcher les rejouages d'anciens spools et sauvegardes. Aucun transcript/audio n'y est stocké.
 

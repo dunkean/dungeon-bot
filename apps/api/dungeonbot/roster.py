@@ -288,8 +288,6 @@ async def edit_person_row(db, session, person_id: str, data: MemberEdit):
 async def edit_member(session_id: UUID, seat_id: str, data: MemberEdit, request: Request, db: DB, actor: Actor):
     _, _, manager = await session_access(db, str(session_id), actor)
     session = await lock_session(db, str(session_id))
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
     seats = table_seats(session.settings_json)
     seat = next((seat for seat in seats if seat["id"] == seat_id), None)
     if seat is not None:

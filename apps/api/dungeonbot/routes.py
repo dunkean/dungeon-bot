@@ -21,7 +21,7 @@ from starlette.convertors import StringConvertor, register_url_convertor
 from . import models as m
 from . import schemas as s
 from .builtin_plugins import catalog_for, registry_for
-from .consent_checks import check_device_consents, consent_active
+from .consent_checks import check_device_consents, consent_active, record_paper_consent
 from .domain import (
     MANAGERS,
     act_as,
@@ -33,6 +33,7 @@ from .domain import (
     ingest_worker,
     lock_session,
     roster_changed,
+    seat_mode,
     session_access,
     session_tuning,
     table_seats,
@@ -59,7 +60,7 @@ from .worker_link import release_parked
 
 class SessionActionConvertor(StringConvertor):
     # Match only lifecycle commands so plugin paths can reach their own routers.
-    regex = "ready|start|pause|resume|stop"
+    regex = "ready|start|pause|resume|stop|restart"
 
 
 register_url_convertor("session_action", SessionActionConvertor())
@@ -107,7 +108,7 @@ def campaign_json(campaign, membership=None):
 
 def public_settings(settings):
     """Settings as shown to clients: the table tuning is reduced to the phone-side (capture) fields."""
-    hidden = {"table_tuning", "seat_link", "admin_links", "table_seats", "person_sheets"}
+    hidden = {"table_tuning", "seat_link", "admin_links", "table_seats", "person_sheets", "turns"}
     shown = {key: value for key, value in settings.items() if key not in hidden}
     shown["table_tuning_client"] = client_tuning(session_tuning(settings))
     # Table-link lobby (simple screen); seats themselves are served by /seats and /phone.
@@ -564,8 +565,6 @@ async def join_session(session_id: UUID, db: DB, actor: Actor):
     if not session:
         raise HTTPException(404, "Session introuvable")
     await campaign_access(db, session.campaign_id, actor)
-    if session.status == "ENDED":
-        raise HTTPException(409, "Session terminée")
     participant = await db.scalar(
         select(m.SessionParticipant).where(
             m.SessionParticipant.session_id == session.id, m.SessionParticipant.person_id == actor.person.id
@@ -635,8 +634,6 @@ async def edit_participant(
 @router.post("/sessions/{session_id}/invite", status_code=201)
 async def invite(session_id: UUID, data: s.InviteCreate, request: Request, db: DB, actor: Actor):
     session, _, _ = await session_access(db, str(session_id), actor, True)
-    if session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Cette partie est terminée")
     # A compact bearer invitation still carries 120 bits of random entropy.
     token = secrets.token_urlsafe(15)
     invitation = m.Invitation(
@@ -703,8 +700,6 @@ async def redeem(data: Redeem, request: Request, response: Response, db: DB):
         or invitation.uses >= invitation.max_uses
     ):
         raise HTTPException(410, "Invitation expirée, utilisée ou révoquée")
-    if session.status in {"ENDED", "STOPPING"}:
-        raise HTTPException(409, "Cette partie est terminée")
     if table_seats(session.settings_json) or invitation.id == (session.settings_json.get("seat_link") or {}).get(
             "invitation_id"):
         # Prepared table: only the listed players, through the table link (no unknown people).
@@ -756,8 +751,8 @@ async def redeem(data: Redeem, request: Request, response: Response, db: DB):
 async def guest_handoff(session_id: UUID, request: Request, db: DB, actor: Actor):
     # Any participant can hand a separate consent-capable invitation to a person near their phone.
     session, participant, _ = await session_access(db, str(session_id), actor)
-    if not participant or session.status in {"STOPPING", "ENDED"}:
-        raise HTTPException(409, "Rejoignez un lobby actif")
+    if not participant:
+        raise HTTPException(409, "Rejoignez d'abord ce lobby")
     if table_seats(session.settings_json):
         raise HTTPException(409, "Table préparée : ajoutez le joueur avec « Ajouter un joueur sur ce téléphone »")
     token = secret()
@@ -795,6 +790,9 @@ async def register_device(session_id: UUID, data: s.DeviceCreate, request: Reque
     if len(rows) != len(ids):
         raise HTTPException(422, "Participant hors session")
     await lock_session(db, session.id)
+    if seat_mode(session.settings_json):
+        for row in rows:  # the owner opening a microphone needs no seat first
+            await record_paper_consent(db, row.person_id)
     if data.device_id:
         device = await device_access(db, session.id, str(data.device_id), actor)
         if device.id in request.app.state.audio_devices:
@@ -891,7 +889,7 @@ async def ticket(session_id: UUID, data: s.TicketCreate, request: Request, db: D
 @router.post("/sessions/{session_id}/{action:session_action}")
 async def transition(
     session_id: UUID,
-    action: Literal["ready", "start", "pause", "resume", "stop"],
+    action: Literal["ready", "start", "pause", "resume", "stop", "restart"],
     request: Request,
     db: DB,
     actor: Actor,
@@ -904,6 +902,8 @@ async def transition(
         "pause": ({"LIVE"}, "PAUSED", "session.paused"),
         "resume": ({"PAUSED"}, "LIVE", "session.resumed"),
         "stop": ({"LIVE", "PAUSED"}, "STOPPING", "session.stopping"),
+        # A lobby is a campaign: nothing is final, and STOPPING comes back too if its flush never ended.
+        "restart": ({"ENDED", "STOPPING"}, "READY", "session.reopened"),
     }
     before, after, kind = allowed[action]
     if session.status not in before:
@@ -917,8 +917,8 @@ async def transition(
                 )
             )
         ).all()
-        if not devices and action == "resume":
-            # A network loss while paused may release the last microphone.
+        if not devices and (action == "resume" or session.started_at):
+            # A network loss while paused, or the stop before a restart, may release the last microphone.
             # Restore one previously prepared, still-consented device under the
             # session lock; the regular ticket admission handles other devices.
             disconnected = (
@@ -949,7 +949,10 @@ async def transition(
     session.status = after
     session.version += 1
     if action == "start":
-        session.started_at = now()
+        # Kept across restarts: it is the origin of the timeline, so new audio lands after the old audio.
+        session.started_at = session.started_at or now()
+    if action == "restart":
+        session.ended_at = None
     await append_event(
         db, session.id, kind, session_json(session), f"transition:{session.id}:{session.version}"
     )
@@ -975,13 +978,14 @@ async def transition(
                 session.id,
                 "audio.gap",
                 {"reason": "stop_flush_timeout", "needs_review": True},
-                f"stop-gap:{session.id}",
+                f"stop-gap:{session.id}:{session.version}",
             )
         session = await lock_session(db, session.id)
         if session.status == "STOPPING":
             session.status, session.ended_at = "ENDED", now()
             session.version += 1
-            await append_event(db, session.id, "session.ended", session_json(session), f"ended:{session.id}")
+            await append_event(db, session.id, "session.ended", session_json(session),
+                               f"ended:{session.id}:{session.version}")
             await db.commit()
             request.app.state.session_states[session.id] = session.status
     return session_json(session)

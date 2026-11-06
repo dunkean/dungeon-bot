@@ -48,6 +48,7 @@ SEAT_PUBLIC_KEYS = ("id", "player", "character", "role", "participant_id", "pers
 INITIATIVE_BONUS_LIMIT = 50
 SAVE_KEYS = ("str", "dex", "con", "int", "wis", "cha")
 SAVE_MIN, SAVE_MAX = -20, 30
+SAVE_LABELS = {"str": "FOR", "dex": "DEX", "con": "CON", "int": "INT", "wis": "SAG", "cha": "CHA"}
 
 
 def table_seats(settings: dict | None) -> list[dict]:
@@ -78,6 +79,15 @@ def merged_saves(stored, sent: dict[str, Any] | None) -> dict[str, int]:
         else:
             saves[key] = value
     return saves
+
+
+def save_text(ability: str, dc: int | None, rows: list[dict]) -> str:
+    """Body of a secret group save: only the GM and the managers ever read it."""
+    def outcome(row):
+        return "" if row.get("passed") is None else " ✓" if row["passed"] else " ✗"
+
+    head = f"Jet secret {SAVE_LABELS[ability]}" + (f" DD {dc}" if dc is not None else "")
+    return head + " : " + ", ".join(f"{row['name']} {row['total']}{outcome(row)}" for row in rows)
 
 
 def public_seat(seat: dict) -> dict:
@@ -445,7 +455,8 @@ async def ingest_worker(db: AsyncSession, message: WorkerEvent, locked_session=N
     )
     if existing:
         return existing
-    if session.status not in {"LIVE", "PAUSED", "STOPPING", "ENDED"}:
+    # READY after a restart: the worker may still be delivering the end of the previous run.
+    if session.status not in {"LIVE", "PAUSED", "STOPPING", "ENDED"} and not session.started_at:
         raise HTTPException(409, "Session non démarrée")
     person_id = str(message.person_id) if message.person_id else None
     character_id = str(message.character_id) if message.character_id else None
