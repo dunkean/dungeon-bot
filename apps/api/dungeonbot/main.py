@@ -16,6 +16,8 @@ from .db import Database
 from .exports import export_slots
 from .gpu import GPUClient, worker_compatible
 from .host_transport import HostBroker
+from .lobby_events import lobby_watch_loop
+from .lobby_events import router as lobby_events_router
 from .local_hosts import router as local_host_router
 from .personal import router as personal_router
 from .plugins import mount
@@ -52,12 +54,16 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
             await db.commit()
         task = asyncio.create_task(retention_loop(app))
         privacy_task = asyncio.create_task(command_loop(app))
+        watch_task = asyncio.create_task(lobby_watch_loop(app))
         try:
             async with plugins.running(app):
                 yield
         finally:
             task.cancel()
             privacy_task.cancel()
+            watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch_task
             with contextlib.suppress(asyncio.CancelledError):
                 await task
             with contextlib.suppress(asyncio.CancelledError):
@@ -75,6 +81,7 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.state.limiter = RateLimiter()
     app.state.wake = WakeListener()
     app.state.audio_devices = set()
+    app.state.audio_clients = {}  # device id -> "phone" | "pc", while its socket is open
     app.state.audio_holders = {}  # device id -> the socket streaming it
     app.state.parked_links = {}  # device id -> worker stream waiting for its phone to come back
     app.state.presence = Presence()
@@ -130,6 +137,7 @@ def create_app(config: Settings | None = None, gpu=None, plugins=None):
     app.include_router(seats_router)
     app.include_router(roster_router)
     app.include_router(chat_router)
+    app.include_router(lobby_events_router)
     app.include_router(internal)
     app.include_router(websocket_router)
 

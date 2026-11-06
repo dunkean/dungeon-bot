@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyMessage,
+  connectionBadges,
   citationTitles,
   commandHints,
   initRows,
@@ -370,5 +371,23 @@ describe("claimMovesIdentity", () => {
     expect(
       claimMovesIdentity({ companion: false, person: { id: "me" } }, me),
     ).toBe(false);
+  });
+});
+
+describe("connectionBadges", () => {
+  it("shows the devices of a person, or who added them", () => {
+    expect(
+      connectionBadges({
+        added: false,
+        host: null,
+        clients: ["pc", "phone"],
+      }).map((badge) => badge.icon),
+    ).toEqual(["💻", "📱"]);
+    expect(
+      connectionBadges({ added: true, host: "Alice", clients: ["phone"] }),
+    ).toEqual([{ icon: "➕", title: "Joueur ajouté sur l’appareil de Alice" }]);
+    expect(connectionBadges({ added: false, host: null, clients: [] })).toEqual(
+      [],
+    );
   });
 });

@@ -711,3 +711,77 @@ async def test_cut_upload_is_a_clean_answer_not_a_server_error(app):
     await app(scope, receive, send)
     start = next(message for message in sent if message["type"] == "http.response.start")
     assert start["status"] == 400
+
+
+async def test_a_cut_stream_stops_at_the_api_and_comes_back(app, client):
+    """The phone keeps sending and is told nothing: only the server side changes."""
+    async with live_table(app, client) as (session_id, device_id, worker, audio), audio() as ws:
+        await anchored(ws)
+        url = f"/api/v1/sessions/{session_id}/devices/{device_id}/cut"
+        await ws.send(AudioPacket(0, 0, FRAME).encode())
+        await until(lambda: len(worker.packets) == 1)
+        assert (await client.post(url, json={"cut": True})).status_code == 200
+        await asyncio.sleep(0.6)  # the socket reads the cut list twice a second
+        await ws.send(AudioPacket(1, 320, FRAME).encode())
+        await until(lambda: any(item == {"type": "mute"} for item in worker.received))
+        for index in range(2, 6):
+            await ws.send(AudioPacket(index, index * 320, FRAME).encode())
+        await asyncio.sleep(0.1)
+        assert len(worker.packets) == 1
+        assert (await client.post(url, json={"cut": False})).status_code == 200
+        await asyncio.sleep(0.6)
+        await ws.send(AudioPacket(6, 6 * 320, FRAME).encode())
+        await until(lambda: len(worker.packets) == 2)
+        assert worker.packets[-1].sequence == 6
+        assert any(item == {"type": "unmute"} for item in worker.received)
+        assert not await gaps(client, session_id, "socket_down")
+
+
+async def test_the_gm_streams_from_a_phone_and_a_pc_at_once_and_the_pc_has_no_owner(app, client):
+    """Same account on two devices: two streams, and the PC, which hears the room, is nobody's microphone."""
+    _, session_id = await lobby(client)
+    base = f"/api/v1/sessions/{session_id}"
+    token = (await client.post(base + "/seat-link")).json()["url"].split("#", 1)[1]
+    assert (await client.post("/api/v1/seat-invite/claim", json={"token": token, "player": "Robin"})).status_code == 200
+    phone_id = await prepare(client, session_id)
+    own = (await client.get(base)).json()["own_participant_id"]
+    pc_id = (await client.post(base + "/devices", json={"name": "Micro de Robin", "participant_ids": [own]})).json()["id"]
+    assert (await client.patch(f"{base}/devices/{pc_id}", json={"status": "READY"})).status_code == 200
+    assert (await client.post(base + "/start")).status_code == 200
+    async with app.state.db.sessions() as db:
+        session = await db.get(m.Session, session_id)
+        session.started_at = session.started_at - timedelta(seconds=60)
+        await db.commit()
+    app.state.live_since[session_id] -= 60_000
+    worker = Worker()
+    async with websockets.serve(worker, "127.0.0.1", 0, max_size=None) as gpu_server:
+        app.state.config.gpu_url = f"http://127.0.0.1:{gpu_server.sockets[0].getsockname()[1]}"
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="off"))
+        running = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            await until(lambda: server.started)
+
+            async def stream(device_id, agent):
+                ticket = (await client.post(base + "/tickets", json={"purpose": "audio", "device_id": device_id})).json()["ticket"]
+                return await websockets.connect(
+                    f"ws://127.0.0.1:{sock.getsockname()[1]}/ws/v1/sessions/{session_id}/audio?ticket={ticket}",
+                    origin="http://test", max_size=None, user_agent_header=agent)
+
+            on_phone = await stream(phone_id, "Mozilla/5.0 (Linux; Android 14) Chrome/142.0 Mobile Safari/537.36")
+            on_pc = await stream(pc_id, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/142.0 Safari/537.36")
+            for ws in (on_phone, on_pc):
+                await anchored(ws)
+                await ws.send(AudioPacket(0, 0, FRAME).encode())
+            await until(lambda: len(worker.hellos) == 2 and len(worker.packets) == 2)
+            owners = {hello["stream_id"]: hello["owner_person_id"] for hello in worker.hellos}
+            assert owners[phone_id] and owners[pc_id] is None
+            row = next(row for row in (await client.get(base + "/roster")).json()["members"] if row["player"] == "Robin")
+            assert row["mic"] == "on" and sorted(stream["client"] for stream in row["streams"]) == ["pc", "phone"]
+            await on_phone.close()
+            await on_pc.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(running, 15)

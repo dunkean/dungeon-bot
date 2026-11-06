@@ -58,6 +58,12 @@ export function parseSaves(draft: Record<SaveKey, string>): Saves | null {
 export const signed = (value: number) =>
   value >= 0 ? `+${value}` : String(value);
 
+export type Client = "phone" | "pc";
+export type Stream = {
+  device_id: string;
+  client: Client;
+  state: "on" | "muted" | "cut";
+};
 export type Member = {
   seat_id: string;
   person_id: string | null;
@@ -66,7 +72,14 @@ export type Member = {
   role: "gm" | "player";
   is_manager: boolean;
   online: boolean;
-  mic: "on" | "muted" | "off";
+  /** Where this person is connected right now. */
+  clients: Client[];
+  /** Added on someone else's device (`host`), with no connection of their own. */
+  added: boolean;
+  host: string | null;
+  mic: "on" | "muted" | "cut" | "off";
+  /** The audio streams open for this person: only sent to the lobby manager. */
+  streams: Stream[];
   initiative_bonus: number;
   npcs: Npc[];
   voice_ready: boolean;
@@ -74,6 +87,33 @@ export type Member = {
   saves?: Saves | null;
 };
 export type Roster = { members: Member[]; me: string; manager: boolean };
+
+export const CLIENT_ICON: Record<Client, string> = { phone: "📱", pc: "💻" };
+export const MIC_BADGE: Record<Member["mic"], [string, string]> = {
+  on: ["🎤 on", "Micro actif"],
+  muted: ["🔇 pause", "Micro en pause"],
+  cut: ["🚫 coupé", "Flux coupé par l’organisateur"],
+  off: ["off", "Micro éteint"],
+};
+
+/** What follows a name: added on someone's device, or the devices this person is on. */
+export function connectionBadges(
+  member: Pick<Member, "added" | "host" | "clients">,
+): { icon: string; title: string }[] {
+  if (member.added)
+    return [
+      {
+        icon: "➕",
+        title: member.host
+          ? `Joueur ajouté sur l’appareil de ${member.host}`
+          : "Joueur ajouté",
+      },
+    ];
+  return member.clients.map((client) => ({
+    icon: CLIENT_ICON[client],
+    title: client === "phone" ? "Sur un téléphone" : "Sur un PC",
+  }));
+}
 
 export type MessageKind =
   | "say"

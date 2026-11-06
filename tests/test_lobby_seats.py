@@ -72,7 +72,8 @@ async def test_roster_shape_is_per_person_and_free_of_secrets(app, client):
         data = roster.json()
         assert data["me"] == person and data["manager"] is False
         assert set(data["members"][0]) == {"seat_id", "person_id", "player", "character", "role", "is_manager", "online",
-                                           "mic", "initiative_bonus", "npcs", "saves", "voice_ready"}
+                                           "clients", "added", "host", "mic", "streams", "initiative_bonus", "npcs",
+                                           "saves", "voice_ready"}
         free = next(row for row in data["members"] if row["player"] == "Carole")
         assert (free["person_id"], free["role"], free["voice_ready"]) == (None, "gm", False)
         # The owner has no seat: one chat row, nothing that makes them a speaker.
@@ -529,7 +530,7 @@ async def test_leave_rights_and_a_guest_leaving_only_disconnects_this_device(app
 async def test_owner_running_a_mic_is_no_fallback_speaker_until_seated(app, client):
     session_id, _, token = await open_table(client)
     device_id = await prepare(client, session_id)
-    socket_view = SimpleNamespace(app=app)
+    socket_view = SimpleNamespace(app=app, headers={})
     hello = await worker_hello(socket_view, session_id, device_id, None)
     assert hello["owner_person_id"] is None and hello["roster"] == []
     owner = await claim(client, token, player="Robin")

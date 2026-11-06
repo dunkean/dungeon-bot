@@ -5,8 +5,9 @@ owner: they can be written to, but they are no speaker until they take a seat th
 (the worker's roster stays seats only, see realtime.session_roster). Such a row has the synthetic
 seat id "p-<person id>"; its sheet lives in settings_json["person_sheets"].
 
-`online` and `mic` are derived, never stored: events sockets are counted here, audio sockets are in
-app.state.audio_devices. Both live in memory, the API being a single process.
+`online`, `clients` and `mic` are derived, never stored: events sockets are counted here, audio sockets are
+in app.state.audio_devices. Both live in memory, the API being a single process. `added` marks a companion
+sitting at someone else's device, `host` being that person's name.
 """
 from collections import Counter
 from typing import Any, Literal
@@ -21,6 +22,7 @@ from .domain import (
     INITIATIVE_BONUS_LIMIT,
     MANAGERS,
     SAVE_KEYS,
+    cut_streams,
     live_voices,
     lock_session,
     merged_saves,
@@ -38,33 +40,53 @@ PERSON_ROW = "p-"
 MAX_NPCS = 50
 
 
+def client_kind(user_agent: str | None) -> Literal["phone", "pc"]:
+    """A desktop browser is a PC. Anything else is a phone: its browser, or the socket of the Android app."""
+    agent = user_agent or ""
+    desktop = any(mark in agent for mark in ("Windows NT", "Macintosh", "X11"))
+    return "pc" if desktop and not any(mark in agent for mark in ("Mobi", "Android")) else "phone"
+
+
 class Presence:
     """Open events sockets per session and person."""
 
     def __init__(self):
         self.sessions: dict[str, Counter[str]] = {}
+        self.clients: dict[str, Counter[tuple[str, str]]] = {}
 
-    def join(self, session_id: str, person_id: str) -> bool:
+    def join(self, session_id: str, person_id: str, client: str = "phone") -> bool:
         """True when this person just came online."""
         people = self.sessions.setdefault(session_id, Counter())
         people[person_id] += 1
+        self.clients.setdefault(session_id, Counter())[person_id, client] += 1
         return people[person_id] == 1
 
-    def leave(self, session_id: str, person_id: str) -> bool:
+    def leave(self, session_id: str, person_id: str, client: str = "phone") -> bool:
         """True when this person just went offline."""
         people = self.sessions.get(session_id)
         if people is None or not people[person_id]:
             return False
         people[person_id] -= 1
+        kinds = self.clients[session_id]
+        kinds[person_id, client] -= 1
+        if kinds[person_id, client] <= 0:
+            del kinds[person_id, client]
         if people[person_id]:
             return False
         del people[person_id]
         if not people:
             del self.sessions[session_id]
+            del self.clients[session_id]
         return True
 
     def online(self, session_id: str) -> set[str]:
         return set(self.sessions.get(session_id, ()))
+
+    def client_kinds(self, session_id: str) -> dict[str, set[str]]:
+        kinds: dict[str, set[str]] = {}
+        for person_id, client in self.clients.get(session_id, ()):
+            kinds.setdefault(person_id, set()).add(client)
+        return kinds
 
 
 def speaking_person(session, actor) -> str:
@@ -113,25 +135,30 @@ def save_npcs(session, person_id: str, npcs: list[dict]):
         save_person_sheet(session, person_id, {**person_sheet(session, person_id), "npcs": npcs})
 
 
-async def mic_states(db, app, session_id: str, participants: dict[str, str]) -> dict[str, str]:
-    """person id -> "on" | "muted", from the audio sockets open right now. A device counts for its
-    owner and its declared group; one device still recording wins over a muted one."""
+async def live_streams(db, app, session, participants: dict[str, str]) -> dict[str, list[dict]]:
+    """person id -> the audio sockets open right now. A device counts for its owner and its declared group."""
     live = app.state.audio_devices
     devices = [device for device in (await db.scalars(select(m.CaptureDevice).where(
-        m.CaptureDevice.session_id == session_id))).all() if device.id in live]
+        m.CaptureDevice.session_id == session.id))).all() if device.id in live]
     if not devices:
         return {}
     groups = (await db.execute(select(m.CaptureDevicePerson.device_id, m.CaptureDevicePerson.participant_id).where(
         m.CaptureDevicePerson.device_id.in_([device.id for device in devices])))).all()
-    states: dict[str, str] = {}
+    cut = cut_streams(session.settings_json)
+    streams: dict[str, list[dict]] = {}
     for device in devices:
-        state = "muted" if device.status == "MUTED" else "on"
+        state = "cut" if device.id in cut else "muted" if device.status == "MUTED" else "on"
+        stream = {"device_id": device.id, "client": app.state.audio_clients.get(device.id, "phone"), "state": state}
         linked = {device.owner_participant_id} | {row[1] for row in groups if row[0] == device.id}
         for participant_id in linked:
-            person_id = participants.get(participant_id)
-            if person_id and states.get(person_id) != "on":
-                states[person_id] = state
-    return states
+            if person_id := participants.get(participant_id):
+                streams.setdefault(person_id, []).append(stream)
+    return streams
+
+
+def mic_state(streams: list[dict]) -> str:
+    """One device still recording wins over the others."""
+    return max((stream["state"] for stream in streams), key=("muted", "cut", "on").index, default="off")
 
 
 def shown_saves(saves) -> dict[str, int | None] | None:
@@ -160,17 +187,24 @@ async def roster_members(db, app, session) -> list[dict]:
     seats = table_seats(session.settings_json)
     voices = await live_voices(db, [*people, *(seat.get("person_id") for seat in seats)])
     online = app.state.presence.online(session.id)
-    mics = await mic_states(db, app, session.id, {row[0].id: person_id for person_id, row in people.items()})
+    kinds = app.state.presence.client_kinds(session.id)
+    streams = await live_streams(db, app, session, {row[0].id: person_id for person_id, row in people.items()})
     members = []
     for seat in seats:
         person_id, holder = seat.get("person_id"), seat.get("phone_holder")
         taken_by = holder if seat.get("holder_speaks_as") else None
+        added = bool(holder and not taken_by)
+        host = next((str(other.get("player")) for other in seats if other.get("person_id") == holder), None) \
+            or (people[holder][1].display_name if holder in people else None)
+        own_streams = streams.get(person_id or "") or streams.get(holder or "") or []  # a companion uses the holder's phone
         members.append({
             "seat_id": seat["id"], "person_id": person_id, "player": seat.get("player"),
             "character": seat.get("character"), "role": "gm" if seat.get("role") == "gm" else "player",
             "is_manager": person_id in managers or taken_by in managers,
             "online": person_id in online or holder in online,
-            "mic": mics.get(person_id or "") or mics.get(holder or "") or "off",  # a companion uses the holder's phone
+            "clients": sorted(kinds.get(person_id or "", set()) | kinds.get(holder or "", set())),
+            "added": added, "host": host if added else None,
+            "mic": mic_state(own_streams), "streams": own_streams,
             "initiative_bonus": int(seat.get("initiative_bonus") or 0),
             "npcs": clean_npcs(seat.get("npcs")), "saves": shown_saves(seat.get("saves")),
             "voice_ready": person_id in voices,
@@ -188,7 +222,9 @@ async def roster_members(db, app, session) -> list[dict]:
             "character": sheet.get("character") or (character.name if character else None),
             "role": sheet.get("role") or ("gm" if person_id in managers and not gm_seated else "player"),
             "is_manager": person_id in managers, "online": person_id in online,
-            "mic": mics.get(person_id, "off"), "initiative_bonus": int(sheet.get("initiative_bonus") or 0),
+            "clients": sorted(kinds.get(person_id, set())), "added": False, "host": None,
+            "mic": mic_state(streams.get(person_id, [])), "streams": streams.get(person_id, []),
+            "initiative_bonus": int(sheet.get("initiative_bonus") or 0),
             "npcs": clean_npcs(sheet.get("npcs")), "saves": shown_saves(sheet.get("saves")),
             "voice_ready": person_id in voices,
         })
@@ -197,8 +233,11 @@ async def roster_members(db, app, session) -> list[dict]:
 
 def members_for(members: list[dict], session, actor, manager: bool) -> list[dict]:
     """What this browser may read: saves and NPCs are private to the sheet's owner (companions of the
-    phone included), the GM and the managers. NPC names reach the table through /init only."""
+    phone included), the GM and the managers. NPC names reach the table through /init only. Stream ids
+    only serve the manager, who can cut them."""
     own = audience(session, actor)
+    if not manager:
+        members = [{**member, "streams": []} for member in members]
     if manager or any(member["person_id"] in own and member["role"] == "gm" for member in members):
         return members
     return [member if member["person_id"] in own else {**member, "npcs": [], "saves": None} for member in members]

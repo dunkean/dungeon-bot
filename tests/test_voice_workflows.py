@@ -162,7 +162,7 @@ async def test_capture_withdrawal_removes_global_candidates_and_rejects_late_bio
     _, session_id = await lobby(client)
     profile_id = await enrolled_profile(client, register_user=False)
     person_id = (await client.get("/api/v1/me")).json()["person"]["id"]
-    ws = SimpleNamespace(app=app)
+    ws = SimpleNamespace(app=app, headers={})
     assert (await worker_hello(ws, session_id, str(uuid4()), None))["candidates"] == []
     await prepare(client, session_id)
     await client.post(f"/api/v1/sessions/{session_id}/start")

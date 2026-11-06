@@ -16,6 +16,7 @@ from . import models as m
 from .domain import (
     announce_roster,
     append_event,
+    cut_streams,
     event_json,
     game_context,
     game_notes,
@@ -28,6 +29,7 @@ from .domain import (
 )
 from .gpu import worker_compatible
 from .host_transport import session_health
+from .roster import client_kind
 from .routes import check_device_consents, cipher
 from .security import Principal, aware, digest, now, secret
 from .worker_link import AudioHolder, WorkerLink, adopt, park
@@ -157,7 +159,8 @@ async def event_socket(ws: WebSocket, session_id: str):
         return
     await ws.accept()
     # Per person: another tab of someone already online changes nothing for the others.
-    if ws.app.state.presence.join(session_id, actor.person.id):
+    client = client_kind(ws.headers.get("user-agent"))
+    if ws.app.state.presence.join(session_id, actor.person.id, client):
         await announce_roster(ws.app, session_id)
     try:
         while True:
@@ -190,7 +193,7 @@ async def event_socket(ws: WebSocket, session_id: str):
     except HTTPException:
         await ws.close(4403)
     finally:
-        if ws.app.state.presence.leave(session_id, actor.person.id):
+        if ws.app.state.presence.leave(session_id, actor.person.id, client):
             await announce_roster(ws.app, session_id)
 
 
@@ -269,7 +272,8 @@ async def worker_hello(ws, session_id, device_id, actor):
         device = await db.get(m.CaptureDevice, device_id)
         owner = await db.get(m.SessionParticipant, device.owner_participant_id) if device else None
         phone_owner = owner.person_id if owner and owner.left_at is None else None
-        if seat_mode(session.settings_json) and phone_owner not in seated:
+        table_mic = client_kind(ws.headers.get("user-agent")) == "pc"  # hears the room, not its owner
+        if seat_mode(session.settings_json) and (table_mic or phone_owner not in seated):
             phone_owner = None  # at a table only seated people speak, whoever runs this phone
         return {
             "owner_person_id": phone_owner,
@@ -320,6 +324,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     me = AudioHolder.now(inherited)
     state.audio_holders[device_id] = me
     state.audio_devices.add(device_id)
+    state.audio_clients[device_id] = client_kind(ws.headers.get("user-agent"))
     adopted = inherited is not None
     await ws.accept()
     if took_over:
@@ -343,6 +348,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
     last_check = 0.0
     muted = False
     device_muted = False
+    stream_cut = False  # the organiser cut this stream: the phone does not know, its frames stop here
     capture_state = "READY"
     told_state = None  # status last announced to a phone still sending while the session is not live
     retained = bytearray()
@@ -557,9 +563,10 @@ async def audio_socket(ws: WebSocket, session_id: str):
                         )
                         await roster_changed(db, session_id)
                         await db.commit()
-                    gpu_send_json({"type": kind})
-                    if me.link:
-                        me.link.muted = muted
+                    if not stream_cut:
+                        gpu_send_json({"type": kind})
+                        if me.link:
+                            me.link.muted = muted
                     last_check = 0
                     await ws.send_json({"type": "ack", "control": kind})
                 elif kind == "close":
@@ -607,7 +614,17 @@ async def audio_socket(ws: WebSocket, session_id: str):
                     if session.status in {"ENDED", "STOPPING"}:
                         keep_link = False
                         break
+                    now_cut = device_id in cut_streams(session.settings_json)
                 last_check = monotonic()
+                if now_cut != stream_cut:
+                    stream_cut = now_cut
+                    # A chosen silence, as for a mute: the worker closes the column, and no hole is reported.
+                    previous_end = None
+                    forwarded.pop(device_id, None)
+                    if not (muted or device_muted):
+                        gpu_send_json({"type": "mute" if stream_cut else "unmute"})
+                        if me.link:
+                            me.link.muted = stream_cut
             capture_state = ws.app.state.session_states.get(session_id, capture_state)
             if capture_state == "LIVE":
                 told_state = None
@@ -615,7 +632,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
                 # Audio is not wanted now. The phone stops sending, and sync_ack tells it when to resume.
                 told_state = capture_state
                 await ws.send_json({"type": "capture_state", "state": capture_state})
-            if capture_state != "LIVE" or muted or device_muted:
+            if capture_state != "LIVE" or muted or device_muted or stream_cut:
                 continue
             # Late delivery must never publish what was captured during a pause or before the session.
             floor = max(capture_floor, state.live_since.get(session_id, 0.0))
@@ -772,6 +789,7 @@ async def audio_socket(ws: WebSocket, session_id: str):
         if not me.superseded:
             del state.audio_holders[device_id]
             state.audio_devices.discard(device_id)
+            state.audio_clients.pop(device_id, None)
             link, me.link = me.link, None
             playing = state.session_states.get(session_id, capture_state) in {"LIVE", "PAUSED"}
             if link and keep_link and playing and link.alive:

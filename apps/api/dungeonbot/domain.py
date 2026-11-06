@@ -108,6 +108,11 @@ async def live_voices(db: AsyncSession, person_ids) -> set[str]:
         VoiceProfile.expires_at.is_(None) | (VoiceProfile.expires_at > now())))).all())
 
 
+def cut_streams(settings: dict | None) -> set[str]:
+    """Devices whose stream the organiser cut: their frames are dropped on arrival."""
+    return set((settings or {}).get("cut_streams") or [])
+
+
 def seat_mode(settings: dict | None) -> bool:
     """Table link lobby: only seated people are speakers (prepared or typed in by the players)."""
     return bool(table_seats(settings) or (settings or {}).get("seat_link"))

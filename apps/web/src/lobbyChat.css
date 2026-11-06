@@ -879,3 +879,46 @@ html.lobby-chat-open body {
   font-size: 14px;
   color: #f0c674;
 }
+
+/* Member row: connection, microphone and the manager's stream controls. */
+.lc-client {
+  margin-left: 5px;
+  font-size: 12px;
+}
+.lc-mic-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #8d8a8f;
+}
+.lc-mic-badge.on {
+  color: #1c1915;
+  background: #8fd19e;
+}
+.lc-mic-badge.muted {
+  color: #e8c37a;
+}
+.lc-mic-badge.cut {
+  color: #fff;
+  background: #b5473c;
+}
+.lc-member-cuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 4px 24px;
+}
+.lc-member-cuts button {
+  border: 1px solid #ffffff26;
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.lc-member-cuts button.restore {
+  border-color: #8fd19e;
+}

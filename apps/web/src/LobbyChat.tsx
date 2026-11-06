@@ -24,13 +24,16 @@ import {
   citationTitles,
   classifyMessage,
   clockTime,
+  CLIENT_ICON,
   commandHints,
+  connectionBadges,
   contextLabel,
   initRows,
   insertMention,
   keepPicks,
   leadMentions,
   isNearBottom,
+  MIC_BADGE,
   mentionNames,
   mergeMessages,
   nameHue,
@@ -49,6 +52,7 @@ import {
   type Npc,
   type Roster,
   type SaveKey,
+  type Stream,
 } from "./lobbyChatLogic";
 import "./lobbyChat.css";
 
@@ -219,7 +223,12 @@ function MessageLine({
   );
   switch (view.kind) {
     case "system":
-      return <div className="lc-msg system">{message.body}</div>;
+      return (
+        <div className="lc-msg system">
+          {time}
+          <span className="lc-body">{message.body}</span>
+        </div>
+      );
     case "me":
       return (
         <div className={"lc-msg me" + (view.mine ? " mine" : "")}>
@@ -377,8 +386,6 @@ function MessageLine({
 
 /* ---------- members ---------- */
 
-const MIC_ICON = { on: "🎤", muted: "🔇", off: "" } as const;
-
 const LONG_PRESS_MS = 500;
 
 function MembersPanel({
@@ -387,6 +394,7 @@ function MembersPanel({
   onPick,
   onEditSelf,
   onViewSheet,
+  onCut,
 }: {
   members: Member[];
   selfId: string;
@@ -394,6 +402,8 @@ function MembersPanel({
   onEditSelf: (member: Member) => void;
   /** GM and lobby manager only: long press (right click on PC) opens someone's sheet. */
   onViewSheet?: (member: Member) => void;
+  /** Lobby manager only: stops or restores a stream on the server, the phone keeps its microphone. */
+  onCut?: (stream: Stream) => void;
 }) {
   const press = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressed = useRef(false); // the long press fired: swallow the click that follows
@@ -469,6 +479,16 @@ function MembersPanel({
                   {member.player}
                   {member.role === "gm" && <em className="lc-gm">MJ</em>}
                   {own && <small> (vous)</small>}
+                  {connectionBadges(member).map((badge) => (
+                    <span
+                      key={badge.icon}
+                      className="lc-client"
+                      title={badge.title}
+                      aria-label={badge.title}
+                    >
+                      {badge.icon}
+                    </span>
+                  ))}
                 </span>
                 {member.character && (
                   <span className="lc-member-char">{member.character}</span>
@@ -480,17 +500,36 @@ function MembersPanel({
                     !
                   </span>
                 )}
-                {MIC_ICON[member.mic] && (
+                {here && (
                   <span
-                    title={
-                      member.mic === "on" ? "Micro actif" : "Micro en pause"
-                    }
+                    className={"lc-mic-badge " + member.mic}
+                    title={MIC_BADGE[member.mic][1]}
                   >
-                    {MIC_ICON[member.mic]}
+                    {MIC_BADGE[member.mic][0]}
                   </span>
                 )}
               </span>
             </button>
+            {onCut && member.streams.length > 0 && (
+              <div className="lc-member-cuts">
+                {member.streams.map((stream) => (
+                  <button
+                    key={stream.device_id}
+                    type="button"
+                    className={stream.state === "cut" ? "restore" : ""}
+                    title={
+                      stream.state === "cut"
+                        ? "Rétablir ce flux"
+                        : "Couper ce flux sur le serveur (le micro du téléphone reste ouvert)"
+                    }
+                    onClick={() => onCut(stream)}
+                  >
+                    {stream.state === "cut" ? "Rétablir" : "Couper"}{" "}
+                    {CLIENT_ICON[stream.client]}
+                  </button>
+                ))}
+              </div>
+            )}
           </li>
         );
       })}
@@ -967,6 +1006,14 @@ export function LobbyChat({
   }
   const transition = (action: string) =>
     run(() => api(`/sessions/${s.id}/${action}`, "POST"));
+  const cutStream = (stream: Stream) =>
+    run(async () => {
+      await api(`/sessions/${s.id}/devices/${stream.device_id}/cut`, "POST", {
+        cut: stream.state !== "cut",
+      });
+      await client.invalidateQueries({ queryKey: ["roster", s.id] });
+    });
+  const ownCut = members.some((m) => m.person_id === selfId && m.mic === "cut");
   const canSpeak = !!s.own_participant_id;
   // Only seated people are recorded: a lobby owner without a seat runs the table, no microphone.
   const canRecord = canSpeak && !!ownSeat && !stopped;
@@ -1259,6 +1306,12 @@ export function LobbyChat({
                     continue.
                   </p>
                 )}
+                {ownCut && (
+                  <p className="lc-notice" role="status">
+                    L’organisateur a coupé votre flux : votre voix n’est plus
+                    enregistrée.
+                  </p>
+                )}
                 {s.status === "PAUSED" ? (
                   <p className="lc-notice" role="status">
                     Partie en pause : rien n’est enregistré.
@@ -1381,6 +1434,7 @@ export function LobbyChat({
             onPick={pick}
             onEditSelf={setEditing}
             onViewSheet={gmView ? setViewing : undefined}
+            onCut={admin ? (stream) => void cutStream(stream) : undefined}
           />
           {roster.isError && <p className="lc-error">Liste indisponible.</p>}
           {admin && link && (

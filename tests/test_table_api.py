@@ -159,7 +159,7 @@ async def test_tuning_survives_a_normal_session_patch(app, client):
 async def test_worker_hello_carries_the_full_validated_tuning(app, client):
     _, session_id = await lobby(client)
     device_id = await prepare(client, session_id)
-    ws = SimpleNamespace(app=app)
+    ws = SimpleNamespace(app=app, headers={})
     hello = await worker_hello(ws, session_id, device_id, None)
     assert hello["tuning"] == TableTuning().model_dump()
     await client.put(f"/api/v1/sessions/{session_id}/table/tuning", json={"preset": "qualite"})
@@ -184,7 +184,7 @@ async def test_game_context_lobby_worker_push_hello_and_campaign_carry_over(app,
     push = next(call for call in gpu.controls if call.get("action") == "context")
     assert push["session_id"] == session_id and "Gundren" in push["context"] and "Phandaline" in push["context"]
     device_id = await prepare(client, session_id)
-    hello = await worker_hello(SimpleNamespace(app=app), session_id, device_id, None)
+    hello = await worker_hello(SimpleNamespace(app=app, headers={}), session_id, device_id, None)
     assert "Thorin" in hello["game_context"] and "séances précédentes" in hello["game_context"]
     # Campaign settings edits keep the lobby context; the next lobby starts from it.
     assert (await client.patch(f"/api/v1/campaigns/{campaign_id}", json={"settings": {"dictionary": ["Klarg"]}})
