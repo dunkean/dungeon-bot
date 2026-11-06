@@ -27,6 +27,7 @@ from .domain import (
     lock_session,
     merged_saves,
     roster_changed,
+    seat_mode,
     session_access,
     table_seats,
 )
@@ -211,7 +212,8 @@ async def roster_members(db, app, session) -> list[dict]:
         })
     seated = {seat.get("person_id") for seat in seats}
     speaking_as = {seat.get("phone_holder") for seat in seats if seat.get("holder_speaks_as")}
-    gm_seated = any(seat.get("role") == "gm" for seat in seats)
+    # At a table the GM is a seat: running the lobby does not make someone its GM.
+    gm_seated = seat_mode(session.settings_json) or any(seat.get("role") == "gm" for seat in seats)
     for person_id, (participant, person) in people.items():
         if person_id in seated or person_id in speaking_as:
             continue  # an account speaking as a persona already appears as that persona

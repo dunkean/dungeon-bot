@@ -128,6 +128,13 @@ async def test_patch_rights_and_validation(app, client):
         await bob.aclose()
 
 
+async def test_running_a_table_does_not_make_the_admin_its_gm(app, client):
+    _, base, _ = await open_table(client)
+    rows = (await client.get(base + "/roster")).json()["members"]
+    admin = next(row for row in rows if row["is_manager"])
+    assert admin["role"] == "player"
+
+
 async def test_manager_row_can_be_edited_by_its_person_only(app, client):
     _, base, token = await open_table(client)
     alice = phone(app)

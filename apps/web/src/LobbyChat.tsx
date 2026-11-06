@@ -489,6 +489,7 @@ function MembersPanel({
                 <span className="lc-member-name">
                   {member.player}
                   {member.role === "gm" && <em className="lc-gm">MJ</em>}
+                  {member.is_manager && <em className="lc-gm">Admin</em>}
                   {own && <small> (vous)</small>}
                   {connectionBadges(member).map((badge) => (
                     <span
@@ -937,12 +938,14 @@ export function LobbyChat({
   const ownSeat = members.find(
     (m) => m.person_id === selfId && !m.seat_id.startsWith("p-"),
   );
-  // Chosen per device: an organiser who plays can keep the player page on a phone, the
-  // organiser page on a PC. It changes this screen only, never the rights of the account.
+  // Chosen per device: an organiser or a GM who plays can keep the player page on a phone and
+  // their own page on a PC. It changes this screen only, never the rights of the account.
   const [wantsPlayerView, setWantsPlayerView] = useState(
     () => localStorage.getItem(PLAYER_VIEW_KEY) === "1",
   );
-  const asPlayer = managesAsPlayer(s.can_manage, !!ownSeat, wantsPlayerView);
+  const leads = s.can_manage || ownSeat?.role === "gm";
+  const leadPage = s.can_manage ? "Vue organisateur" : "Vue MJ";
+  const asPlayer = managesAsPlayer(leads, !!ownSeat, wantsPlayerView);
   function switchView() {
     const next = !asPlayer;
     if (next) localStorage.setItem(PLAYER_VIEW_KEY, "1");
@@ -1225,21 +1228,21 @@ export function LobbyChat({
               )}
             </>
           )}
-          {s.can_manage && ownSeat && (
+          {leads && ownSeat && (
             <button
               type="button"
               className="lc-btn ghost"
               onClick={switchView}
-              aria-label={asPlayer ? "Vue organisateur" : "Vue joueur"}
+              aria-label={asPlayer ? leadPage : "Vue joueur"}
               title={
                 asPlayer
-                  ? "Afficher la page organisateur sur cet appareil"
-                  : "Afficher la page joueur sur cet appareil"
+                  ? `${leadPage} sur cet appareil`
+                  : "Vue joueur sur cet appareil"
               }
             >
               {asPlayer ? "👑" : "🎲"}
               <span className="lc-long">
-                {asPlayer ? " Vue organisateur" : " Vue joueur"}
+                {asPlayer ? ` ${leadPage}` : " Vue joueur"}
               </span>
             </button>
           )}
