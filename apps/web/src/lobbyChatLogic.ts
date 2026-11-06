@@ -538,3 +538,12 @@ export function managesAsPlayer(
 ): boolean {
   return canManage && seated && wanted;
 }
+
+/** Whether a transcript line belongs to the fiction: rules talk and unclassified lines stay neutral. */
+export function gameTone(
+  category?: string | null,
+): "in-game" | "off-game" | null {
+  if (category === "IN_CHARACTER" || category === "GM_NARRATION")
+    return "in-game";
+  return category === "OUT_OF_CHARACTER" ? "off-game" : null;
+}

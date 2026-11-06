@@ -6,6 +6,7 @@ import {
   commandHints,
   initRows,
   insertMention,
+  gameTone,
   keepPicks,
   managesAsPlayer,
   leadMentions,
@@ -403,5 +404,18 @@ describe("managesAsPlayer", () => {
   });
   it("does not apply to a plain player", () => {
     expect(managesAsPlayer(false, true, true)).toBe(false);
+  });
+});
+
+describe("gameTone", () => {
+  it("tells the fiction from the table talk", () => {
+    expect(gameTone("IN_CHARACTER")).toBe("in-game");
+    expect(gameTone("GM_NARRATION")).toBe("in-game");
+    expect(gameTone("OUT_OF_CHARACTER")).toBe("off-game");
+  });
+  it("leaves rules talk and unclassified lines neutral", () => {
+    expect(gameTone("RULES_MECHANICS")).toBeNull();
+    expect(gameTone("UNKNOWN")).toBeNull();
+    expect(gameTone(null)).toBeNull();
   });
 });

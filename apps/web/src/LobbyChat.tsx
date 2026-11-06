@@ -34,6 +34,7 @@ import {
   commandHints,
   connectionBadges,
   contextLabel,
+  gameTone,
   initRows,
   insertMention,
   keepPicks,
@@ -904,7 +905,15 @@ function TranscriptPane({
             className={
               "lc-msg say" +
               (row.status === "PARTIAL" ? " partial" : "") +
-              (isDiscarded(row) ? " dim" : "")
+              (isDiscarded(row) ? " dim" : "") +
+              (gameTone(row.category) ? " " + gameTone(row.category) : "")
+            }
+            title={
+              gameTone(row.category) === "in-game"
+                ? "En jeu"
+                : gameTone(row.category) === "off-game"
+                  ? "Hors jeu"
+                  : undefined
             }
           >
             <time>{offsetClock(row.start_ms)}</time>

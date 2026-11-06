@@ -255,6 +255,12 @@ html.lobby-chat-open body {
   font-style: italic;
   color: #d4cfc2;
 }
+.lc-msg.in-game .lc-text {
+  color: #f2dfb4;
+}
+.lc-msg.off-game .lc-text {
+  color: #9fb6cc;
+}
 .lc-msg.partial .lc-text {
   opacity: 0.6;
 }
