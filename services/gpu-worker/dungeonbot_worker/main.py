@@ -323,7 +323,7 @@ def create_app(config=None):
             # consent-checked hello after reconnecting the same lobby.
             session_id = str(data.session_id)
             await app.state.delivery.erase(session_ids=[session_id])
-            await app.state.engine.erase(session_ids=[session_id])
+            await app.state.engine.erase(session_ids=[session_id], keep_archive=True)
             app.state.delivery.erased_sessions.discard(session_id)
             if not app.state.delivery.inflight:
                 app.state.delivery.healthy = True

@@ -13,7 +13,8 @@ One directory per table session: <root>/<UTC start>_<session_id>/
                        confidences (built from events.jsonl)
 
 Size: audio ~115 MB per phone-hour (7 phones ~0.8 GB/h); the JSON files are a few MB per session.
-Erasing the session (privacy erase) deletes the whole directory. No embeddings are ever written.
+Erasing the session (privacy erase) deletes the whole directory, closed or not (erase_archives). A network
+loss between this PC and the site erases nothing here. No embeddings are ever written.
 """
 from __future__ import annotations
 
@@ -257,4 +258,23 @@ class SessionArchive:
                                                   encoding="utf-8")
 
 
-__all__ = ["SessionArchive"]
+def erase_archives(root: str | Path, *, person_ids=(), stream_ids=(), session_ids=()) -> int:
+    """Erasure of the archives already closed, which no table in memory answers for. Audio and texts mix
+    everybody, so an archive holding the person or the phone goes as a whole. Returns how many went."""
+    people, streams, sessions = ({str(item) for item in group} for group in (person_ids, stream_ids, session_ids))
+    erased = 0
+    for directory in Path(root).expanduser().glob("*/"):
+        try:
+            meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        phones = meta.get("phones") or {}
+        held = {str(phone.get("owner")) for phone in phones.values() if isinstance(phone, dict)}
+        held |= {str(entry.get("person_id")) for entry in meta.get("roster") or [] if isinstance(entry, dict)}
+        if str(meta.get("session_id")) in sessions or streams & set(phones) or people & held:
+            shutil.rmtree(directory, ignore_errors=True)
+            erased += 1
+    return erased
+
+
+__all__ = ["SessionArchive", "erase_archives"]

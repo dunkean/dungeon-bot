@@ -4,7 +4,7 @@ import json
 import wave
 
 import numpy as np
-from dungeonbot_worker.table.archive import SessionArchive
+from dungeonbot_worker.table.archive import SessionArchive, erase_archives
 
 
 def test_archive_writes_audio_events_decisions_and_transcript(tmp_path):
@@ -59,3 +59,24 @@ def test_archive_never_raises_after_close(tmp_path):
     arch.decision({"kind": "x"})
     arch.flush()
     asyncio.run(asyncio.sleep(0))
+
+
+def closed_archive(root, session_id, stream="phone-a", owner="p1", roster=()):
+    arch = SessionArchive(root, session_id, audio=False)
+    arch.update_meta(phones={stream: {"owner": owner}}, roster=list(roster))
+    arch.close(erase=False)
+    return arch.dir
+
+
+def test_an_erasure_reaches_the_archives_already_closed(tmp_path):
+    session = closed_archive(tmp_path / "a", "s1")
+    stream = closed_archive(tmp_path / "b", "s2", stream="phone-b")
+    owner = closed_archive(tmp_path / "c", "s3", owner="p3")
+    seated = closed_archive(tmp_path / "d", "s4", roster=[{"person_id": "p4"}])
+    other = closed_archive(tmp_path / "e", "s5")
+    assert erase_archives(tmp_path / "a", session_ids=["s1"]) == 1 and not session.exists()
+    assert erase_archives(tmp_path / "b", stream_ids=["phone-b"]) == 1 and not stream.exists()
+    assert erase_archives(tmp_path / "c", person_ids=["p3"]) == 1 and not owner.exists()
+    assert erase_archives(tmp_path / "d", person_ids=["p4"]) == 1 and not seated.exists()
+    assert erase_archives(tmp_path / "e", session_ids=["s1"], person_ids=["p3"], stream_ids=["phone-b"]) == 0
+    assert other.exists()

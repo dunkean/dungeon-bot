@@ -102,8 +102,8 @@ class FakeTable:
     async def flush(self):
         self.flushed = True
 
-    async def close(self, *, erase):
-        self.closed = "erase" if erase else "close"
+    async def close(self, *, erase, keep_archive=False):
+        self.closed = "detach" if keep_archive else "erase" if erase else "close"
 
     def status(self):
         return {"session_id": self.session_id, "pipeline": "table", "phones": list(self.phones)}
@@ -320,6 +320,25 @@ async def test_erase_purges_table_session():
     assert utterance_id not in pipeline.revisions
     assert session_id not in pipeline.table_people and session_id not in pipeline.table_tunings
     assert not pipeline.streams and stream.erased
+    await cleanup(pipeline)
+
+
+async def test_losing_the_site_purges_the_table_but_keeps_its_archive(tmp_path):
+    """A network loss between the PC and the site must not cost the evening's archive."""
+    from dungeonbot_worker.table.engine import TableSession
+
+    pipeline = engine(settings(table_archive_dir=str(tmp_path)))
+    pipeline.table_factory = TableSession
+    stream = await pipeline.open(hello(tuning={"pipeline_mode": "table"}))
+    session_id = stream.session_id
+    await stream.feed(AudioPacket(0, 0, b"\1\0" * 320).encode())
+    assert await pipeline.erase(session_ids=[session_id], keep_archive=True) == {"erased": True}
+    assert session_id not in pipeline.tables and not pipeline.streams
+    [directory] = list(tmp_path.iterdir())
+    assert (directory / "audio" / f"{stream.stream_id}.wav").stat().st_size > 44
+    assert (directory / "meta.json").exists()
+    await pipeline.erase(session_ids=[session_id])  # a real erasure still takes it
+    assert not list(tmp_path.iterdir())
     await cleanup(pipeline)
 
 

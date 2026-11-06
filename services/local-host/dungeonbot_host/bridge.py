@@ -238,8 +238,8 @@ class Bridge:
                 await task
         for channel in list(self.streams):
             await self.close_stream(channel)
-        # A disconnected PC must retain no candidates, audio or unacknowledged
-        # session events that could outlive a consent withdrawal on the site.
+        # A disconnected PC must retain no candidates, audio buffers or unacknowledged session
+        # events. Only the session archive stays, and an erase reaches it while this PC is connected.
         if self.session_id:
             response = await self.http.post("/internal/control", json={"action": "detach", "session_id": self.session_id})
             response.raise_for_status()

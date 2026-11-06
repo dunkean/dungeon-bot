@@ -507,7 +507,8 @@ class TableSession:
         while self._other_tasks:
             await asyncio.gather(*list(self._other_tasks), return_exceptions=True)
 
-    async def close(self, *, erase: bool) -> None:
+    async def close(self, *, erase: bool, keep_archive: bool = False) -> None:
+        """`keep_archive`: an erase of the transient state only (the PC lost the site), not a privacy erase."""
         if self.closed and not erase:
             return
         self.closing = True
@@ -540,13 +541,14 @@ class TableSession:
         if self.archive is not None:
             archive, self.archive = self.archive, None
             summary = None
-            if not erase:
+            erase_files = erase and not keep_archive
+            if not erase_files:
                 with contextlib.suppress(Exception):
                     summary = {"counters": dict(self.counters), "by_attribution": dict(self.by_attribution),
                                "presence": self.presence.status(),
                                "calibration": list(self.calibration_results)}
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(archive.close, erase=erase, summary=summary)
+                await asyncio.to_thread(archive.close, erase=erase_files, summary=summary)
         self._purge(full=erase)
 
     def erase_archive(self) -> None:

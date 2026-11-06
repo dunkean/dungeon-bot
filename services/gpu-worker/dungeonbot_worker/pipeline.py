@@ -178,7 +178,8 @@ class SessionPipeline:
                     people["candidates"].append(candidate)
                 self.push_people(session_id)
 
-    async def erase(self, person_ids=(), stream_ids=(), session_ids=()):
+    async def erase(self, person_ids=(), stream_ids=(), session_ids=(), keep_archive=False):
+        """`keep_archive`: the PC lost the site, nobody asked for an erasure, and the archive stays."""
         streams = set(stream_ids)
         sessions = set(session_ids)
         for person in person_ids:
@@ -207,7 +208,7 @@ class SessionPipeline:
                     self.revisions.pop(turn.utterance_id, None)
                 self.fusions.pop(session_id, None)
         for session_id in sessions:
-            await self.erase_table(session_id)
+            await self.erase_table(session_id, keep_archive=keep_archive)
         if streams or person_ids:
             # stream / person erasure: the archive of every affected table is deleted (audio and texts mix
             # all the phones and speakers of the lobby, nothing can be kept selectively)
@@ -218,6 +219,11 @@ class SessionPipeline:
                     str(p) in getattr(table, "people", []) for p in person_ids)
                 if touched and hasattr(table, "erase_archive"):
                     table.erase_archive()
+        root = (self.config.table_archive_dir or "").strip()
+        if root and not keep_archive:
+            from .table.archive import erase_archives
+
+            await asyncio.to_thread(erase_archives, root, person_ids=person_ids, stream_ids=streams, session_ids=sessions)
         return {"erased": True}
 
     # --- table pipeline -----------------------------------------------------------------------------
@@ -269,7 +275,7 @@ class SessionPipeline:
         from .table.archive import SessionArchive
 
         tuning = table.tuning
-        return SessionArchive(root, session_id, audio=bool(tuning.archive_audio))
+        return SessionArchive(root, session_id, audio=bool(tuning.archive_audio), partials=True)
 
     async def open_table(self, hello, tuning):
         session_id, stream_id = hello["session_id"], hello["stream_id"]
@@ -571,7 +577,7 @@ class SessionPipeline:
         self.retiring[session_id] = table
         self.spawn(self.retire_table(session_id, table))  # not cancelled by a later hello
 
-    async def erase_table(self, session_id):
+    async def erase_table(self, session_id, keep_archive=False):
         """Erase: purge the table state (audio rings, tracks, voiceprints, curation history)."""
         tables = [t for t in (self.tables.pop(session_id, None), self.retiring.pop(session_id, None)) if t is not None]
         self.cancel_table_close(session_id)
@@ -579,7 +585,7 @@ class SessionPipeline:
             self.scheduler.cancel_session(session_id)
         for table in tables:
             try:
-                await table.close(erase=True)
+                await (table.close(erase=True, keep_archive=True) if keep_archive else table.close(erase=True))
             except Exception as error:
                 log.warning("Table erase failed: %s", type(error).__name__)
         for utterance_id in self.table_utterances.pop(session_id, {}):

@@ -465,7 +465,7 @@ One directory per table session `<root>/<UTC start>_<session_id>/`:
 - `audio/<stream>.wav` (16 kHz PCM16 as received, `archive_audio`, ~115 MB per phone-hour) +
   `audio/<stream>.idx.jsonl` anchors (file sample <-> phone sample_index / session_ms) after every discontinuity;
 - `events.jsonl`: every emitted event with full metadata (raw text, phone alternatives, speaker candidates,
-  curation result, timing); partials are not kept;
+  curation result, timing), partials included;
 - `decisions.jsonl` (`archive_decisions`): identity decision per utterance (phone levels, frame posterior,
   utterance profile posterior, voiceprint cosines, final choice and source), calibration results, tuning
   changes, presence snapshot every 10 s (matrix, phone gains, phone levels);
@@ -473,5 +473,10 @@ One directory per table session `<root>/<UTC start>_<session_id>/`:
   utterance: raw text, curated text, speaker before/after curation, category, confidences).
 
 Erase: session erase deletes the directory; a stream / person erase deletes the archive of every table that
-contains that phone / person (audio and texts mix everybody). No embeddings are ever written.
+contains that phone / person (audio and texts mix everybody), running or closed (`erase_archives` reads each
+`meta.json`). No embeddings are ever written. A `detach` (the PC lost the site) purges the transient state but
+keeps the archive: the reconnection opens a new directory, so one evening can span several.
+
+A microphone opened from a desktop browser is a table microphone: in a seated lobby its stream has no owner, so
+it feeds the presence model and the ASR choice without pulling the voices towards whoever runs that PC.
 Status: `status()["archive"]` (dir, phones, records, errors, audio seconds).
