@@ -205,8 +205,15 @@ export function TableJoin({
   const link = `${location.origin}/t#${token}`;
   const bonus = parseBonus(draft.bonus);
   const saves = parseOptionalSaves(draft.saves);
-  const complete =
-    !!draft.player.trim() && bonus !== null && saves !== undefined;
+  // An account taking its own seat already has a name; a person added to this device does not.
+  const knownName =
+    peek.signed_in_account &&
+    !addToPhone &&
+    !mine.some((seat) => seat.person_id === peek.me?.id)
+      ? peek.me?.display_name
+      : undefined;
+  const playerName = (knownName ?? draft.player).trim();
+  const complete = !!playerName && bonus !== null && saves !== undefined;
   return (
     <section className="panel narrow table-join">
       <p className="eyebrow">{peek.title}</p>
@@ -283,7 +290,7 @@ export function TableJoin({
             if (!complete || busy) return;
             void claim({
               id: NEW_SEAT,
-              player: draft.player.trim(),
+              player: playerName,
               character: draft.character.trim() || null,
               role: draft.gm ? "gm" : "player",
               participant_id: null,
@@ -295,17 +302,23 @@ export function TableJoin({
             });
           }}
         >
-          <label>
-            Ton prénom (joueur)
-            <input
-              value={draft.player}
-              maxLength={100}
-              autoComplete="given-name"
-              autoFocus
-              required
-              onChange={(e) => setDraft({ ...draft, player: e.target.value })}
-            />
-          </label>
+          {knownName ? (
+            <p>
+              Joueur : <strong>{knownName}</strong>
+            </p>
+          ) : (
+            <label>
+              Ton prénom (joueur)
+              <input
+                value={draft.player}
+                maxLength={100}
+                autoComplete="given-name"
+                autoFocus
+                required
+                onChange={(e) => setDraft({ ...draft, player: e.target.value })}
+              />
+            </label>
+          )}
           <label>
             Ton personnage
             <input
