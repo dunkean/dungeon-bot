@@ -208,8 +208,8 @@ def simulate(tracks_dir: Path, rttm: Path, out_dir: Path, scenario: str, seed: i
     layout = {
         "scenario": scenario, "seed": seed, "room": [round(x, 2) for x in room_dim], "rt60": round(rt60, 2),
         "speakers": speakers, "phone_owner": speakers,
-        "phone_note": dict(zip(speakers, notes)),
-        "phone_gain_db": {spk: round(float(g), 1) for spk, g in zip(speakers, gains)},
+        "phone_note": dict(zip(speakers, notes, strict=False)),
+        "phone_gain_db": {spk: round(float(g), 1) for spk, g in zip(speakers, gains, strict=False)},
         "distance_upright_m": distances,
         "owner_is_closest": {o: min(d, key=d.get) == o for o, d in distances.items()},
         "seconds": round(length / FS, 1),

@@ -21,12 +21,18 @@ export type Seat = {
   voice_enrolled?: boolean;
   phone_holder?: string | null;
 };
-type Draft = { id?: string; player: string; character: string; role: "player" | "gm" };
+type Draft = {
+  id?: string;
+  player: string;
+  character: string;
+  role: "player" | "gm";
+};
 
 export function useSeats(sessionId: string, enabled = true) {
   return useQuery({
     queryKey: ["seats", sessionId],
-    queryFn: () => api<{ seats: Seat[]; link: boolean }>(`/sessions/${sessionId}/seats`),
+    queryFn: () =>
+      api<{ seats: Seat[]; link: boolean }>(`/sessions/${sessionId}/seats`),
     enabled,
     refetchInterval: 4000,
   });
@@ -49,7 +55,9 @@ export function TableSeatsPanel({ session }: { session: Session }) {
       character: seat.character || "",
       role: seat.role,
     }));
-  const byId = new Map((seats.data?.seats || []).map((seat) => [seat.id, seat]));
+  const byId = new Map(
+    (seats.data?.seats || []).map((seat) => [seat.id, seat]),
+  );
 
   useEffect(() => {
     if (!seats.data?.link || link || ended) return;
@@ -84,13 +92,18 @@ export function TableSeatsPanel({ session }: { session: Session }) {
       });
       setDrafts(null);
       if (!link && clean.length) {
-        const reply = await api<{ url: string }>(`/sessions/${session.id}/seat-link`, "POST");
+        const reply = await api<{ url: string }>(
+          `/sessions/${session.id}/seat-link`,
+          "POST",
+        );
         setLink(reply.url);
       }
     });
   const edit = (index: number, patch: Partial<Draft>) =>
     setDrafts(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  const ready = (seats.data?.seats || []).filter((seat) => seat.voice_enrolled).length;
+  const ready = (seats.data?.seats || []).filter(
+    (seat) => seat.voice_enrolled,
+  ).length;
   const total = seats.data?.seats.length || 0;
 
   return (
@@ -153,7 +166,10 @@ export function TableSeatsPanel({ session }: { session: Session }) {
                 onClick={() =>
                   confirm(`Libérer la place de ${seat.player} ?`) &&
                   run(async () => {
-                    await api(`/sessions/${session.id}/seats/${seat.id}/release`, "POST");
+                    await api(
+                      `/sessions/${session.id}/seats/${seat.id}/release`,
+                      "POST",
+                    );
                   })
                 }
               >
@@ -177,7 +193,10 @@ export function TableSeatsPanel({ session }: { session: Session }) {
           <button
             className="subtle"
             onClick={() =>
-              setDrafts([...rows, { player: "", character: "", role: "player" }])
+              setDrafts([
+                ...rows,
+                { player: "", character: "", role: "player" },
+              ])
             }
           >
             + Ajouter un joueur
@@ -249,7 +268,9 @@ export function TableSeatsPanel({ session }: { session: Session }) {
               <button
                 className="subtle"
                 onClick={() =>
-                  confirm("Remplacer le lien ? L’ancien QR code ne marchera plus.") &&
+                  confirm(
+                    "Remplacer le lien ? L’ancien QR code ne marchera plus.",
+                  ) &&
                   run(async () => {
                     const reply = await api<{ url: string }>(
                       `/sessions/${session.id}/seat-link?renew=true`,

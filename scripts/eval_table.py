@@ -322,7 +322,7 @@ async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, sk
             "start_ms": incoming.start_ms, "end_ms": incoming.end_ms, "text": incoming.text,
             "model_id": incoming.model_id, "person_id": incoming.person_id,
             "speaker_confidence": incoming.speaker_confidence, "overlap": incoming.overlap,
-            "quality": {k: v for k, v in incoming.quality.items() if isinstance(v, (int, float))},
+            "quality": {k: v for k, v in incoming.quality.items() if isinstance(v, int | float)},
             "level_db": float(10 * np.log10(np.mean(np.square(incoming.audio.astype(np.float64))) + 1e-12)),
             "embedding": None if incoming.embedding is None else [round(float(v), 5) for v in incoming.embedding],
             "sources": [{k: v for k, v in s.items() if k in ("stream_id", "local_speaker_id", "source_start_sample",
@@ -352,7 +352,7 @@ async def run_scenario(engine, config, phone_dir: Path, turns, refs, minutes, sk
     fusion_mod.Fusion.fuse = diagnosing_fuse
     session_id = "table-eval"
     devices = {}
-    for i, owner in enumerate(owners):
+    for owner in owners:
         skew = float(skew_rng.uniform(0, 40))
         devices[owner] = await pipe.open({
             "session_id": session_id, "stream_id": f"phone-{owner}", "anchor_sample": 0, "anchor_ms": skew,

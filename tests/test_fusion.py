@@ -166,8 +166,8 @@ def test_same_phone_consecutive_sentences_are_not_merged_by_the_sweep():
 
 
 def warm_levels(fusion, streams, gains):
-    for i in range(6):
-        for stream, gain in zip(streams, gains):
+    for _ in range(6):
+        for stream, gain in zip(streams, gains, strict=True):
             fusion.stream_levels[stream].append(10 * np.log10(gain ** 2))
 
 

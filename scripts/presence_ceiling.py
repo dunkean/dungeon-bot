@@ -59,7 +59,8 @@ for meeting in sys.argv[1:]:
             for i in idx:
                 if acc >= CAL:
                     break
-                use.append(i); acc += durs[i]
+                use.append(i)
+                acc += durs[i]
             if use:
                 w = durs[use]
                 cents[k] = (prof[use] * w[:, None]).sum(0) / w.sum()
@@ -73,7 +74,8 @@ for meeting in sys.argv[1:]:
         out = []
         for W in (5, 15, 25, 50):
             ok = tot = 0
-            for (s, e, k), is_test in zip([t for t in solos if min(int(t[1] * 50), T) - int(t[0] * 50) >= 25], half):
+            for (s, e, k), is_test in zip([t for t in solos if min(int(t[1] * 50), T) - int(t[0] * 50) >= 25], half,
+                                          strict=False):
                 if not is_test:
                     continue
                 a, b = int(s * 50), min(int(e * 50), T)
@@ -88,7 +90,8 @@ for meeting in sys.argv[1:]:
                 C_ = np.stack([cents[q] for q in keys])
                 d = ((prof_w[:, None, :] - C_[None]) ** 2).mean(2)
                 pred = np.array(keys)[d.argmin(1)]
-                ok += (pred == k).sum(); tot += len(pred)
+                ok += (pred == k).sum()
+                tot += len(pred)
             out.append(f"W{W}={ok / max(1, tot):.2f}")
         print("   frame-level", " ".join(out))
         print(f"{meeting} {scen}: solo turns test={test.sum()} nearest-centroid={acc_nc:.2f} loudest-phone={acc_loud:.2f} "

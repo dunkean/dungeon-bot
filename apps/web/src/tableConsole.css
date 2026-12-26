@@ -752,5 +752,7 @@
   animation: rn-pulse 1.6s ease-in-out infinite;
 }
 @keyframes rn-pulse {
-  50% { opacity: 0.35; }
+  50% {
+    opacity: 0.35;
+  }
 }

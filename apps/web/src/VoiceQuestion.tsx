@@ -371,10 +371,16 @@ export function VoiceQuestion({
         </button>
         <div role="status" aria-live="polite">
           {message && (
-            <p className={"vq-compact-msg" + (phase === "error" ? " alert" : "")}>{message}</p>
+            <p
+              className={"vq-compact-msg" + (phase === "error" ? " alert" : "")}
+            >
+              {message}
+            </p>
           )}
           {phase === "done" && (
-            <p className="vq-compact-msg">Question envoyée : la réponse arrive dans le chat.</p>
+            <p className="vq-compact-msg">
+              Question envoyée : la réponse arrive dans le chat.
+            </p>
           )}
         </div>
       </div>
@@ -385,7 +391,11 @@ export function VoiceQuestion({
       aria-label="Question de règle à la voix"
     >
       {players.length > 1 && (
-        <div className="vq-askers" role="radiogroup" aria-label="Qui pose la question ?">
+        <div
+          className="vq-askers"
+          role="radiogroup"
+          aria-label="Qui pose la question ?"
+        >
           {players.map((p) => {
             const id = p.person_id || "";
             const selected = (asker || personId) === id;

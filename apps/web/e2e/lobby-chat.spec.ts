@@ -596,7 +596,11 @@ test.describe("lobby chat", () => {
     await box.click();
     const self = owner.getByRole("dialog", { name: "Je joue aussi" });
     await self.getByRole("tab", { name: "Nouveau" }).click();
-    await fillPersona(self, { player: "Robin", character: "Arwen", bonus: "2" });
+    await fillPersona(self, {
+      player: "Robin",
+      character: "Arwen",
+      bonus: "2",
+    });
     await recordVoice(self);
     await expect(self).toBeHidden();
     await expect(box).toBeChecked();

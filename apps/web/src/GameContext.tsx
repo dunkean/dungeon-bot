@@ -21,7 +21,8 @@ export function GameContextPanel({ session }: { session: Session }) {
   const key = ["game-context", session.id];
   const stored = useQuery<GameContextValue>({
     queryKey: key,
-    queryFn: () => api<GameContextValue>(`/sessions/${session.id}/table/context`),
+    queryFn: () =>
+      api<GameContextValue>(`/sessions/${session.id}/table/context`),
   });
   const [context, setContext] = useState("");
   const [previous, setPrevious] = useState("");
@@ -55,7 +56,10 @@ export function GameContextPanel({ session }: { session: Session }) {
         "PUT",
         { context, previous, save_to_campaign: toCampaign },
       );
-      client.setQueryData(key, { context: reply.context, previous: reply.previous });
+      client.setQueryData(key, {
+        context: reply.context,
+        previous: reply.previous,
+      });
       setMessage(
         reply.worker === "applied"
           ? "Enregistré et appliqué à la partie en cours."
@@ -64,7 +68,9 @@ export function GameContextPanel({ session }: { session: Session }) {
             : "Enregistré : pris en compte au démarrage de la partie.",
       );
     } catch (error) {
-      setMessage(error instanceof APIError ? error.message : "Échec de l'enregistrement");
+      setMessage(
+        error instanceof APIError ? error.message : "Échec de l'enregistrement",
+      );
     } finally {
       setBusy(false);
     }
@@ -81,8 +87,8 @@ export function GameContextPanel({ session }: { session: Session }) {
       </summary>
       <p className="muted">
         Envoyé au correcteur (Haiku) avec chaque lot de répliques. Modifiable
-        pendant la partie. Les noms propres listés ici sont mieux reconnus ;
-        le lexique de la campagne reste utilisé aussi.
+        pendant la partie. Les noms propres listés ici sont mieux reconnus ; le
+        lexique de la campagne reste utilisé aussi.
       </p>
       <label>
         Univers, personnages, PNJ, lieux, vocabulaire
@@ -120,8 +126,8 @@ export function GameContextPanel({ session }: { session: Session }) {
             type="button"
             className="secondary"
             onClick={() =>
-              setPrevious((old) =>
-                (old.trim() ? old.trim() + "\n\n" : "") + liveSummary,
+              setPrevious(
+                (old) => (old.trim() ? old.trim() + "\n\n" : "") + liveSummary,
               )
             }
           >

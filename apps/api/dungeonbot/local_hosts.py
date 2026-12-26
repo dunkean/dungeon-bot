@@ -3,13 +3,12 @@ import asyncio
 import contextlib
 import json
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID
 
 import httpx
 from dungeonbot_contracts import WorkerEvent
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 

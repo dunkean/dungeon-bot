@@ -217,9 +217,7 @@ export function PrivateChannel({
                 </label>
                 <button
                   disabled={
-                    busy ||
-                    !question.trim() ||
-                    !session.knowledge_base_id
+                    busy || !question.trim() || !session.knowledge_base_id
                   }
                 >
                   {busy ? "Envoi…" : "Demander en privé"}
