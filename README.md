@@ -1,84 +1,97 @@
 # DungeonBot
 
-Transcription en direct de parties de jeu de rôle, en français. Application livrée à partir des deux spécifications à la racine ; voir [le suivi de réalisation](docs/IMPLEMENTATION_STATUS.md) et [l’audit des exigences](docs/ACCEPTANCE_AUDIT.md).
+**La transcription en direct de vos parties de jeu de rôle, avec les téléphones des joueurs comme micros.**
 
-Le développement et le lancement local ont priorité. Les deux stacks Docker sont disponibles comme option de déploiement indépendante ; voir [DEPLOY.md](DEPLOY.md).
+[English version](README.en.md)
 
-## Démarrage local
+Chaque joueur pose son téléphone sur la table et ouvre un lien. DungeonBot écoute tous les micros, choisit les meilleurs, transcrit en français et indique qui parle. La chronique de la partie s'écrit en direct dans le navigateur. Un assistant de table, Merlin, répond aux questions de règles et lance les dés.
 
-**[Prototype agnostique et démonstrateur D&D 5e](docs/DD5_DEMO.md).**
-Les rôles [MJ, fournisseur de calcul et joueur](docs/LOBBY_ROLES.md) sont
-indépendants et cumulables : un MJ sur tablette peut utiliser le PC d’un joueur
-ou d’un fournisseur extérieur pour l’IA.
-Choix de la base dans le lobby, démarrage par son créateur, transcription et
-agents règles/lore en parallèle sur le PC du fournisseur. Le **SRD 5.2.1
-(règles révisées 2024)** est recommandé pour les nouvelles parties ; le SRD
-2014 reste disponible. Recherche locale, passages cités et édition figée pour
-chaque partie. La nouvelle base comporte 2 013 entrées structurées anglaises
-et trois extraits officiels de règles, dont deux en français.
-`make dd5-demo` lance la démonstration explicite ; le guide décrit le mode
-avec modèles réels et les validations effectuées.
+![Écran du meneur : la chronique, le scénario et les règles](docs/screenshots/02-partie-md-ecran.png)
 
-**Nouveau : [DungeonBot Hôte — PC fournisseur de calcul](docs/LOCAL_HOST.md).**
-Le logiciel local du fournisseur démarre et valide sa pile IA, s’appaire à un lobby et ouvre
-une connexion sortante vers le site. Les joueurs rejoignent le lobby depuis
-leur navigateur ; leur son transite par le site vers ce PC. L’assistant MJ
-interroge le LLM local sur les échanges récents. Installation Windows/WSL et
-Linux, transport, configuration du site et limites dans le guide.
+*Données de démonstration. Capture d'octobre 2026 : l'interface a évolué depuis, avec un écran de table en forme de chat.*
 
-Python 3.12, uv et Node >=22.21. Docker est facultatif.
+> **Projet en version alpha.** Il est utilisable, mais il n'est pas prêt pour un service public. La précision sur de vraies tables n'a pas été mesurée ; voir [ce qui reste à valider](docs/IMPLEMENTATION_STATUS.md).
+
+## Ce que ça fait
+
+- **Plusieurs téléphones, une seule chronique.** Une même phrase entendue par quatre micros ne doit donner qu'une réplique.
+- **Qui parle ?** L'attribution combine le niveau sonore sur chaque téléphone et une empreinte vocale, enregistrée avec l'accord de la personne.
+- **Un lien par table.** Les joueurs entrent leur prénom et leur personnage, sans compte. Ça marche dans le navigateur ou avec l'[application Android](apps/android/README.md), qui garde le micro ouvert écran éteint.
+- **Merlin.** « Merlin, comment marche la concentration ? » cherche dans les règles et cite ses sources. Il gère aussi les dés et l'initiative.
+- **Outils du meneur.** Scénario privé, messages privés, fiches, bilan de séance, corrections à la main.
+- **Règles incluses.** SRD 5.1 et 5.2.1 de D&D 5e, consultables hors ligne. Les fonctions de jeu sont des [plugins](docs/PLUGINS.md).
+- **Vos données restent sous contrôle.** Export et effacement par personne, extraits chiffrés, audio de partie non conservé par défaut. Voir [la confidentialité](docs/PRIVACY.md).
+
+## Comment ça marche
+
+```text
+Téléphones ──HTTPS/WSS──▶ Site (API + web) ◀──connexion sortante── PC avec GPU
+   micro PCM 16 kHz        petite VM, sans GPU                      transcription, voix, LLM
+```
+
+1. Les téléphones envoient leur son au site.
+2. Le site le relaie au PC qui fait les calculs. Ce PC ouvre lui-même la connexion : aucun port entrant n'est nécessaire chez lui.
+3. Le PC repère qui parle, transcrit les meilleurs micros avec [faster-whisper](https://github.com/SYSTRAN/faster-whisper), puis un LLM peut relire le texte.
+4. Les répliques reviennent sur le site et s'affichent chez tout le monde.
+
+Le LLM peut être local, ou venir d'Anthropic ou d'OpenAI avec votre propre clé. Dans ce cas, du texte de la partie est envoyé à ce fournisseur.
+
+## Essayer la démo, sans GPU
+
+Il faut Python 3.12, [uv](https://docs.astral.sh/uv/), Node 22.21 ou plus récent, et Bash (sous Windows, utilisez WSL).
 
 ```bash
+git clone https://github.com/dunkean/dungeon-bot.git
+cd dungeon-bot
 make setup
-# Dans trois terminaux :
+```
+
+Lancez ensuite chaque commande dans son propre terminal :
+
+```bash
 make api
 make worker
 make web
 ```
 
-Ouvrir **http://localhost:5173**. La configuration générée est une démonstration explicite : les vrais octets microphone circulent, les phrases `[DÉMO]` sont synthétiques. Aucune transcription fictive n'est affichée comme une inférence réelle.
+Ouvrez **http://localhost:5173**, avec ce nom exact : `127.0.0.1` ne fonctionnera pas.
 
-[Lancement local et modèles réels](docs/LOCAL_RUN.md) · [preuves matérielles](docs/GPU_EVIDENCE.md) · [replays et mesures multi-mic](docs/BENCHMARK.md) · [suivi des exigences](docs/IMPLEMENTATION_STATUS.md) · [effacement et rétention](docs/PRIVACY.md) · [sauvegarde/restauration](docs/BACKUP_RESTORE.md)
+La démo utilise votre vrai micro, mais les phrases affichées sont fausses et marquées `[DÉMO]`. Pour une vraie transcription, il faut un GPU NVIDIA.
 
-## Ce qui fonctionne et a été vérifié
+## Une vraie partie
 
-- Prototype DD5 et rôles séparés : 176 tests Python réussis et 1 sauté sur SQLite, 6 tests web, lint/typage/build et scénarios navigateur de l’hôte, du MJ sur tablette avec joueur fournisseur et du SRD réussis. Le scénario avec vrais modèles locaux a séparé deux voix synthétiques et produit des réponses sourcées ; voir [le détail et les limites](docs/DD5_DEMO.md).
+| Je veux… | Guide |
+|---|---|
+| Installer la transcription sur mon PC | [Logiciel hôte](docs/LOCAL_HOST.md) |
+| Mettre le site en ligne | [Déploiement](DEPLOY.md) |
+| Lancer les vrais modèles en local | [Lancement local](docs/LOCAL_RUN.md) |
+| Installer l'application sur les téléphones | [Application Android](apps/android/README.md) |
+| Comprendre qui fait quoi | [Meneur, joueur, fournisseur de calcul](docs/LOBBY_ROLES.md) |
 
-- Comptes Argon2id, sessions persistantes, CSRF/Origin, campagnes/rôles, lobbies et invitations à usage limité/révocables, invités sans compte.
-- Personnes et personnages séparés, groupes de plusieurs personnes derrière un micro, consentements individuels, enrôlement contrôlé côté GPU, profils/extraits chiffrés et supprimables, rétention.
-- Interface française responsive, permission micro et AudioWorklet PCM16 16kHz avec filtre anti-repliement, synchronisation horloges, relais authentifié, signaux de perte, WS de relecture.
-- Journal durable et idempotent, provenance, révisions ASR conservées, corrections humaines prioritaires, snapshots/replay paginés et timeline virtualisée. Recherche dans toute la chronique, sur le texte affiché et le brut ASR, avec filtres de catégorie/personne. Exports JSON/Markdown/TXT progressifs depuis une vue cohérente, mémoire bornée et droits revérifiés pendant l'envoi.
-- Export personnel, effacement de compte/invité et des dérivés partagés, tombstones de replay, commandes GPU durables, invalidation du spool/caches, transfert de campagne. Sauvegardes chiffrées et restaurations locales avec registre d’effacement testées sur PostgreSQL et SQLite ; réplication hors machine à organiser.
-- **151 tests Python** sur PostgreSQL ; **150 réussis et 1 test PostgreSQL sauté** dans la série SQLite, **6 tests Vitest**, typage Python/TypeScript et build web réussis. Scénarios Playwright : capture partagée/revisions/replay/effacement invité, historique long, recherche, lecture/purge audio, conservation, suppression de partie, export/effacement de compte, annulation d’enrôlement. Le scénario GPU réel est séparé et sauté sans activation explicite.
-- Extraction réelle WeSpeaker ONNX CPU ; forwards réels Nemotron streaming **RTX 4090** sur signal synthétique. Cela ne constitue pas un benchmark d'identification humaine.
+Un micro de téléphone exige une adresse en HTTPS.
 
-## Validations terrain encore ouvertes
+**Avant d'enregistrer, demandez l'accord de toute la table.** Une empreinte vocale est une donnée biométrique : si vous hébergez DungeonBot, vous êtes responsable du respect de la loi.
 
-Voxtral/vLLM et le pipeline Silero/Nemotron/WeSpeaker sont exécutés réellement ; Chromium → VM → worker réel → PostgreSQL → replay/export a été vérifié sur une voix française TTS. Des replays courts à 3, 8 et 12 flux réels conservent une seule réplique par passage et toutes les sources. Leurs latences dépassent plusieurs cibles ; ce test contrôlé ne qualifie pas une session longue ni des téléphones physiques. Qwen ASR isolé et faster-whisper CUDA ont aussi transcrit ce WAV et traversé le pipeline réel avec un sink mémoire ; leur trajet navigateur/PostgreSQL spécifique reste non testé. Le LLM local a produit des réponses JSON sûres et des replis explicites, mais sa précision de catégorisation n'est pas qualifiée. Aucun taux biométrique humain n'est revendiqué.
+## Le code
 
-Le harness multi-mic, huit fixtures de composants et l'évaluateur WER/CER/DER/JER sont livrés ; il reste le corpus humain annoté, la calibration et les essais prolongés. Les deux stacks optionnelles et le runbook box sont livrés : CI avec démarrage séparé, TLS privé et PCM public HTTPS/WSS passée, trois images GPU construites sans inférence CUDA dans les conteneurs. L’[audit des exigences](docs/ACCEPTANCE_AUDIT.md) distingue les fonctions livrées des validations matérielles ouvertes. Le test personnel d’empreinte et le signalement « ce n’est pas moi » sont disponibles ; le smoke réel d’enrôlement/identification depuis un autre propriétaire de micro passe sur voix TTS. Tests applicatifs exécutés en local et contrôlés par la [CI](https://github.com/dunkean/dungeon-bot/actions/workflows/ci.yaml). [CI conteneurs](https://github.com/dunkean/dungeon-bot/actions/runs/38527123239) du commit `b669957` réussie. La CI vérifie PostgreSQL, SQLite, Python, web, E2E démo et replay WS multi-mic de démonstration. Pas de SMTP configuré : pas de récupération de mot de passe/e-mail de vérification. Safari/iOS/Android physiques non testés ; une PWA ne garantit pas la capture en arrière-plan.
+| Dossier | Contenu |
+|---|---|
+| `apps/api` | API FastAPI, base de données et migrations |
+| `apps/web` | Interface React et TypeScript |
+| `apps/android` | Application Android en Kotlin |
+| `services/gpu-worker` | Transcription, attribution des voix, fusion des micros |
+| `services/local-host` | Logiciel à lancer sur le PC de calcul |
+| `packages` | Contrats partagés et recherche dans les règles |
+| `knowledge` | Règles SRD |
 
-## Sécurité et architecture
+Pour aller plus loin : [pipeline multi-téléphones](docs/TABLE_PIPELINE.md), [mesures](docs/BENCHMARK.md), [essais sur GPU](docs/GPU_EVIDENCE.md) et [spécification](DungeonBot_Specifications_Techniques.md).
 
-La VM ne dépend ni de PyTorch, ni de NeMo, ni de vLLM. Le worker possède ses environnements isolés ; Qwen ne partage pas sa version Transformers avec Nemotron. L'inférence distante reste désactivée par défaut. Le worker et PostgreSQL ne doivent pas être exposés sur Internet.
+## Contribuer
 
-Les mutations API exigent `Origin` égal à `PUBLIC_ORIGIN` et, après connexion, le cookie `db_csrf` recopié dans `X-CSRF-Token`. Les tickets WS sont temporaires et à usage unique. Les invitations utilisent un fragment d'URL pour protéger leur secret des logs HTTP. Les secrets et données audio/modeles locaux sont ignorés par Git. Les profils vocaux sont des données sensibles : les garanties techniques ne remplacent pas l'évaluation du cadre légal d'un déploiement public.
+Les retours de vraies tables sont les plus utiles, mais ne publiez jamais d'audio ni de transcription sans l'accord des joueurs. Voir [CONTRIBUTING.md](CONTRIBUTING.md). Pour une faille de sécurité, suivez [SECURITY.md](SECURITY.md).
 
-## Deux services texte optionnels
+## Licence
 
-Correction LLM indépendante du fournisseur et tri OpenJev (`cadre`, `intention`, thèmes multiples) sont préparés sous `services/text-processing`. Deux processus privés se lancent avec `make text-correction` et `make text-routing`. Le worker peut les appeler avec `TEXT_PROCESSING_MODE=split` ; le mode actuel reste compatible. Les demandes de RAG de ces services restent des signaux de routage. Le panneau « Règles et lore » dispose de sa propre recherche et de ses agents documentaires ; voir [DD5_DEMO.md](docs/DD5_DEMO.md). Voir aussi [TEXT_SERVICES.md](docs/TEXT_SERVICES.md). OpenJev n’est pas installé ni validé sur GPU à ce stade.
+Code sous [AGPL-3.0](LICENSE). Les règles et les modèles ont leurs propres licences : voir [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Suivi des scénarios
-
-Le lobby propose désormais un écran privé du MD : import Markdown/TXT/PDF texte/DOCX,
-recherche dans les scénarios et annexes à partir de la transcription, scène en cours,
-tests/événements/rencontres à préparer et messages privés MD → joueur. Le suivi fonctionne
-sans GPU ni clé API et reste agnostique au système de jeu. Voir [le guide](docs/SCENARIO.md)
-et [le scénario de démonstration](examples/scenarios/le-phare-des-brumes.md).
-
-## Plugins, initiative et fiches
-
-Les fonctions du lobby passent par un registre de plugins versionné, activables par le MD.
-Scénario, messages privés, agents documentaires, données D&D, initiative, fiches et import
-Fight Club 5e sont des extensions. Les extensions Python sont découvertes par points d'entrée ;
-les panneaux web par Vite. Voir [le contrat et le guide](docs/PLUGINS.md).
+Projet indépendant, sans lien avec Wizards of the Coast.

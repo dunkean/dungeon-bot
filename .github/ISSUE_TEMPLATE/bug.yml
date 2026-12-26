@@ -1,0 +1,24 @@
+name: Problème / Bug
+description: Signaler un problème (English is fine too)
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Ne joignez pas** d'audio, de transcription réelle, de lien de table ni de fichier `.env`."
+  - type: textarea
+    id: what
+    attributes:
+      label: Que s'est-il passé ?
+      description: Ce que vous avez fait, ce que vous attendiez, ce que vous avez vu.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Appareil et navigateur
+      placeholder: Pixel 8, Chrome 143 ou application Android
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [Démo, Transcription réelle, Je ne sais pas]

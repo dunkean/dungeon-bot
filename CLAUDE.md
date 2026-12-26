@@ -6,15 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 DungeonBot transcribes French tabletop RPG sessions live: phones capture audio, a GPU worker transcribes and attributes speech, and a web app shows the chronicle plus rules, lore and GM tools. Project docs are in French; code and comments are in English.
 
-## Toolchain on this checkout
+## Toolchain on a Windows checkout
 
-The repo lives on Windows, but the toolchain is split between WSL and Windows:
+When the repo lives on a Windows drive, the toolchain is split between WSL and Windows:
 
-- **Python runs in WSL** (distro `Ubuntu`, path `/path/to/dungeon-bot`). `.venv` is a Linux venv, and `make` and `uv` exist only there.
-- **npm runs on Windows.** `apps/web/node_modules` holds Windows binaries, so `npm test` in WSL fails with `Cannot find native binding` (rolldown). WSL's node (22.17) is also below the required >=22.21.
+- **Python runs in WSL** (`/path/to/dungeon-bot` below is the WSL path of the checkout). `.venv` is a Linux venv, and `make` and `uv` exist only there.
+- **npm runs on Windows.** `apps/web/node_modules` holds Windows binaries, so `npm test` in WSL fails with `Cannot find native binding` (rolldown).
 - `make test` and `make check` therefore fail at their web step in WSL. Run the Python and web halves separately.
 - `make setup` ends with `npm ci`; running it from WSL would reinstall `node_modules` for Linux.
-- `.env` and `.env.gpu` do not exist yet. `make setup` generates them; the tests do not need them.
+- `make setup` generates `.env` and `.env.gpu`; the tests do not need them.
 
 ```powershell
 # Python, from PowerShell
@@ -29,12 +29,10 @@ npm run typecheck
 
 pytest sets its own `pythonpath`. Anything else run outside `make` (alembic, uvicorn, scripts) needs the `PYTHONPATH` exported at the top of the `Makefile`.
 
-### Lint baseline (2026-11-05)
+### Lint
 
-Compare against this baseline rather than fixing unrelated code:
-
-- `ruff` reports 17 existing errors, some in `scripts/` and `tests/`. `make check` stops there, so run mypy and `scripts/generate_contracts.py --check` directly.
-- `npm run lint` reports 50 files on Windows, but most are CRLF noise from `core.autocrlf=true`. `npx prettier --check --end-of-line auto src public/audio vite.config.ts playwright.config.ts e2e` shows the 12 real ones.
+- `ruff` and `npm run lint` are clean, and CI fails on any new error.
+- With `core.autocrlf=true`, `npm run lint` reports CRLF noise on Windows. `npx prettier --check --end-of-line auto src public/audio vite.config.ts playwright.config.ts e2e` ignores it.
 - `knowledge/systems/**` is vendored with `-text` because its hashes cover the exact bytes. Never reformat it; `make knowledge-check` verifies it offline.
 
 ## Architecture

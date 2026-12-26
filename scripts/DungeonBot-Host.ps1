@@ -1,6 +1,6 @@
 param(
     [string]$Distribution = 'Ubuntu-22.04',
-    [string]$ProjectPath = '/path/to/dungeon-bot',
+    [string]$ProjectPath = (Split-Path $PSScriptRoot -Parent),
     [string]$LlmUrl = 'http://127.0.0.1:11434/v1',
     [string]$LlmModel = 'qwen3:4b',
     [switch]$Install,
