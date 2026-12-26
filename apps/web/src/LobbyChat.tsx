@@ -35,6 +35,7 @@ import {
   connectionBadges,
   contextLabel,
   gameTone,
+  newestLine,
   initRows,
   insertMention,
   keepPicks,
@@ -176,7 +177,7 @@ function useMedia(query: string) {
 }
 
 /** A scrolling list glued to its bottom unless the user scrolled up. */
-function useStickyScroll(length: number, active = true) {
+function useStickyScroll(newest: string | number, active = true) {
   const ref = useRef<HTMLDivElement | null>(null);
   const stuck = useRef(true);
   const [behind, setBehind] = useState(false);
@@ -192,7 +193,7 @@ function useStickyScroll(length: number, active = true) {
       const el = ref.current;
       if (el) el.scrollTop = el.scrollHeight;
     } else setBehind(true);
-  }, [length]);
+  }, [newest]);
   useLayoutEffect(() => {
     // The list was hidden (another tab) and is back: start from the latest line.
     if (active) toBottom();
@@ -508,9 +509,18 @@ function MembersPanel({
                 )}
               </span>
               <span className="lc-member-state">
-                {!member.voice_ready && here && (
-                  <span className="lc-warn" title="Pas d’empreinte vocale">
-                    !
+                {here && (
+                  <span
+                    className={
+                      "lc-voice-badge" + (member.voice_ready ? " ok" : "")
+                    }
+                    title={
+                      member.voice_ready
+                        ? "Empreinte vocale enregistrée"
+                        : "Pas d’empreinte vocale : sa voix ira à d’autres joueurs"
+                    }
+                  >
+                    {member.voice_ready ? "voix ✓" : "sans voix"}
                   </span>
                 )}
                 {here && (
@@ -884,7 +894,7 @@ function TranscriptPane({
       ).slice(-500),
     [mode, utterances],
   );
-  const sticky = useStickyScroll(rows.length);
+  const sticky = useStickyScroll(newestLine(rows));
   return (
     <section
       className="lc-pane lc-transcript"

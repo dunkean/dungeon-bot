@@ -9,6 +9,7 @@ import {
   gameTone,
   keepPicks,
   managesAsPlayer,
+  newestLine,
   leadMentions,
   claimMovesIdentity,
   isNearBottom,
@@ -417,5 +418,22 @@ describe("gameTone", () => {
     expect(gameTone("RULES_MECHANICS")).toBeNull();
     expect(gameTone("UNKNOWN")).toBeNull();
     expect(gameTone(null)).toBeNull();
+  });
+});
+
+describe("newestLine", () => {
+  const line = (utterance_id: string, text = "a") => ({ utterance_id, text });
+  it("moves on when a capped list keeps its length", () => {
+    expect(newestLine([line("1"), line("2")])).not.toBe(
+      newestLine([line("2"), line("3")]),
+    );
+  });
+  it("moves on when the last line is rewritten", () => {
+    expect(newestLine([line("1", "bon")])).not.toBe(
+      newestLine([line("1", "bonjour")]),
+    );
+  });
+  it("is empty without lines", () => {
+    expect(newestLine([])).toBe("");
   });
 });

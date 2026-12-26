@@ -547,3 +547,15 @@ export function gameTone(
     return "in-game";
   return category === "OUT_OF_CHARACTER" ? "off-game" : null;
 }
+
+/** Changes with each new or rewritten last line, also once the shown list is capped and its length stays put. */
+export function newestLine(
+  rows: {
+    utterance_id: string;
+    text?: string | null;
+    raw_text?: string | null;
+  }[],
+): string {
+  const row = rows[rows.length - 1];
+  return row ? `${row.utterance_id}:${row.text}:${row.raw_text}` : "";
+}

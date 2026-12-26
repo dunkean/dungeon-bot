@@ -598,9 +598,18 @@ html.lobby-chat-open body {
   gap: 4px;
   font-size: 12px;
 }
-.lc-warn {
-  color: #e4c58c;
-  font-weight: 700;
+.lc-voice-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #1c1915;
+  background: #e4c58c;
+}
+.lc-voice-badge.ok {
+  color: #8fd19e;
+  background: none;
 }
 
 /* link popover */
