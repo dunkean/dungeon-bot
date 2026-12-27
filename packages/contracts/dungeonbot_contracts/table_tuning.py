@@ -317,6 +317,12 @@ def apply_patch(current: dict[str, Any] | None, patch: dict[str, Any] | None = N
     return TableTuning.model_validate(data)
 
 
+def field_meta(key: str) -> dict[str, Any]:
+    """UI/behaviour metadata of a tuning field (see the module docstring)."""
+    extra = TableTuning.model_fields[key].json_schema_extra
+    return dict(extra) if isinstance(extra, dict) else {}
+
+
 def changed_keys(old: TableTuning, new: TableTuning) -> set[str]:
     a, b = old.model_dump(), new.model_dump()
     return {key for key in b if a.get(key) != b[key]}
@@ -324,8 +330,7 @@ def changed_keys(old: TableTuning, new: TableTuning) -> set[str]:
 
 def needs_reconnect(old: TableTuning, new: TableTuning) -> bool:
     """True when a changed field is not live (stream reconnection / model reload needed)."""
-    fields = TableTuning.model_fields
-    return any(not (fields[key].json_schema_extra or {}).get("live", True) for key in changed_keys(old, new))
+    return any(not field_meta(key).get("live", True) for key in changed_keys(old, new))
 
 
 def tuning_schema() -> dict[str, Any]:
@@ -337,7 +342,7 @@ def tuning_schema() -> dict[str, Any]:
     for group in GROUPS:
         fields = []
         for key, prop in props.items():
-            info = TableTuning.model_fields[key].json_schema_extra or {}
+            info = field_meta(key)
             if info.get("group") != group["key"]:
                 continue
             kind = prop.get("type")

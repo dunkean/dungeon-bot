@@ -262,7 +262,7 @@ async def admin_redeem(data: AdminRedeem, request: Request, response: Response, 
     session = await db.get(m.Session, str(data.session_id))
     links = (session.settings_json or {}).get("admin_links", []) if session else []
     link = next((link for link in links if secrets.compare_digest(link.get("hash", ""), digest(data.token))), None)
-    if link is None:
+    if session is None or link is None:
         raise HTTPException(404, "Lien organisateur invalide ou remplacé")
     user = await db.get(m.User, link["user_id"])
     person = await db.scalar(select(m.Person).where(m.Person.user_id == link["user_id"])) if user else None

@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from dungeonbot_contracts import WorkerEvent
-from dungeonbot_contracts.table_tuning import TableTuning, apply_patch
+from dungeonbot_contracts.table_tuning import TableTuning, apply_patch, field_meta
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select, update
@@ -37,9 +37,7 @@ MANAGERS = {"owner", "co_gm", "moderator"}
 # Table pipeline tuning. Stored in session.settings_json["table_tuning"] as the DIFF against the
 # defaults (so new defaults reach lobbies that never customised a field); always read through
 # session_tuning() which returns a full, validated TableTuning.
-CLIENT_TUNING_FIELDS = tuple(
-    key for key, field in TableTuning.model_fields.items() if (field.json_schema_extra or {}).get("client")
-)
+CLIENT_TUNING_FIELDS = tuple(key for key in TableTuning.model_fields if field_meta(key).get("client"))
 
 
 GAME_CONTEXT_MAX = 4000
@@ -176,7 +174,7 @@ def session_tuning(settings: dict | None) -> TableTuning:
     try:
         return apply_patch(stored)
     except (ValidationError, ValueError, TypeError):
-        valid = {}
+        valid: dict[str, Any] = {}
         for key, value in stored.items():
             try:
                 apply_patch(valid, {key: value})
