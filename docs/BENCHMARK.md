@@ -13,7 +13,7 @@ uv run python scripts/benchmark.py \
   --report data/bench/real-3.json
 ```
 
-Pour une voix humaine, remplacer `--synthetic` par `--consented-recording`. Choisir `--streams 8` ou `12` pour une charge plus élevée. Le mode par défaut refuse les modèles mock/demo et un worker non prêt. `--require-complete-fusion` échoue si le nombre attendu de répliques ou de sources diffère ; ne l'utiliser qu'avec une fixture contenant une réplique par passage.
+Pour une voix humaine, remplacer `--synthetic` par `--consented-recording`. Choisir `--streams 8` ou `12` pour une charge plus élevée. Le mode par défaut refuse les modèles mock/demo et un worker non prêt. `--require-complete-fusion` échoue si le nombre attendu de répliques ou de sources diffère ; ne l'utiliser qu'avec une fixture contenant une réplique par passage. `--pipeline table|legacy` force la chaîne de traitement ; sans cette option, le réglage de la partie s'applique (`table` par défaut). La chaîne `legacy` doit conserver tous les micros. La chaîne `table` ne transcrit que les meilleurs téléphones (`asr_streams`, 2 par défaut) : une réplique garde donc ces sources, plus éventuellement le téléphone d'un texte provisoire antérieur.
 
 `--hole-start-ms 2000 --hole-duration-ms 100` omet volontairement des paquets sur le premier micro, avec saut de séquence/index d'échantillon. Le rapport inclut les gaps du journal et les contrôles de flux. `--reference /chemin/texte.txt` calcule WER/CER sur le texte ASR brut ; cette référence doit décrire la réplique entière. Ne pas envoyer les fixtures non parlées à un ASR pour en déduire une précision française.
 
@@ -49,7 +49,7 @@ make multimic-fixtures
 uv run pytest tests/test_fusion.py tests/test_benchmark.py -q
 uv run python scripts/benchmark.py --url http://localhost:5173 \
   --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav \
-  --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion \
+  --synthetic-non-speech --pipeline legacy --streams 3 --repeats 1 --require-complete-fusion \
   --report data/bench/demo.json
 ```
 

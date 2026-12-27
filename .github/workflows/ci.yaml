@@ -91,4 +91,6 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8094/health/ready
           uv run python scripts/generate_multimic_fixtures.py
-          uv run python scripts/benchmark.py --url http://localhost:8094 --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion --report data/bench/ci-demo.json
+          for pipeline in table legacy; do
+            uv run python scripts/benchmark.py --url http://localhost:8094 --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --pipeline "$pipeline" --streams 3 --repeats 1 --require-complete-fusion --report data/bench/ci-demo-$pipeline.json
+          done

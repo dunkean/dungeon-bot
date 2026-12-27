@@ -23,7 +23,7 @@ import websockets
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packages/contracts"))
-from benchmark_metrics import latency_summary, text_errors  # noqa: E402
+from benchmark_metrics import fusion_complete, latency_summary, text_errors  # noqa: E402
 from dungeonbot_contracts.audio import AudioPacket, ClockSync  # noqa: E402
 
 
@@ -180,6 +180,10 @@ class Replay:
         self.campaign_id = campaign["id"]
         session = await self.api(f"/campaigns/{self.campaign_id}/sessions", "POST", {"title": "Replay contrôlé", "settings": {"retain_audio": False, "remote_llm_opt_in": False}})
         self.session_id = session["id"]
+        if self.args.pipeline:
+            await self.api(f"/sessions/{self.session_id}/table/tuning", "PUT", {"patch": {"pipeline_mode": self.args.pipeline}})
+        tuning = (await self.api(f"/sessions/{self.session_id}/table/tuning"))["tuning"]
+        transcribed = tuning["asr_streams"] if tuning["pipeline_mode"] == "table" else None
         state = await self.api(f"/sessions/{self.session_id}")
         await self.api("/consents", "POST", {"scope": "capture", "granted": True})
         self.devices = []
@@ -260,7 +264,7 @@ class Replay:
                   "measurement_boundary": "public_VM_event_WS_client_not_browser_paint", "models": models,
                   "clock_uncertainty_ms": self.clock.uncertainty_ms,
                   "producer_lateness": latency_summary(self.send_lateness), "VM_queue_samples": self.queue_samples,
-                  "streams": self.args.streams, "repeats": self.args.repeats, "cycles": self.cycles,
+                  "pipeline": tuning["pipeline_mode"], "streams": self.args.streams, "repeats": self.args.repeats, "cycles": self.cycles,
                   "latencies": {name: latency_summary(values) for name, values in latencies.items()},
                   "canonical_final_utterances": len(final), "sources_per_final": [len(row["sources"]) for row in final],
                   "final_stream_coverage": len({source["stream_id"] for row in final for source in row["sources"]}),
@@ -280,10 +284,10 @@ class Replay:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as file:
             json.dump(report, file, ensure_ascii=False, indent=2)
-        print(json.dumps({key: report[key] for key in ("source", "backend", "streams", "repeats", "canonical_final_utterances", "sources_per_final", "latencies", "unknown_rate", "extra_canonical_turns", "missing_canonical_turns")}))
+        print(json.dumps({key: report[key] for key in ("source", "backend", "pipeline", "streams", "repeats", "canonical_final_utterances", "sources_per_final", "latencies", "unknown_rate", "extra_canonical_turns", "missing_canonical_turns")}))
         if not final:
             raise RuntimeError("No final transcript observed; private report retained")
-        if self.args.require_complete_fusion and (len(final) != self.args.repeats or any(len(row["sources"]) != self.args.streams for row in final)):
+        if self.args.require_complete_fusion and not fusion_complete(report["sources_per_final"], self.args.repeats, self.args.streams, transcribed):
             raise RuntimeError("Incomplete expected duplicate fusion; private report retained")
 
     async def close(self):
@@ -325,11 +329,12 @@ if __name__ == "__main__":
     parser.add_argument("--streams", type=int, choices=range(1, 13), default=3)
     parser.add_argument("--repeats", type=int, choices=range(1, 21), default=3)
     parser.add_argument("--backend", choices=["real", "demo"], default="real")
+    parser.add_argument("--pipeline", choices=["table", "legacy"], help="Force the worker pipeline; default: the session tuning")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--hole-start-ms", type=int, default=2000)
     parser.add_argument("--hole-duration-ms", type=int, default=0)
     parser.add_argument("--include-transcripts", action="store_true", help="Explicitly include private ASR predictions for gold evaluation")
-    parser.add_argument("--require-complete-fusion", action="store_true", help="Fail unless one canonical turn per repeat retains every mic; use single-utterance fixture only")
+    parser.add_argument("--require-complete-fusion", action="store_true", help="Fail unless one canonical turn per repeat retains the expected mics (legacy: all; table: asr_streams); use single-utterance fixture only")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--synthetic", action="store_true")
     source.add_argument("--synthetic-non-speech", action="store_true")

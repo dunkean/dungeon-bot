@@ -49,7 +49,9 @@ jobs:
       - name: Actual PCM through public HTTPS/WSS and encrypted private TLS
         run: |
           PYTHONPATH=services/gpu-worker:packages/contracts uv run python scripts/generate_multimic_fixtures.py
-          uv run python scripts/benchmark.py --url https://localhost:14443 --ca-file deploy/vm/.runtime/secrets/private_ca.pem --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --streams 3 --repeats 1 --require-complete-fusion --report data/bench/containers.json
+          for pipeline in table legacy; do
+            uv run python scripts/benchmark.py --url https://localhost:14443 --ca-file deploy/vm/.runtime/secrets/private_ca.pem --backend demo --wav data/multimic-fixtures/one_voice_two_devices/mic0.wav --synthetic-non-speech --pipeline "$pipeline" --streams 3 --repeats 1 --require-complete-fusion --report data/bench/containers-$pipeline.json
+          done
       - name: Container diagnostics on failure (no secrets/config dump)
         if: failure()
         run: |

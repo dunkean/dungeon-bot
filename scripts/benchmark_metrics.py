@@ -18,6 +18,16 @@ def latency_summary(values):
     return {"count": len(values), "p50_ms": percentile(values, 0.5), "p95_ms": percentile(values, 0.95), "max_ms": max(values) if values else None}
 
 
+def fusion_complete(source_counts, repeats, streams, transcribed=None):
+    """One canonical turn per repeat, each holding every microphone the pipeline had to keep.
+
+    The legacy pipeline keeps them all. The table pipeline transcribes only the best phones
+    (asr_streams): a final holds those, plus the phone of an earlier partial when it differs.
+    """
+    minimum = streams if transcribed is None else min(streams, transcribed)
+    return len(source_counts) == repeats and all(minimum <= count <= streams for count in source_counts)
+
+
 def edit_distance(reference, prediction):
     previous = list(range(len(prediction) + 1))
     for i, expected in enumerate(reference, 1):

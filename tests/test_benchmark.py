@@ -3,13 +3,29 @@ import math
 import wave
 
 import pytest
-from benchmark_metrics import best_assignment, diarization_errors, latency_summary, text_errors
+from benchmark_metrics import (
+    best_assignment,
+    diarization_errors,
+    fusion_complete,
+    latency_summary,
+    text_errors,
+)
 from dungeonbot_contracts.audio import AudioPacket
 from dungeonbot_worker.adapters.voice import match_speaker
 from dungeonbot_worker.fusion import Fusion, correlation
 from multimic_fixtures import corpus, evidence, identifier
 from test_fusion import config
 from test_worker_pipeline import engine, hello
+
+
+def test_fusion_completeness_follows_the_pipeline():
+    assert fusion_complete([3], 1, 3)
+    assert not fusion_complete([2], 1, 3)  # legacy lost a microphone
+    assert fusion_complete([2], 1, 3, transcribed=2) and fusion_complete([3], 1, 3, transcribed=2)
+    assert not fusion_complete([1], 1, 3, transcribed=2)
+    assert fusion_complete([1], 1, 1, transcribed=2)
+    assert not fusion_complete([2, 2], 1, 3, transcribed=2)  # duplicate turn
+    assert not fusion_complete([], 1, 3, transcribed=2)
 
 
 @pytest.mark.parametrize("name", sorted(corpus()))
