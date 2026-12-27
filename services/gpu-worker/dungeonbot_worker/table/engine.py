@@ -3,7 +3,8 @@
 ingest() (sync, cheap) writes each phone's PCM into its ring on the common timeline and computes the
 frame metrics (level, noise floor, VAD, clipping). A tick task (every 100 ms) processes the slots up to
 the watermark (latest slot reached by every phone not lagging more than max_phone_lag_ms): presence
-estimation -> segmenter -> on each closed track an asyncio task runs the ASR jobs of the best phone
+estimation -> segmenter (when nobody streams any more, the open tracks are closed after
+seg_silence_ms of wall clock) -> on each closed track an asyncio task runs the ASR jobs of the best phone
 (+ alternatives) through the shared ASRScheduler, the identity fusion, emits utterance.final and the
 speaker event, learns the presence row and hands a CurationItem to the batcher. Partials run on the
 most recent open track. Never logs audio, text or embeddings; all buffers are bounded and erase purges
@@ -600,6 +601,13 @@ class TableSession:
         self._lagging = {sid for sid, r in reached.items() if lead - r > lag}
         return min(r for sid, r in reached.items() if sid not in self._lagging)
 
+    def _streams_ended(self, now: float) -> bool:
+        """A reply is open and no phone has streamed for the silence that normally ends one."""
+        if not self.segmenter.tracks:
+            return False
+        last_seen = max((p.last_seen for p in self.phones.values()), default=float("-inf"))
+        return now - last_seen >= self.tuning.seg_silence_ms / 1000
+
     def pump(self, final: bool = False) -> bool:
         """Process the complete slots up to the watermark. Returns True when more slots are pending."""
         if self.closed or self.erased:
@@ -617,6 +625,11 @@ class TableSession:
             self._last_noise_sync = now
             self.presence.observe_noise({sid: p.noise.value for sid, p in self.phones.items() if p.noise.ready})
         watermark = self._watermark(final)
+        # Slots only advance while someone streams: once the last phone is muted or gone, the silence
+        # that closes a reply never comes. Close it here, or it stays partial until somebody streams.
+        idle = watermark is None and self._streams_ended(now)
+        if idle:
+            watermark = self._watermark(True)
         more = False
         if watermark is not None:
             if self.next_slot is None:
@@ -632,6 +645,8 @@ class TableSession:
                 self.next_slot = end
                 self._record_trace()
                 self._archive_snapshot(now)
+        if idle and not more:
+            self._handle_closed(self.segmenter.close_all().closed)
         self._schedule_partial()
         with contextlib.suppress(Exception):
             self.deps.scheduler.shed(max_backlog_ms=self.tuning.asr_max_backlog_ms)

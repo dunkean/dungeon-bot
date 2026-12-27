@@ -240,6 +240,40 @@ async def test_two_phones_of_one_person_make_one_utterance_attributed_to_them(id
     assert [phone["owner_person_id"] for phone in h.session.status()["phones"]].count(people[0]) == 2
 
 
+@pytest.mark.parametrize("leave", ["mute", "disconnect"])
+async def test_a_reply_is_finalized_when_the_last_phone_stops_mid_sentence(ids, leave):
+    """Muting while talking, or pausing the game, must not leave the reply partial until someone streams."""
+    phones, people = ids
+    h = Harness()
+    setup_table(h, {phones[0]: people[0], phones[1]: people[1]})
+    feed(h.session, h.clock, scenario({phones[0]: 0.0, phones[1]: -9.0}, (3.0, 6.0), seconds=6.0))
+    assert h.session.segmenter.open_tracks()
+
+    def stop(stream):
+        if leave == "mute":
+            h.session.set_phone_muted(stream, True)
+        else:
+            h.session.remove_phone(stream)
+
+    async def tick(seconds):
+        h.clock.t += seconds
+        h.session.pump()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    stop(phones[0])
+    stop(phones[1])
+    await tick(0.05)
+    assert not h.of("utterance.final")  # a very short interruption does not cut the reply
+    await tick(h.tuning.seg_silence_ms / 1000)
+    finals = h.of("utterance.final")
+    assert len(finals) == 1 and finals[0]["person_id"] == people[0]
+    assert 2800 <= finals[0]["start_ms"] <= 3200 and 5500 <= finals[0]["end_ms"] <= 6100
+    assert not h.session.segmenter.tracks
+    await tick(1.0)
+    assert len(h.of("utterance.final")) == 1
+
+
 async def test_alternative_phone_within_gap(ids):
     phones, people = ids
     h = Harness(TableTuning(vad_mode="energy", asr_partials_ms=0, asr_streams=2, asr_alt_max_gap_db=6.0))
