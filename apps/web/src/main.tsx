@@ -1928,7 +1928,7 @@ function SessionPage({
             />
             {s.own_participant_id && ["LIVE", "PAUSED"].includes(s.status) && (
               <VoiceQuestion
-                key={`${id}:${transcript.privacyEpoch}`}
+                key={`voice:${id}:${transcript.privacyEpoch}`}
                 session={s}
                 personId={me.person.id}
                 players={phonePlayers}
