@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { installCopilotDemo } from "./fixtures/copilot";
 
 test("GM verifies sharing, lexicon, clue and recap without automatic canon", async ({

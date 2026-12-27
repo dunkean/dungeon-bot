@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { createCampaign, expect, openTab, test } from "./fixtures";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -45,12 +45,7 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("D&D 5e · Les portes du vieux donjon");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await createCampaign(page, "D&D 5e · Les portes du vieux donjon");
   await expect(page.getByLabel("Base de jeu", { exact: true })).toContainText(
     "D&D révisé 2024 — SRD 5.2.1",
   );
@@ -93,6 +88,14 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
   await expect(page.locator(".record-bar")).toContainText("Microphone prêt", {
     timeout: 15000,
   });
+  // Answering the rules questions heard at the table is the organiser's choice, off by default.
+  await openTab(page, "En partie");
+  const [enabled] = await Promise.all([
+    page.waitForResponse((reply) => reply.url().endsWith("/knowledge/auto")),
+    page.getByRole("checkbox", { name: /^Réponses automatiques/ }).check(),
+  ]);
+  expect(enabled.ok()).toBe(true);
+  await openTab(page, "La table");
   await page
     .getByRole("button", { name: "Préparer le démarrage", exact: true })
     .click();
@@ -103,16 +106,18 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
     timeout: 20000,
   });
   if (!real) {
+    await openTab(page, "En partie");
     await expect(page.locator(".utterance.partial").first()).toBeVisible({
       timeout: 15000,
     });
     await page
       .getByRole("button", {
-        name: "Couper / réactiver mon micro",
+        name: "Mettre mon enregistrement en pause",
         exact: true,
       })
       .click();
   }
+  await openTab(page, "En partie");
   await expect
     .poll(
       async () => {
@@ -153,6 +158,7 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
   const panel = page.getByRole("complementary", {
     name: "Références de la partie",
   });
+  await panel.getByText("Poser une question aux références").click();
   await panel
     .getByLabel("Question à la base")
     .fill("Combien de dégâts inflige boule de feu ?");
@@ -239,7 +245,7 @@ test("D&D 5e: selected SRD, live diarized transcript and parallel sourced knowle
   );
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Arrêter", exact: true }).click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée", {
+  await expect(page.locator(".hero-kicker")).toHaveText("Arrêtée", {
     timeout: 45000,
   });
   await host.close();

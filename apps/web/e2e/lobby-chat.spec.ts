@@ -1,13 +1,8 @@
 // The lobby as real people use it, against the real API and worker in demo mode: each browser context
 // is one device. The steps share one table, so they run in order and stop at the first failure.
 // Speech is the fake microphone and the demo worker: this proves the flows, not recognition quality.
-import {
-  test,
-  expect,
-  type Browser,
-  type Locator,
-  type Page,
-} from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const baseURL = process.env.DUNGEONBOT_TEST_URL || "http://localhost:5173";
 const PHONE = { width: 390, height: 780 };
@@ -77,9 +72,11 @@ async function call(page: Page, route: string, data = {}) {
 
 async function fillPersona(
   scope: Locator,
-  persona: { player: string; character: string; bonus?: string; gm?: boolean },
+  persona: { player?: string; character: string; bonus?: string; gm?: boolean },
 ) {
-  await scope.getByLabel("Ton prénom (joueur)").fill(persona.player);
+  const name = scope.getByLabel("Ton prénom (joueur)");
+  if (persona.player) await name.fill(persona.player);
+  else await expect(name).toHaveCount(0); // an account is not asked for the name it already has
   await scope.getByLabel("Ton personnage").fill(persona.character);
   const proceed = scope.getByRole("button", { name: "Continuer" });
   await expect(proceed).toBeDisabled(); // the initiative is required
@@ -219,8 +216,11 @@ test.describe("lobby chat", () => {
       expect(seen.members[0].online).toBe(true);
     }
     await ownerTab.close();
-    // Without a seat the owner runs the table: no microphone to offer.
-    await expect(owner.locator(".lc-mic")).toHaveCount(0);
+    // Without a seat the owner runs the table: a microphone is an extra source, attributed to nobody.
+    await expect(owner.getByRole("button", { name: MIC_OFF })).toHaveAttribute(
+      "title",
+      /attribuée à personne/,
+    );
   });
 
   test("a table link creates a GM and a player, no consent step, voice included", async ({
@@ -252,9 +252,9 @@ test.describe("lobby chat", () => {
 
     const members = (await roster(owner)).members;
     expect(members.map((item) => item.player).sort()).toEqual([
-      "Robin Owner",
       "Jean Claude",
       "Marie Dupont",
+      "Robin Owner",
     ]);
     const marie = await row(gm, "Marie Dupont");
     expect(marie?.voice_ready).toBe(true);
@@ -596,11 +596,8 @@ test.describe("lobby chat", () => {
     await box.click();
     const self = owner.getByRole("dialog", { name: "Je joue aussi" });
     await self.getByRole("tab", { name: "Nouveau" }).click();
-    await fillPersona(self, {
-      player: "Robin",
-      character: "Arwen",
-      bonus: "2",
-    });
+    await expect(self.getByText("Joueur : Robin Owner")).toBeVisible();
+    await fillPersona(self, { character: "Arwen", bonus: "2" });
     await recordVoice(self);
     await expect(self).toBeHidden();
     await expect(box).toBeChecked();
@@ -615,12 +612,15 @@ test.describe("lobby chat", () => {
     await expect(admin.getByRole("button", { name: MIC_ON })).toBeVisible({
       timeout: 12000,
     });
-    await micOf(gm, "Robin").toBe("on");
+    await micOf(gm, "Robin Owner").toBe("on");
 
     await box.click();
     await expect(box).not.toBeChecked();
-    await expect(owner.locator(".lc-mic")).toHaveCount(0);
-    await expect(admin.locator(".lc-mic")).toHaveCount(0);
+    for (const page of [owner, admin])
+      await expect(page.getByRole("button", { name: MIC_OFF })).toHaveAttribute(
+        "title",
+        /attribuée à personne/,
+      );
     await micOf(gm, "Robin Owner").toBe("off");
     const left = await row(gm, "Robin Owner");
     expect(left?.voice_ready).toBe(true);

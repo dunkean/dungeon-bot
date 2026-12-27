@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import type { Session, Utterance } from "../src/api";
 
 const session: Session = {
@@ -87,6 +87,8 @@ test("compact conversation keeps details and correction accessible on desktop an
     if (path === `/sessions/${session.id}`) body = session;
     if (path.endsWith("/plugins"))
       body = { api_version: 1, version: 1, items: [] };
+    if (path.endsWith("/seats")) body = { seats: [], link: null };
+    if (path.endsWith("/context")) body = { context: "", previous: "" };
     if (path.endsWith("/compute")) body = { ready: false, mode: "demo" };
     if (path.endsWith("/snapshot"))
       body = {

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { createCampaign, expect, expectDashboard, test } from "./fixtures";
 
 test("browser PCM traverses real models and persists audited hypotheses", async ({
   page,
@@ -25,21 +25,14 @@ test("browser PCM traverses real models and persists audited hypotheses", async 
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await expect(
-    page.getByLabel("Nom de la campagne", { exact: true }),
-  ).toBeVisible();
+  await expectDashboard(page);
   const health = await (await page.request.get("/api/v1/health/gpu")).json();
   expect(health.ready).toBe(true);
   expect(health.models.asr).toContain("Voxtral");
   expect(health.models.diarization).toContain("Nemotron");
   expect(health.models.embedding).toContain("Wespeaker");
   expect(JSON.stringify(health.models)).not.toMatch(/mock|DEMO/);
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("Vraie inférence, voix TTS");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await createCampaign(page, "Vraie inférence, voix TTS");
   await page.getByLabel("Titre", { exact: true }).fill("Test GPU audité");
   await page
     .getByRole("button", { name: "Créer le lobby", exact: true })
@@ -84,7 +77,7 @@ test("browser PCM traverses real models and persists audited hypotheses", async 
     .toBe(true);
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Arrêter", exact: true }).click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
+  await expect(page.locator(".hero-kicker")).toHaveText("Arrêtée");
   const snapshot = await (await page.request.get(`${apiPath}/snapshot`)).json();
   const final = snapshot.utterances.find(
     (row: { raw_text: string; status: string }) =>

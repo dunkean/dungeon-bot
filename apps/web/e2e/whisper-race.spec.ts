@@ -1,6 +1,8 @@
 // A name clicked in the list, then typing at once: on a slow phone the first keystrokes must not land in
-// front of the tag and turn the whisper into a public message. Needs no audio, only the API and the web.
-import { test, expect, type Browser, type Page } from "@playwright/test";
+// front of the tag and turn the whisper into a public message. Uses no audio, but the demo
+// worker must be up: a seated player is asked for a voiceprint as soon as it is ready.
+import type { Browser, Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const baseURL = process.env.DUNGEONBOT_TEST_URL || "http://localhost:5173";
 const ROUNDS = Number(process.env.WHISPER_ROUNDS || 15);
@@ -30,6 +32,10 @@ async function seated(browser: Browser, token: string, player: string) {
   await post(page, "/seat-invite/claim", { token, player });
   await page.goto(`/sessions/${peek.session_id}`);
   await expect(page.locator(".lobby-chat")).toBeVisible({ timeout: 30000 });
+  await page
+    .getByRole("dialog", { name: "Empreinte vocale" })
+    .getByRole("button", { name: "Non, continuer sans empreinte" })
+    .click({ timeout: 30000 });
   return page;
 }
 

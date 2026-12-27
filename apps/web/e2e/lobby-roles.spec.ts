@@ -1,4 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, openTab, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
 
 async function call(page: Page, route: string, method = "POST", data = {}) {
@@ -137,9 +138,15 @@ test("tablet GM delegates to a player provider without giving GM permissions", a
       "Microphone prêt",
     );
     // The GM has no prepared device and never grants microphone permission.
-    const before = await (await call(page, base, "GET")).json();
-    expect(before.devices).toHaveLength(1);
-    expect(before.devices[0].owner_participant_id).toBe(joined.participant_id);
+    // "Microphone prêt" shows as soon as the browser grants it, just before the API knows the device.
+    await expect
+      .poll(async () =>
+        (await (await call(page, base, "GET")).json()).devices.map(
+          (device: { owner_participant_id: string }) =>
+            device.owner_participant_id,
+        ),
+      )
+      .toEqual([joined.participant_id]);
     await page
       .getByRole("button", { name: "Préparer le démarrage", exact: true })
       .click();
@@ -151,9 +158,11 @@ test("tablet GM delegates to a player provider without giving GM permissions", a
       "CAPTURE EN COURS",
       { timeout: 20000 },
     );
+    await openTab(page, "En partie");
     await expect(page.locator(".utterance.partial").first()).toBeVisible({
       timeout: 20000,
     });
+    await openTab(page, "La table");
     await expect(
       page.getByRole("button", { name: "Résumer la situation", exact: true }),
     ).toBeVisible();

@@ -1,4 +1,10 @@
-import { test, expect } from "@playwright/test";
+import {
+  createCampaign,
+  expect,
+  expectDashboard,
+  openTab,
+  test,
+} from "./fixtures";
 
 test("demo tone enrollment, transient personal test and own attribution dispute", async ({
   page,
@@ -21,12 +27,12 @@ test("demo tone enrollment, transient personal test and own attribution dispute"
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await expect(
-    page.getByLabel("Nom de la campagne", { exact: true }),
-  ).toBeVisible();
+  await expectDashboard(page);
   const health = await (await page.request.get("/api/v1/health/gpu")).json();
   expect(health.models.embedding).toContain("DEMO");
-  await page.getByRole("link", { name: "Ma voix", exact: true }).click();
+  await page
+    .getByRole("link", { name: "Ma voix & mes données", exact: true })
+    .click();
   await page
     .getByRole("checkbox", { name: /création d'une empreinte biométrique/ })
     .check();
@@ -61,13 +67,8 @@ test("demo tone enrollment, transient personal test and own attribution dispute"
   await expect(
     page.getByRole("status").filter({ hasText: "Échantillon compatible" }),
   ).toBeVisible({ timeout: 15000 });
-  await page.getByRole("link", { name: "Campagnes", exact: true }).click();
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("Attribution à contester");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await page.getByRole("link", { name: "Mes campagnes", exact: true }).click();
+  await createCampaign(page, "Attribution à contester");
   await page
     .getByLabel("Titre", { exact: true })
     .fill("Journal de signalement");
@@ -95,17 +96,23 @@ test("demo tone enrollment, transient personal test and own attribution dispute"
   await page
     .getByRole("button", { name: "Démarrer la partie", exact: true })
     .click();
-  const report = page
-    .getByRole("button", { name: "Ce n’est pas moi", exact: true })
-    .first();
-  await expect(report).toBeVisible({ timeout: 15000 });
+  await openTab(page, "En partie");
+  await expect(page.locator(".utterance").first()).toBeVisible({
+    timeout: 30000,
+  });
+  // The report sits in the reply's own menu, offered only on replies attributed to the reader.
+  const reportText = page.locator("button", { hasText: "Ce n’est pas moi" });
+  const mine = page.locator(".utterance").filter({ has: reportText }).first();
+  await expect(mine).toBeVisible({ timeout: 15000 });
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Arrêter", exact: true }).click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
-  await report.click();
-  await expect(
-    page.getByText("Attribution contestée", { exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".hero-kicker")).toHaveText("Arrêtée");
+  await mine.locator(".utterance-tools > summary").click();
+  await mine.getByRole("button", { name: "Ce n’est pas moi" }).click();
+  const contested = page
+    .locator(".utterance-context")
+    .filter({ hasText: "Attribution contestée" });
+  await expect(contested).toHaveCount(1);
   const snapshot = await (await page.request.get(`${path}/snapshot`)).json();
   const disputed = snapshot.utterances.find(
     (row: { status: string; needs_review: boolean }) =>
@@ -125,9 +132,7 @@ test("demo tone enrollment, transient personal test and own attribution dispute"
     ),
   ).toBe(true);
   await page.reload();
-  await expect(
-    page.getByText("Attribution contestée", { exact: true }),
-  ).toBeVisible();
+  await expect(contested).toHaveCount(1);
   const state = await (await page.request.get(path)).json();
   const csrf = (await page.context().cookies()).find(
     (cookie) => cookie.name === "db_csrf",

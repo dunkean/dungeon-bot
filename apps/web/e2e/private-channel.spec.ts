@@ -1,4 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("a player pauses only their microphone and keeps agent questions and GM messages private", async ({
   page,

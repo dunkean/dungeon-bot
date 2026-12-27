@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { createCampaign, expect, openTab, test } from "./fixtures";
 
 test("real browser PCM reaches demo worker; guest, revision, correction, replay and export", async ({
   page,
@@ -26,12 +26,7 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("La tour de test");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await createCampaign(page, "La tour de test");
   await page.getByLabel("Titre", { exact: true }).fill("La porte secrète");
   await page
     .getByRole("button", { name: "Créer le lobby", exact: true })
@@ -101,6 +96,7 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
   await page.waitForTimeout(10500); // Periodic NTP/anchor update must keep the stream connected.
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
+  await openTab(page, "En partie");
   await expect(
     page
       .locator(".utterance")
@@ -126,7 +122,9 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
     .getByRole("button", { name: "Enregistrer la correction", exact: true })
     .click();
   await expect(
-    page.getByText("Je crochette la porte de la tour.", { exact: true }),
+    page
+      .locator(".utterance")
+      .filter({ hasText: "Je crochette la porte de la tour." }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Mettre en pause", exact: true })
@@ -134,6 +132,7 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await page
     .getByRole("button", { name: "Reprendre la partie", exact: true })
     .click();
+  await openTab(page, "La table");
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
   const sessionPath = new URL(sessionURL).pathname.replace(
     "/sessions/",
@@ -143,14 +142,12 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
     .length;
   await page.reload();
   await expect(
-    page.getByText("Je crochette la porte de la tour.", { exact: true }),
+    page
+      .locator(".utterance")
+      .filter({ hasText: "Je crochette la porte de la tour." }),
   ).toBeVisible();
-  await page
-    .getByRole("button", {
-      name: "Autoriser et tester mon microphone",
-      exact: true,
-    })
-    .click();
+  // During a live game the microphone comes back by itself, on the same device.
+  await openTab(page, "La table");
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
   expect(
     (await (await page.request.get(sessionPath)).json()).devices.length,
@@ -177,7 +174,9 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
     guest.getByRole("button", { name: "Créer un compte", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("Je crochette la porte de la tour.", { exact: true }),
+    page
+      .locator(".utterance")
+      .filter({ hasText: "Je crochette la porte de la tour." }),
   ).toHaveCount(0);
   await expect(page.locator(".utterance")).toHaveCount(0);
   await page
@@ -189,6 +188,6 @@ test("real browser PCM reaches demo worker; guest, revision, correction, replay 
   await expect(page.getByRole("status")).toContainText("CAPTURE EN COURS");
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Arrêter", exact: true }).click();
-  await expect(page.locator(".title-row>.badge")).toHaveText("Arrêtée");
+  await expect(page.locator(".hero-kicker")).toHaveText("Arrêtée");
   await guestContext.close();
 });

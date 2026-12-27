@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { expect, expectDashboard, test } from "./fixtures";
 
 test("personal export and password-confirmed account erasure", async ({
   page,
@@ -17,10 +17,10 @@ test("personal export and password-confirmed account erasure", async ({
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await expect(
-    page.getByLabel("Nom de la campagne", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Ma voix", exact: true }).click();
+  await expectDashboard(page);
+  await page
+    .getByRole("link", { name: "Ma voix & mes données", exact: true })
+    .click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("link", { name: "Télécharger mes données" }).click(),
@@ -87,10 +87,10 @@ test("leaving enrollment stops capture and discards the unfinished take", async 
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await expect(
-    page.getByLabel("Nom de la campagne", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Ma voix", exact: true }).click();
+  await expectDashboard(page);
+  await page
+    .getByRole("link", { name: "Ma voix & mes données", exact: true })
+    .click();
   await page
     .getByRole("checkbox", { name: /création d'une empreinte biométrique/ })
     .check();
@@ -107,7 +107,7 @@ test("leaving enrollment stops capture and discards the unfinished take", async 
   await expect(
     page.getByRole("button", { name: "Terminer la prise", exact: true }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Campagnes", exact: true }).click();
+  await page.getByRole("link", { name: "Mes campagnes", exact: true }).click();
   await expect
     .poll(async () =>
       page.evaluate(() =>

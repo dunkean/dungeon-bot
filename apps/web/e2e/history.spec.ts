@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { createCampaign, expect, openTab, test } from "./fixtures";
 
 test("long history renders a bounded DOM and supports accessible paging", async ({
   page,
@@ -18,12 +18,7 @@ test("long history renders a bounded DOM and supports accessible paging", async 
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("Test de lecture");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await createCampaign(page, "Test de lecture");
   await page.getByLabel("Titre", { exact: true }).fill("Chronique longue");
   await page
     .getByRole("button", { name: "Créer le lobby", exact: true })
@@ -92,21 +87,16 @@ test("long history renders a bounded DOM and supports accessible paging", async 
     });
   });
   await page.reload();
+  await openTab(page, "En partie"); // a lobby that never started opens on its settings
   await expect(
-    page.getByText(
-      "500 réplique(s) chargée(s). Recherche et filtres sur toute la transcription.",
-      { exact: true },
-    ),
+    page.getByText("500 réplique(s) chargée(s)", { exact: true }),
   ).toBeVisible();
   expect(await page.locator(".utterance").count()).toBeLessThan(30);
   await page
     .getByRole("button", { name: "Charger les répliques antérieures" })
     .click();
   await expect(
-    page.getByText(
-      "1000 réplique(s) chargée(s). Recherche et filtres sur toute la transcription.",
-      { exact: true },
-    ),
+    page.getByText("1000 réplique(s) chargée(s)", { exact: true }),
   ).toBeVisible();
   expect(await page.locator(".utterance").count()).toBeLessThan(30);
   await page
@@ -118,9 +108,12 @@ test("long history renders a bounded DOM and supports accessible paging", async 
     .getByRole("button", { name: "Page suivante", exact: true })
     .click();
   await expect(page.getByText("Page 2 sur 20", { exact: true })).toBeVisible();
+  await page.getByText("Rechercher et filtrer la transcription").click();
   await page.getByLabel("Rechercher", { exact: true }).fill("serrure");
   await expect(
-    page.getByText("[TEST UI] La vieille serrure", { exact: true }),
+    page
+      .locator(".utterance")
+      .filter({ hasText: "[TEST UI] La vieille serrure" }),
   ).toBeVisible();
   await expect(page.locator(".utterance")).toHaveCount(1);
   await expect(
@@ -153,6 +146,7 @@ test("long history renders a bounded DOM and supports accessible paging", async 
       headers: { "X-Audio-Format": "pcm16le;rate=16000;channels=1" },
     }),
   );
+  await openTab(page, "La table");
   await page.getByLabel("Conserver l’audio de partie", { exact: true }).check();
   await page
     .getByLabel("Conservation audio (jours)", { exact: true })

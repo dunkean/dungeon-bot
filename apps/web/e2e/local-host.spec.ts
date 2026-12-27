@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { createCampaign, expect, openTab, test } from "./fixtures";
 
 test("MJ pairs a local host, browser audio reaches it, assistant and revocation work", async ({
   page,
@@ -20,12 +20,7 @@ test("MJ pairs a local host, browser audio reaches it, assistant and revocation 
   await page
     .getByRole("button", { name: "Créer mon compte", exact: true })
     .click();
-  await page
-    .getByLabel("Nom de la campagne", { exact: true })
-    .fill("Table locale");
-  await page
-    .getByRole("button", { name: "Créer la campagne", exact: true })
-    .click();
+  await createCampaign(page, "Table locale");
   await page.getByLabel("Titre", { exact: true }).fill("Le PC du MJ");
   await page
     .getByRole("button", { name: "Créer le lobby", exact: true })
@@ -68,20 +63,26 @@ test("MJ pairs a local host, browser audio reaches it, assistant and revocation 
   await page
     .getByRole("button", { name: "Démarrer la partie", exact: true })
     .click();
-  await expect(page.getByText("CAPTURE EN COURS", { exact: true })).toBeVisible(
-    { timeout: 20000 },
-  );
+  await expect(page.locator(".record-bar")).toContainText("CAPTURE EN COURS", {
+    timeout: 20000,
+  });
+  await openTab(page, "En partie");
   await expect(
-    page.getByText("[DÉMO] Je tente", { exact: true }).first(),
+    page.locator(".utterance").filter({ hasText: "[DÉMO] Je tente" }).first(),
   ).toBeVisible({ timeout: 15000 });
   await page
-    .getByRole("button", { name: "Couper / réactiver mon micro", exact: true })
+    .getByRole("button", {
+      name: "Mettre mon enregistrement en pause",
+      exact: true,
+    })
     .click();
   await expect(
     page
-      .getByText("[DÉMO] Je tente de crocheter la serrure.", { exact: true })
+      .locator(".utterance:not(.partial)") // the assistant only reads finished replies
+      .filter({ hasText: "[DÉMO] Je tente de crocheter la serrure." })
       .first(),
   ).toBeVisible({ timeout: 30000 });
+  await openTab(page, "La table");
   await page
     .getByRole("button", { name: "Résumer la situation", exact: true })
     .click();
